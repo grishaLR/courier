@@ -191,6 +191,8 @@ func main() {
 		if user.Handle != "" && reg.AccountsOnDevice(context.Background(), user.DeviceToken) > 1 {
 			pushNotif.Data["forHandle"] = user.Handle
 		}
+		// Which account it's for, so tapping it can switch to that account.
+		pushNotif.Data["forDid"] = user.DID
 		if quietPush(enriched.Type) {
 			pushNotif.Data[push.DataQuiet] = "1"
 		}
