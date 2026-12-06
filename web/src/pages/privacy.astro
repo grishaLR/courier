@@ -23,6 +23,7 @@ import Base from '../layouts/Base.astro';
         <li><strong>Notification preferences</strong> — which notification types and apps you want to receive alerts from.</li>
         <li><strong>Recent notifications</strong> — the last 50 notifications delivered to you, kept for up to 30 days for display in the app inbox.</li>
         <li><strong>Accounts you've blocked</strong> — copied from your public Bluesky block records and kept up to date, so Courier doesn't notify you about accounts you've blocked, on any app.</li>
+        <li><strong>Permission to read your Bluesky notifications</strong> — when you sign in, you can allow Courier to read your Bluesky notification list (and nothing else in your account), so Bluesky's mutes, blocks and notification filters apply to what Courier sends you. Courier keeps this permission, encrypted, until you sign out.</li>
         <li><strong>Connected apps</strong> — if you connect an app such as Colibri, a push subscription for that app (an address and encryption keys Courier generates), so the app can send your notifications to Courier.</li>
       </ul>
     </section>
@@ -30,7 +31,7 @@ import Base from '../layouts/Base.astro';
     <section style="margin-bottom: 2rem;">
       <h2 style="font-size: 1.25rem; margin-bottom: 0.5rem;">Data We Do Not Collect</h2>
       <ul style="margin: 0.5rem 0 0.5rem 1.5rem;">
-        <li>Passwords or authentication credentials</li>
+        <li>Your password, or any access to your account beyond reading your Bluesky notification list</li>
         <li>Your posts, media or messages, other than the short previews included in notifications</li>
         <li>Location data</li>
         <li>Email addresses or phone numbers</li>
@@ -41,18 +42,18 @@ import Base from '../layouts/Base.astro';
 
     <section style="margin-bottom: 2rem;">
       <h2 style="font-size: 1.25rem; margin-bottom: 0.5rem;">Public Data</h2>
-      <p>All notification data processed by Courier originates from the public AT Protocol firehose. This means the interactions we notify you about (likes, replies, follows, etc.) are already publicly visible on the AT Protocol network. Courier aggregates and delivers this public data.</p>
+      <p>Courier builds notifications from the public AT Protocol firehose, or, if you allowed it, reads your Bluesky notifications from Bluesky (which then hides ones from accounts you've muted). This means the interactions we notify you about (likes, replies, follows, etc.) are already publicly visible on the AT Protocol network. Courier aggregates and delivers this public data.</p>
       <p style="margin-top: 0.5rem;">Notifications from apps you connect may come from content that isn't public, such as a mention in a Colibri space you belong to. Those apps send Courier only the notification itself (for example who mentioned you and a short preview); Courier can't read anything else in the app. Courier passes the notification on to your device and keeps it in your recent notifications like any other.</p>
     </section>
 
     <section style="margin-bottom: 2rem;">
       <h2 style="font-size: 1.25rem; margin-bottom: 0.5rem;">Authentication</h2>
-      <p>Courier uses AT Protocol OAuth to verify your identity. When you sign in, you prove ownership of your DID through the standard ATProto OAuth flow. Courier does not keep your OAuth tokens: after sign-in it creates its own Courier session, which ends after 7 days without use and after 90 days at most. When you connect an app, Courier uses a one-time permission to register for that app's notifications, then revokes it.</p>
+      <p>Courier uses AT Protocol OAuth to verify your identity. When you sign in, you prove ownership of your DID through the standard ATProto OAuth flow. After sign-in Courier creates its own Courier session, which ends after 7 days without use and after 90 days at most. If you allowed it at sign-in, Courier also keeps an OAuth permission that can only read your Bluesky notification list. It is stored encrypted, renewed as the protocol requires, and revoked and deleted when you sign out; you can also revoke it from your account's settings at your PDS (for Bluesky accounts, bsky.app) at any time, and Courier then goes back to building your notifications from public data. When you connect an app, Courier uses a one-time permission to register for that app's notifications, then revokes it.</p>
     </section>
 
     <section style="margin-bottom: 2rem;">
       <h2 style="font-size: 1.25rem; margin-bottom: 0.5rem;">Data Retention</h2>
-      <p>Your registration data (DID, handle, push address, preferences) is stored while you're signed in. Notification history is capped at 50 entries, is deleted automatically after 30 days, and can be cleared at any time from the app. When you sign out, everything we store for your account is deleted from our servers right away: your registration data, notification history, preferences and connected apps. You can also disconnect a single app at any time in Preferences, which deletes its push subscription.</p>
+      <p>Your registration data (DID, handle, push address, preferences) is stored while you're signed in. Notification history is capped at 50 entries, is deleted automatically after 30 days, and can be cleared at any time from the app. When you sign out, everything we store for your account is deleted from our servers right away: your registration data, notification history, preferences, connected apps and the permission to read your Bluesky notifications (which is also revoked). You can also disconnect a single app at any time in Preferences, which deletes its push subscription.</p>
     </section>
 
     <section style="margin-bottom: 2rem;">

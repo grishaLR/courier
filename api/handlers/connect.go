@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/grishalr/courier-social/internal/bskynotif"
 	"github.com/grishalr/courier-social/internal/inbound"
 	"github.com/grishalr/courier-social/internal/oauth"
 	"github.com/grishalr/courier-social/internal/registry"
@@ -34,7 +35,7 @@ func ConnectScope(pc *registry.PushConnector) string {
 
 // ClientScopes is every scope Courier's OAuth client may request.
 func ClientScopes() string {
-	scopes := []string{"atproto"}
+	scopes := []string{"atproto", bskynotif.Scope}
 	for _, app := range registry.CatalogAll() {
 		if app.PushConnector != nil {
 			scopes = append(scopes, ConnectScope(app.PushConnector))

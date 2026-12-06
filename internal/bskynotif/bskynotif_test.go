@@ -1,0 +1,220 @@
+package bskynotif
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"github.com/grishalr/courier-social/internal/classifier"
+	"github.com/grishalr/courier-social/internal/oauth"
+)
+
+// Needs a disposable Redis: REDIS_TEST_ADDR=localhost:6399 go test ./internal/bskynotif
+func testGrants(t *testing.T) *Grants {
+	addr := os.Getenv("REDIS_TEST_ADDR")
+	if addr == "" {
+		t.Skip("REDIS_TEST_ADDR not set")
+	}
+	rdb := redis.NewClient(&redis.Options{Addr: addr})
+	t.Cleanup(func() { rdb.FlushDB(context.Background()); rdb.Close() })
+	key := make([]byte, 32)
+	rand.Read(key)
+	g, err := NewGrants(rdb, base64.StdEncoding.EncodeToString(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+// fakeServer is a PDS and authorization server in one.
+type fakeServer struct {
+	*httptest.Server
+	mu            sync.Mutex
+	notifications []map[string]any
+	accessToken   string // the one the PDS accepts
+	refreshToken  string // the one the token endpoint accepts
+	refreshes     int
+}
+
+func newFakeServer(t *testing.T) *fakeServer {
+	f := &fakeServer{accessToken: "a1", refreshToken: "r1"}
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		switch r.URL.Path {
+		case "/xrpc/app.bsky.notification.listNotifications":
+			if r.Header.Get("atproto-proxy") != appView {
+				http.Error(w, "no proxy", 400)
+				return
+			}
+			if r.Header.Get("Authorization") != "DPoP "+f.accessToken {
+				w.WriteHeader(401)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"notifications": f.notifications})
+		case "/token":
+			r.ParseForm()
+			if r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("refresh_token") != f.refreshToken {
+				w.WriteHeader(400)
+				w.Write([]byte(`{"error":"invalid_grant"}`))
+				return
+			}
+			f.refreshes++
+			f.accessToken, f.refreshToken = "a2", "r2"
+			json.NewEncoder(w).Encode(map[string]any{"access_token": "a2", "refresh_token": "r2", "sub": "did:plc:me", "expires_in": 600})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	old := oauth.HTTPClient
+	oauth.HTTPClient = f.Client()
+	t.Cleanup(func() { oauth.HTTPClient = old; f.Close() })
+	return f
+}
+
+func signIn(t *testing.T, g *Grants, f *fakeServer, scope string, expiresIn int) {
+	t.Helper()
+	key, _ := oauth.GenerateDPoPKey()
+	st := &oauth.OAuthState{
+		DID: "did:plc:me", PDS: f.URL, ClientMetaURL: "http://127.0.0.1/client",
+		AuthServer: oauth.AuthServerMetadata{Issuer: f.URL, TokenEndpoint: f.URL + "/token"},
+		DPoP:       oauth.DPoPKeyToState(key),
+	}
+	tok := &oauth.TokenResponse{AccessToken: "a1", RefreshToken: "r1", Sub: "did:plc:me", Scope: scope, ExpiresIn: expiresIn}
+	if err := g.SaveFromSignIn(context.Background(), st, tok); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func notification(reason, uri string, ago time.Duration, read bool, record map[string]any) map[string]any {
+	n := map[string]any{
+		"uri": uri, "reason": reason, "isRead": read,
+		"author":    map[string]string{"did": "did:plc:them", "handle": "them.test", "displayName": "Them", "avatar": "https://cdn/a.jpg"},
+		"indexedAt": time.Now().Add(-ago).UTC().Format(time.RFC3339Nano),
+		"record":    record,
+	}
+	if reason == "like" {
+		n["reasonSubject"] = "at://did:plc:me/app.bsky.feed.post/mine"
+	}
+	return n
+}
+
+func collect(g *Grants) (*Fetcher, *[]*Item) {
+	var got []*Item
+	return NewFetcher(g, func(_ context.Context, it *Item) { got = append(got, it) }), &got
+}
+
+const fullScope = "atproto rpc:app.bsky.notification.listNotifications?aud=did:web:api.bsky.app#bsky_appview"
+
+func TestNoGrantWithoutTheScope(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, "atproto", 600)
+	if g.Has(context.Background(), "did:plc:me") {
+		t.Fatal("a sign-in without the scope must not keep tokens")
+	}
+}
+
+func TestGrantIsEncrypted(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 600)
+	raw := g.rdb.Get(context.Background(), grantKey("did:plc:me")).Val()
+	if strings.Contains(raw, "r1") && strings.Contains(raw, "refreshToken") {
+		t.Fatal("grant stored in the clear")
+	}
+}
+
+func TestFetchDeliversNewUnreadNotifications(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 600)
+	time.Sleep(5 * time.Millisecond)
+	f.notifications = []map[string]any{
+		notification("reply", "at://did:plc:them/app.bsky.feed.post/r", 0, false, map[string]any{
+			"text": "nice post", "reply": map[string]any{"parent": map[string]string{"uri": "at://did:plc:me/app.bsky.feed.post/mine"}},
+		}),
+		notification("like", "at://did:plc:them/app.bsky.feed.like/l", 0, false, map[string]any{}),
+		notification("like", "at://did:plc:them/app.bsky.feed.like/read", 0, true, map[string]any{}),
+		notification("starterpack-joined", "at://did:plc:them/app.bsky.graph.starterpack/s", 0, false, map[string]any{}),
+		notification("follow", "at://did:plc:them/app.bsky.graph.follow/old", time.Hour, false, map[string]any{}),
+	}
+	fe, got := collect(g)
+	if err := fe.Fetch(context.Background(), "did:plc:me"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 2 {
+		t.Fatalf("delivered %d, want 2 (reply, like)", len(*got))
+	}
+	byType := map[classifier.NotificationType]*Item{}
+	for _, it := range *got {
+		byType[it.Notif.Type] = it
+	}
+	reply := byType[classifier.Reply]
+	if reply == nil || reply.Text != "nice post" || reply.Notif.SubjectURI != "at://did:plc:me/app.bsky.feed.post/mine" || reply.Notif.Collection != "app.bsky.feed.post" {
+		t.Errorf("reply = %+v", reply)
+	}
+	like := byType[classifier.Like]
+	if like == nil || like.AuthorName != "Them" || like.AuthorPic == "" || like.Notif.SubjectURI == "" {
+		t.Errorf("like = %+v", like)
+	}
+}
+
+func TestExpiredTokenIsRefreshedOnce(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 1) // expires right away
+	fe, _ := collect(g)
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ { // concurrent fetches share one refresh
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := fe.Fetch(context.Background(), "did:plc:me"); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if f.refreshes != 1 {
+		t.Fatalf("refreshed %d times, want 1", f.refreshes)
+	}
+	gr, _ := g.load(context.Background(), "did:plc:me")
+	if gr.RefreshToken != "r2" || gr.AccessToken != "a2" {
+		t.Fatalf("grant not rotated: %+v", gr)
+	}
+}
+
+func TestRevokedGrantIsDropped(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 1)
+	f.refreshToken = "something else" // revoked server-side
+	fe, _ := collect(g)
+	if err := fe.Fetch(context.Background(), "did:plc:me"); err != ErrNoGrant {
+		t.Fatalf("err = %v, want ErrNoGrant", err)
+	}
+	if fe.Handles(context.Background(), "did:plc:me") {
+		t.Fatal("a dead grant must hand the user back to the firehose path")
+	}
+}
+
+func TestRevokeDeletesEverything(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 600)
+	g.Revoke(context.Background(), "did:plc:me")
+	if n := g.rdb.Exists(context.Background(), Keys("did:plc:me")...).Val(); n != 0 {
+		t.Fatalf("%d keys left", n)
+	}
+}
