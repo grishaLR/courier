@@ -183,8 +183,13 @@ func main() {
 				"fromHandle":    enriched.FromHandle,
 				"deepLink":      enriched.DeepLink,
 				"subjectText":   enriched.SubjectText,
-				push.DataThread: pushThread(enriched),
+				// Per account: one phone can be signed in to several.
+				push.DataThread: user.DID + "|" + pushThread(enriched),
 			},
+		}
+		// With several accounts on the phone, say which one this is for.
+		if user.Handle != "" && reg.AccountsOnDevice(context.Background(), user.DeviceToken) > 1 {
+			pushNotif.Data["forHandle"] = user.Handle
 		}
 		if quietPush(enriched.Type) {
 			pushNotif.Data[push.DataQuiet] = "1"
