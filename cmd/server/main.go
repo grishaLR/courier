@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -166,17 +167,21 @@ func main() {
 			WebPushKeys: webPushKeys(user),
 			Category:    string(enriched.Type),
 			Data: map[string]string{
-				"type":        string(enriched.Type),
-				"uri":         enriched.URI,
-				"fromDid":     enriched.FromDID,
-				"fromAvatar":  enriched.FromAvatar,
-				"appFavicon":  enriched.AppFavicon,
-				"appName":     pushAppName(enriched),
-				"fromName":    enriched.FromName,
-				"fromHandle":  enriched.FromHandle,
-				"deepLink":    enriched.DeepLink,
-				"subjectText": enriched.SubjectText,
+				"type":          string(enriched.Type),
+				"uri":           enriched.URI,
+				"fromDid":       enriched.FromDID,
+				"fromAvatar":    enriched.FromAvatar,
+				"appFavicon":    enriched.AppFavicon,
+				"appName":       pushAppName(enriched),
+				"fromName":      enriched.FromName,
+				"fromHandle":    enriched.FromHandle,
+				"deepLink":      enriched.DeepLink,
+				"subjectText":   enriched.SubjectText,
+				push.DataThread: pushThread(enriched),
 			},
+		}
+		if quietPush(enriched.Type) {
+			pushNotif.Data[push.DataQuiet] = "1"
 		}
 		log.Printf("📲 push: sending %s to %s (%s token %s…)", enriched.Type, user.DID, user.Platform, push.TokenPrefix(user.DeviceToken))
 		go func(token string) {
@@ -236,6 +241,10 @@ func main() {
 
 		notifHub.Broadcast(did, enriched)
 
+		if stale(notif, time.Now()) {
+			log.Printf("🔍 stale: not pushing %s from %s", notif.URI, notif.FromDID)
+			return
+		}
 		sendPush(user, enriched)
 	}
 
@@ -279,6 +288,10 @@ func main() {
 
 		notifHub.Broadcast(did, enriched)
 
+		if stale(notif, time.Now()) {
+			log.Printf("🔍 stale: not pushing %s from %s", notif.URI, notif.FromDID)
+			return
+		}
 		sendPush(user, enriched)
 	}
 
@@ -839,6 +852,64 @@ func appNameFromCollection(collection string) string {
 		}
 	}
 	return ""
+}
+
+// quietPush reports whether a notification only says someone noticed you.
+// Those arrive silently, without lighting the screen; replies, mentions and
+// messages still interrupt.
+func quietPush(t classifier.NotificationType) bool {
+	switch t {
+	case classifier.Like, classifier.Favorite, classifier.Repost, classifier.Follow,
+		classifier.Star, classifier.Reaction, classifier.Subscription, classifier.Play,
+		classifier.Recommend, classifier.Vote:
+		return true
+	}
+	return false
+}
+
+// pushThread groups notifications into one stack on the phone: everything
+// about the same post together, and otherwise one stack per kind per app
+// (all new followers, all of a publication's new posts).
+func pushThread(n *EnrichedNotification) string {
+	if n.SubjectURI != "" {
+		return n.SubjectURI
+	}
+	return string(n.Type) + ":" + n.Collection
+}
+
+// staleAfter is how old an event can be and still interrupt. Older ones (a
+// replay after reconnecting, a backdated or imported record) are still kept
+// in the history, without a push.
+const staleAfter = 30 * time.Minute
+
+// recordTime is when a record says it was made: its createdAt, or a
+// document's publishedAt. ok is false when it says neither.
+func recordTime(record json.RawMessage) (t time.Time, ok bool) {
+	if len(record) == 0 {
+		return time.Time{}, false
+	}
+	var r struct {
+		CreatedAt   string `json:"createdAt"`
+		PublishedAt string `json:"publishedAt"`
+	}
+	if json.Unmarshal(record, &r) != nil {
+		return time.Time{}, false
+	}
+	for _, v := range []string{r.CreatedAt, r.PublishedAt} {
+		if v == "" {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// stale reports whether a notification is too old to push.
+func stale(notif *classifier.Notification, now time.Time) bool {
+	t, ok := recordTime(notif.Record)
+	return ok && now.Sub(t) > staleAfter
 }
 
 // pushAppName is the app the notification came from, as shown to the user.

@@ -34,6 +34,7 @@ object NotificationPoster {
         fromAvatar: String = "",
         appFavicon: String = "",
         appName: String = "",
+        quiet: Boolean = false,
     ) {
         val link = deepLink.takeIf { it.startsWith("https://") }
             ?: uri.takeIf { it.isNotEmpty() }?.let(::deepLinkFromURI)
@@ -65,6 +66,8 @@ object NotificationPoster {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            // Likes and follows: no sound, vibration or pop-up.
+            .setSilent(quiet)
         if (shownText.isNotEmpty()) {
             builder.setContentText(shownText)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(shownText))

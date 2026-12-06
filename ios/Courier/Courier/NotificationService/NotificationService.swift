@@ -99,7 +99,10 @@ class NotificationService: UNNotificationServiceExtension {
             outgoingMessageType: .outgoingMessageText,
             content: content.body,
             speakableGroupName: nil,
-            conversationIdentifier: fromDID.isEmpty ? nil : fromDID,
+            // The server's thread (all the likes on one post), so they stack.
+            conversationIdentifier: content.threadIdentifier.isEmpty
+                ? (fromDID.isEmpty ? nil : fromDID)
+                : content.threadIdentifier,
             serviceName: appName.isEmpty ? nil : appName,
             sender: sender,
             attachments: nil

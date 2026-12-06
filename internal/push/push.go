@@ -44,7 +44,14 @@ type APNsConfig struct {
 }
 
 type Dispatcher struct {
-	apnsClient  *apns2.Client
+	apnsClient *apns2.Client
+	// apnsOther talks to the other APNs host (sandbox when apnsClient is
+	// production, and the reverse). A token says nothing about which host
+	// issued it, and a phone can move between a development build and
+	// TestFlight, so a token one host rejects is tried once on the other.
+	apnsOther *apns2.Client
+	// apnsMoved holds the tokens only apnsOther accepts.
+	apnsMoved   sync.Map
 	fcmClient   *messaging.Client
 	webPush     *WebPushConfig
 	webPushHTTP *http.Client
@@ -91,11 +98,12 @@ func NewDispatcher(apnsCfg *APNsConfig, fcmClient *messaging.Client, webPushCfg 
 			KeyID:   apnsCfg.KeyID,
 			TeamID:  apnsCfg.TeamID,
 		}
-		client := apns2.NewTokenClient(tok)
 		if apnsCfg.Sandbox {
-			d.apnsClient = client.Development()
+			d.apnsClient = apns2.NewTokenClient(tok).Development()
+			d.apnsOther = apns2.NewTokenClient(tok).Production()
 		} else {
-			d.apnsClient = client.Production()
+			d.apnsClient = apns2.NewTokenClient(tok).Production()
+			d.apnsOther = apns2.NewTokenClient(tok).Development()
 		}
 		d.bundleID = apnsCfg.BundleID
 	}
@@ -180,6 +188,18 @@ func (d *Dispatcher) Close() {
 	d.wg.Wait()
 }
 
+// Push data keys the dispatcher reads as delivery hints, besides passing
+// them on to the app.
+const (
+	// DataThread groups notifications about the same thing (all the likes
+	// on one post) into one stack.
+	DataThread = "thread"
+	// DataQuiet set to "1" marks a notification that only says someone
+	// noticed you (a like, a follow): it arrives without sound and without
+	// lighting the screen.
+	DataQuiet = "quiet"
+)
+
 func (d *Dispatcher) sendAPNs(notif *Notification) *Result {
 	if d.apnsClient == nil {
 		return &Result{Token: notif.Token, Err: fmt.Errorf("APNs not configured")}
@@ -188,8 +208,15 @@ func (d *Dispatcher) sendAPNs(notif *Notification) *Result {
 	p := payload.NewPayload().
 		AlertTitle(notif.Title).
 		AlertBody(notif.Body).
-		Sound("default").
 		MutableContent()
+	if notif.Data[DataQuiet] == "1" {
+		p.InterruptionLevel(payload.InterruptionLevelPassive)
+	} else {
+		p.Sound("default")
+	}
+	if thread := notif.Data[DataThread]; thread != "" {
+		p.ThreadID(thread)
+	}
 
 	if notif.Category != "" {
 		p.Category(notif.Category)
@@ -204,9 +231,26 @@ func (d *Dispatcher) sendAPNs(notif *Notification) *Result {
 		Payload:     p,
 	}
 
-	resp, err := d.apnsClient.Push(n)
+	client, other := d.apnsClient, d.apnsOther
+	_, moved := d.apnsMoved.Load(notif.Token)
+	if moved {
+		client, other = other, client
+	}
+	resp, err := client.Push(n)
 	if err != nil {
 		return &Result{Token: notif.Token, Err: err}
+	}
+	if resp.StatusCode != 200 && resp.Reason == apns2.ReasonBadDeviceToken && other != nil {
+		// Possibly a token from the other host: try it there once.
+		if alt, altErr := other.Push(n); altErr == nil && (alt.StatusCode == 200 || alt.Reason != apns2.ReasonBadDeviceToken) {
+			if moved {
+				d.apnsMoved.Delete(notif.Token)
+			} else {
+				d.apnsMoved.Store(notif.Token, struct{}{})
+			}
+			log.Printf("apns: token %s… belongs to the other APNs host", TokenPrefix(notif.Token))
+			resp = alt
+		}
 	}
 
 	if resp.StatusCode != 200 {
@@ -312,7 +356,7 @@ func fitNativePayload(n *Notification) *Notification {
 		switch k {
 		case "subjectText":
 			v = truncateUTF8(v, maxNativeText)
-		case "uri", "deepLink", "fromAvatar", "appFavicon":
+		case "uri", "deepLink", "fromAvatar", "appFavicon", DataThread:
 			if len(v) > maxNativeURL {
 				v = ""
 			}
