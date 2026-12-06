@@ -43,14 +43,21 @@ class UnifiedPushService : PushService() {
             Log.w(TAG, "Dropping malformed push message", it)
             return
         }
-        NotificationPoster.show(
-            context = this,
-            title = json.optString("title").ifEmpty { "Courier" },
-            body = json.optString("body"),
-            type = json.optString("type").ifEmpty { "generic" },
-            uri = json.optString("uri"),
-            deepLink = json.optString("deepLink"),
-        )
+        // Off the main thread: the avatar is downloaded before posting.
+        val ctx = applicationContext
+        PushTransport.scope.launch {
+            NotificationPoster.show(
+                context = ctx,
+                title = json.optString("title").ifEmpty { "Courier" },
+                body = json.optString("body"),
+                type = json.optString("type").ifEmpty { "generic" },
+                uri = json.optString("uri"),
+                deepLink = json.optString("deepLink"),
+                fromAvatar = json.optString("fromAvatar"),
+                appFavicon = json.optString("appFavicon"),
+                appName = json.optString("appName"),
+            )
+        }
     }
 
     override fun onRegistrationFailed(reason: FailedReason, instance: String) {

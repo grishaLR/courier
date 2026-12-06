@@ -171,6 +171,9 @@ func main() {
 				"fromDid":     enriched.FromDID,
 				"fromAvatar":  enriched.FromAvatar,
 				"appFavicon":  enriched.AppFavicon,
+				"appName":     pushAppName(enriched),
+				"fromName":    enriched.FromName,
+				"fromHandle":  enriched.FromHandle,
 				"deepLink":    enriched.DeepLink,
 				"subjectText": enriched.SubjectText,
 			},
@@ -838,16 +841,21 @@ func appNameFromCollection(collection string) string {
 	return ""
 }
 
+// pushAppName is the app the notification came from, as shown to the user.
+func pushAppName(n *EnrichedNotification) string {
+	if n.AppName != "" {
+		return n.AppName
+	}
+	return appNameFromCollection(n.Collection)
+}
+
 func formatPush(n *EnrichedNotification) (title, body string) {
 	name := n.FromHandle
 	if n.FromName != "" {
 		name = n.FromName
 	}
 
-	appLabel := n.AppName
-	if appLabel == "" {
-		appLabel = appNameFromCollection(n.Collection)
-	}
+	appLabel := pushAppName(n)
 
 	// Build title suffix: " from Bluesky", " from Tangled", etc.
 	titleSuffix := ""
