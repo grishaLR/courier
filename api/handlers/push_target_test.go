@@ -29,6 +29,7 @@ func TestPushTargetValidate(t *testing.T) {
 		{"up private endpoint", on, pushTarget{DeviceToken: "https://10.0.0.1/up", Platform: "unifiedpush", PushKeys: keys}, false, false},
 		{"up http endpoint", on, pushTarget{DeviceToken: "http://ntfy.sh/up1", Platform: "unifiedpush", PushKeys: keys}, false, false},
 		{"up cleared", on, pushTarget{Platform: "unifiedpush"}, true, true},
+		{"up cleared, server has up off", off, pushTarget{Platform: "unifiedpush"}, true, true},
 	}
 	for _, c := range cases {
 		tgt := c.t

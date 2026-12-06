@@ -112,8 +112,13 @@ func newWebPushHTTPClient() *http.Client {
 	}
 }
 
+// maxWebPushTitle caps the title, which can carry third-party text such as a
+// publication name.
+const maxWebPushTitle = 256
+
 // webPushPayload builds the JSON message the Android app decodes. It trims the
-// optional fields, then the body, until the message fits the size limit.
+// optional fields, then the body, until the message fits the size limit, and
+// returns an error if the required fields alone are too large.
 func webPushPayload(notif *Notification) ([]byte, error) {
 	msg := make(map[string]string, len(notif.Data)+2)
 	for k, v := range notif.Data {
@@ -121,25 +126,33 @@ func webPushPayload(notif *Notification) ([]byte, error) {
 			msg[k] = v
 		}
 	}
-	msg["title"] = notif.Title
+	msg["title"] = truncateUTF8(notif.Title, maxWebPushTitle)
 	msg["body"] = notif.Body
 
+	var b []byte
+	var err error
 	for _, drop := range []string{"", "subjectText", "fromAvatar", "appFavicon", "fromDid"} {
 		if drop != "" {
 			delete(msg, drop)
 		}
-		b, err := json.Marshal(msg)
-		if err != nil {
+		if b, err = json.Marshal(msg); err != nil {
 			return nil, err
 		}
 		if len(b) <= maxWebPushPayload {
 			return b, nil
 		}
 	}
-	for len(msg["body"]) > 0 {
-		msg["body"] = truncateUTF8(msg["body"], len(msg["body"])/2)
-		b, err := json.Marshal(msg)
-		if err != nil {
+	// Cut the body by at least the overflow plus room for the ellipsis, so it
+	// gets strictly shorter on every pass and the loop always ends.
+	for msg["body"] != "" {
+		overflow := len(b) - maxWebPushPayload
+		keep := len(msg["body"]) - overflow - len("…")
+		if keep <= 0 {
+			msg["body"] = ""
+		} else {
+			msg["body"] = truncateUTF8(msg["body"], keep)
+		}
+		if b, err = json.Marshal(msg); err != nil {
 			return nil, err
 		}
 		if len(b) <= maxWebPushPayload {
@@ -149,6 +162,8 @@ func webPushPayload(notif *Notification) ([]byte, error) {
 	return nil, errors.New("webpush: payload too large")
 }
 
+// truncateUTF8 shortens s to at most n bytes plus an ellipsis, cutting on a
+// character boundary.
 func truncateUTF8(s string, n int) string {
 	if len(s) <= n {
 		return s

@@ -52,11 +52,15 @@ func (h *Handlers) validate(t *pushTarget, allowEmptyToken bool) error {
 	case "ios", "android":
 		t.PushKeys = nil
 	case push.PlatformUnifiedPush:
+		if t.DeviceToken == "" {
+			// No endpoint yet: nothing to deliver to, so accept it even when
+			// UnifiedPush is off here. Refusing would block sign-in for a
+			// device that kept UnifiedPush mode across sign-out.
+			t.PushKeys = nil
+			break
+		}
 		if h.vapidPublicKey == "" {
 			return fmt.Errorf("UnifiedPush is not enabled on this server")
-		}
-		if t.DeviceToken == "" {
-			break
 		}
 		if err := push.ValidateWebPushEndpoint(t.DeviceToken); err != nil {
 			return err

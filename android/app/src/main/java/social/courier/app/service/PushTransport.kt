@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import org.unifiedpush.android.connector.UnifiedPush
 import social.courier.app.api.ApiClient
@@ -30,6 +31,8 @@ object PushTransport {
     private const val KEY_UP_P256DH = "up_p256dh"
     private const val KEY_UP_AUTH = "up_auth"
     private const val KEY_UP_ERROR = "up_error"
+    /** Set when the server may still hold an endpoint the user turned off. */
+    private const val KEY_SERVER_CLEAR_PENDING = "server_clear_pending"
 
     const val PLATFORM_FCM = "android"
     const val PLATFORM_UNIFIED_PUSH = "unifiedpush"
@@ -109,20 +112,31 @@ object PushTransport {
      * endpoint arrives later in UnifiedPushService.onNewEndpoint, which sends it
      * to the server.
      */
-    fun enableUnifiedPush(context: Context, vapidKey: String) {
-        prefs(context).edit().putString(KEY_MODE, Mode.UNIFIED_PUSH.name).remove(KEY_UP_ERROR).apply()
-        UnifiedPush.register(context, messageForDistributor = "Courier notifications", vapid = vapidKey)
+    fun enableUnifiedPush(context: Context, vapidKey: String): Result<Unit> {
+        // register throws on a malformed VAPID key; only switch mode once it succeeds.
+        val result = runCatching {
+            UnifiedPush.register(context, messageForDistributor = "Courier notifications", vapid = vapidKey)
+        }.onSuccess {
+            prefs(context).edit().putString(KEY_MODE, Mode.UNIFIED_PUSH.name).remove(KEY_UP_ERROR).apply()
+        }.onFailure { Log.w(TAG, "UnifiedPush register failed", it) }
         refreshStatus(context)
+        return result
     }
 
     /** Switch back to FCM and stop the server pushing to the old endpoint. */
     suspend fun disableUnifiedPush(context: Context) {
         runCatching { UnifiedPush.unregister(context) }
-        prefs(context).edit().putString(KEY_MODE, Mode.FCM.name).apply()
+        prefs(context).edit()
+            .putString(KEY_MODE, Mode.FCM.name)
+            .putBoolean(KEY_SERVER_CLEAR_PENDING, true)
+            .apply()
         clearEndpoint(context)
         // Send even an empty token: leaving the endpoint on the server would keep
-        // delivering through the distributor the user just turned off.
-        syncWithServer(context, allowEmpty = true)
+        // delivering through the distributor the user just turned off. Run it on
+        // the process scope so leaving the settings screen doesn't cancel it; if
+        // it fails anyway, the pending flag makes the next sync retry it.
+        val ctx = context.applicationContext
+        scope.launch { syncWithServer(ctx, allowEmpty = true) }.join()
     }
 
     /**
@@ -173,17 +187,23 @@ object PushTransport {
 
     /**
      * Send this device's push target to the server if signed in. Without
-     * [allowEmpty], a missing target leaves the server's copy alone, so a
-     * transient FCM failure doesn't wipe a working token.
+     * [allowEmpty], an empty or missing target leaves the server's copy alone:
+     * a transient FCM failure, or UnifiedPush turned on but no endpoint yet,
+     * must not wipe a token that still works. A turn-off that never reached
+     * the server is retried here.
      */
     suspend fun syncWithServer(context: Context, fcmToken: String? = null, allowEmpty: Boolean = false) {
         val session = context.applicationContext
             .getSharedPreferences("courier_auth", Context.MODE_PRIVATE)
             .getString("session_token", null) ?: return
+        val p = prefs(context)
+        val sendEmpty = allowEmpty || p.getBoolean(KEY_SERVER_CLEAR_PENDING, false)
         val target = currentTarget(context, fcmToken)
-            ?: if (allowEmpty) DeviceTokenRequest("", PLATFORM_FCM) else return
-        if (target.deviceToken.isEmpty() && !allowEmpty && mode(context) == Mode.FCM) return
+            ?: if (sendEmpty) DeviceTokenRequest("", PLATFORM_FCM) else return
+        if (target.deviceToken.isEmpty() && !sendEmpty) return
         runCatching { ApiClient.api.updateDeviceToken("Bearer $session", target) }
+            // Any successful PUT replaces the server's whole target, old endpoint included.
+            .onSuccess { p.edit().remove(KEY_SERVER_CLEAR_PENDING).apply() }
             .onFailure { Log.w(TAG, "Failed to update push target", it) }
     }
 

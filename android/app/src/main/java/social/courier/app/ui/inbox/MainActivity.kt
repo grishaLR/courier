@@ -390,7 +390,9 @@ class MainActivity : ComponentActivity() {
         val useUnifiedPush = status.mode == PushTransport.Mode.UNIFIED_PUSH
 
         fun finishEnable(vapid: String) {
-            PushTransport.enableUnifiedPush(this@MainActivity, vapid)
+            PushTransport.enableUnifiedPush(this@MainActivity, vapid).onFailure {
+                notice = "The Courier server's UnifiedPush key isn't valid, so UnifiedPush can't be turned on."
+            }
             busy = false
         }
 

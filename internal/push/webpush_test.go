@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 )
@@ -167,5 +168,48 @@ func TestWebPushMissingKeysIsBadToken(t *testing.T) {
 	res := d.sendWebPush(&Notification{Token: "https://ntfy.sh/up1", Title: "t"})
 	if !res.BadToken {
 		t.Fatalf("expected BadToken for missing keys, got %+v", res)
+	}
+}
+
+// Required fields that alone exceed the limit must produce an error, not loop.
+func TestWebPushPayloadOversizedRequiredFieldsErrors(t *testing.T) {
+	n := &Notification{
+		Title: "t",
+		Body:  "hello world",
+		Data:  map[string]string{"uri": "at://did:web:" + strings.Repeat("a", 3800)},
+	}
+	done := make(chan error, 1)
+	go func() { _, err := webPushPayload(n); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected payload too large error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("webPushPayload did not return")
+	}
+}
+
+// A huge third-party title is capped so the message still sends.
+func TestWebPushPayloadCapsTitle(t *testing.T) {
+	n := &Notification{Title: strings.Repeat("x", 5000), Body: "body"}
+	b, err := webPushPayload(n)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(b) > maxWebPushPayload {
+		t.Fatalf("payload %d bytes", len(b))
+	}
+}
+
+// A payload just over the limit keeps most of its body.
+func TestWebPushPayloadTrimsOnlyWhatIsNeeded(t *testing.T) {
+	n := &Notification{Title: "t", Body: strings.Repeat("é", 2500)}
+	b, err := webPushPayload(n)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(b) > maxWebPushPayload || len(b) < maxWebPushPayload-64 {
+		t.Fatalf("payload %d bytes, want close to %d", len(b), maxWebPushPayload)
 	}
 }
