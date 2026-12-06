@@ -1,0 +1,100 @@
+name: Release Android
+
+# Push a tag like android/v1.2.0, or run by hand from the Actions tab.
+# Always attaches a signed APK to a GitHub Release (sideloading, Obtainium,
+# de-Googled phones using UnifiedPush). Also uploads the AAB to the Play
+# internal track when PLAY_SERVICE_ACCOUNT_JSON is set.
+on:
+  push:
+    tags: ['android/v*']
+  workflow_dispatch:
+
+concurrency:
+  group: release-android
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: play-store
+    defaults:
+      run:
+        working-directory: android
+    env:
+      KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      HAS_PLAY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Write signing key and Firebase config
+        # runner.temp is not available in job-level env, so the path goes via GITHUB_ENV.
+        run: |
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          echo "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" | base64 --decode > app/google-services.json
+
+      - name: Compute version
+        id: version
+        working-directory: .
+        run: |
+          # versionCode must only go up. Play was at 9 before CI.
+          echo "code=$(( 100 + ${{ github.run_number }} ))" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/android/v* ]]; then
+            echo "name=${GITHUB_REF#refs/tags/android/v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=0.0.0-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build signed APK and AAB
+        run: >-
+          ./gradlew assembleRelease bundleRelease
+          -PversionCode=${{ steps.version.outputs.code }}
+          -PversionName=${{ steps.version.outputs.name }}
+
+      - name: Rename outputs
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/out/courier-${{ steps.version.outputs.name }}.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/out/courier-${{ steps.version.outputs.name }}.aab"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: courier-android-${{ steps.version.outputs.name }}
+          path: ${{ runner.temp }}/out/*
+
+      - name: GitHub Release
+        if: startsWith(github.ref, 'refs/tags/android/v')
+        working-directory: .
+        run: >-
+          gh release create "$GITHUB_REF_NAME"
+          "$RUNNER_TEMP/out/courier-${{ steps.version.outputs.name }}.apk"
+          --title "Android ${{ steps.version.outputs.name }}"
+          --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Upload to Play (internal track)
+        if: env.HAS_PLAY == 'true'
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: social.courier.app
+          releaseFiles: ${{ runner.temp }}/out/*.aab
+          track: internal
+          status: completed
+
+      - name: Clean up secrets
+        if: always()
+        run: rm -f "$KEYSTORE_PATH" app/google-services.json

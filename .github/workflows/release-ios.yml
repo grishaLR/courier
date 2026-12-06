@@ -1,0 +1,81 @@
+name: Release iOS (TestFlight)
+
+# Push a tag like ios/v1.2.0, or run by hand from the Actions tab.
+on:
+  push:
+    tags: ['ios/v*']
+  workflow_dispatch:
+
+concurrency:
+  group: release-ios
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  testflight:
+    runs-on: macos-26
+    environment: app-store
+    env:
+      PROJECT: ios/Courier/Courier/Courier.xcodeproj
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Write App Store Connect API key
+        # runner.temp is not available in job-level env, so paths go via GITHUB_ENV.
+        run: |
+          echo "ARCHIVE=$RUNNER_TEMP/Courier.xcarchive" >> "$GITHUB_ENV"
+          echo "EXPORT_DIR=$RUNNER_TEMP/export" >> "$GITHUB_ENV"
+          echo "ASC_KEY_PATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+          echo "${{ secrets.ASC_API_KEY_P8_BASE64 }}" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+
+      - name: Compute version
+        id: version
+        run: |
+          # Build numbers must only go up. TestFlight was at 24 before CI.
+          echo "build=$(( 100 + ${{ github.run_number }} ))" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/ios/v* ]]; then
+            echo "marketing=${GITHUB_REF#refs/tags/ios/v}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Archive
+        # Automatic signing via the API key: Xcode fetches or creates the
+        # certificate and profiles for the app and its notification extension.
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project "$PROJECT" \
+            -scheme Courier \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$ARCHIVE" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "${{ secrets.ASC_KEY_ID }}" \
+            -authenticationKeyIssuerID "${{ secrets.ASC_ISSUER_ID }}" \
+            CURRENT_PROJECT_VERSION=${{ steps.version.outputs.build }} \
+            ${{ steps.version.outputs.marketing && format('MARKETING_VERSION={0}', steps.version.outputs.marketing) || '' }} \
+            | xcbeautify --renderer github-actions
+
+      - name: Upload to TestFlight
+        # destination=upload in ExportOptions.plist sends the build straight
+        # to App Store Connect.
+        run: |
+          set -o pipefail
+          xcodebuild -exportArchive \
+            -archivePath "$ARCHIVE" \
+            -exportPath "$EXPORT_DIR" \
+            -exportOptionsPlist ios/ExportOptions.plist \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "${{ secrets.ASC_KEY_ID }}" \
+            -authenticationKeyIssuerID "${{ secrets.ASC_ISSUER_ID }}" \
+            | xcbeautify --renderer github-actions
+
+      - name: Summary
+        run: echo "Uploaded build ${{ steps.version.outputs.build }} to App Store Connect. It appears in TestFlight once processing finishes." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up key
+        if: always()
+        run: rm -f "$ASC_KEY_PATH"
