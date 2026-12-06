@@ -25,6 +25,7 @@ import (
 
 	"github.com/grishalr/courier-social/api/handlers"
 	"github.com/grishalr/courier-social/internal/auth"
+	"github.com/grishalr/courier-social/internal/appicons"
 	"github.com/grishalr/courier-social/internal/blocks"
 	"github.com/grishalr/courier-social/internal/bskynotif"
 	"github.com/grishalr/courier-social/internal/classifier"
@@ -662,7 +663,7 @@ func main() {
 			FromName:    n.AuthorName,
 			FromAvatar:  n.AuthorAvatar,
 			AppName:     n.App.AppName,
-			AppFavicon:  n.App.FaviconURL,
+			AppFavicon:  appIcon(n.App),
 			SubjectText: n.Body,
 			CreatedAt:   time.Now().UTC().Format(time.RFC3339),
 		}
@@ -705,6 +706,7 @@ func main() {
 	} else if !strings.HasPrefix(oauthBaseURL, "http://localhost") {
 		log.Println("⚠️ oauth: OAUTH_CLIENT_KEY not set; sign-in will fail against the published client metadata")
 	}
+	iconH := handlers.NewIconHandler(appicons.New(rdb, netguard.NewClient(10*time.Second)))
 	oh := handlers.NewOAuthHandlers(oauthSessions, oauthBaseURL)
 	if bskyGrants != nil && oauth.Confidential() {
 		oh.WithSignInGrant(bskynotif.Scope, bskyGrants.SaveFromSignIn)
@@ -755,6 +757,7 @@ func main() {
 		// OAuth flow
 		r.Get("/oauth-client-metadata.json", oh.ClientMetadata)
 		r.Get("/oauth/jwks.json", oh.JWKS)
+		r.Get("/icons/{file}", iconH.Serve)
 		r.Post("/auth/oauth/start", oh.Start)
 		r.Post("/auth/oauth/exchange", oh.Exchange)
 		r.Get("/auth/callback", oh.Callback)
@@ -955,6 +958,18 @@ func appNameFromCollection(collection string) string {
 	}
 	return ""
 }
+
+// appIcon is the URL of an app's square icon, served by this server (see
+// internal/appicons), or its catalog favicon when it has no https URL.
+func appIcon(app *registry.CatalogApp) string {
+	if u := handlers.IconURL(publicAPIURL, app); u != "" {
+		return u
+	}
+	return app.FaviconURL
+}
+
+// publicAPIURL is this server's public address.
+var publicAPIURL = env("PUBLIC_API_URL", "https://api.courier.social")
 
 // quietPush reports whether a notification only says someone noticed you.
 // Those arrive silently, without lighting the screen; replies, mentions and
@@ -1160,7 +1175,7 @@ func enrichNotification(notif *classifier.Notification, profile *hydrator.ActorP
 			for _, app := range registry.CatalogAll() {
 				if app.AppURL == preferredURL {
 					e.AppName = app.AppName
-					e.AppFavicon = app.FaviconURL
+					e.AppFavicon = appIcon(&app)
 					break
 				}
 			}
@@ -1170,7 +1185,7 @@ func enrichNotification(notif *classifier.Notification, profile *hydrator.ActorP
 			catalogMap := registry.CatalogByCollection()
 			if app := registry.MatchApp(notif.Collection, catalogMap); app != nil {
 				e.AppName = app.AppName
-				e.AppFavicon = app.FaviconURL
+				e.AppFavicon = appIcon(app)
 			}
 		}
 	}
