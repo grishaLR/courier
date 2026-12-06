@@ -21,12 +21,12 @@ func NewCatalogHandlers(reg *registry.Registry) *CatalogHandlers {
 }
 
 type AppGroup struct {
-	Category string               `json:"category"`
+	Category string                `json:"category"`
 	Apps     []registry.CatalogApp `json:"apps"`
 }
 
 type UserAppsResponse struct {
-	YourApps   []AppGroup `json:"yourApps"`
+	YourApps     []AppGroup `json:"yourApps"`
 	DiscoverApps []AppGroup `json:"discoverApps"`
 }
 

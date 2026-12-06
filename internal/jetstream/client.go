@@ -14,13 +14,13 @@ import (
 )
 
 type Client struct {
-	url        string
-	dids       map[string]bool
-	mu         sync.RWMutex
-	conn       *websocket.Conn
-	cursor     int64
-	onEvent    func(*Event)
-	onCursor   func(int64)
+	url         string
+	dids        map[string]bool
+	mu          sync.RWMutex
+	conn        *websocket.Conn
+	cursor      int64
+	onEvent     func(*Event)
+	onCursor    func(int64)
 	collections []string
 }
 

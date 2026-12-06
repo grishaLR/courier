@@ -15,29 +15,38 @@ val localProps = Properties().apply {
 
 android {
     namespace = "social.courier.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "social.courier.app"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 9
-        versionName = "1.0"
+        targetSdk = 36
+        // CI passes -PversionCode / -PversionName; local builds use the defaults.
+        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 9
+        versionName = project.findProperty("versionName") as String? ?: "1.0"
     }
 
+    // Release signing comes from local.properties (local) or environment
+    // variables (CI). Without a keystore, release builds are left unsigned so
+    // debug builds and lint still work on a fresh clone.
+    fun signingValue(key: String): String? = (localProps[key] as String?) ?: System.getenv(key)
+    val keystorePath = signingValue("KEYSTORE_PATH")
+
     signingConfigs {
-        create("release") {
-            storeFile = file(localProps["KEYSTORE_PATH"] as String)
-            storePassword = localProps["KEYSTORE_PASSWORD"] as String
-            keyAlias = localProps["KEY_ALIAS"] as String
-            keyPassword = localProps["KEY_PASSWORD"] as String
+        if (keystorePath != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = signingValue("KEYSTORE_PASSWORD")
+                keyAlias = signingValue("KEY_ALIAS")
+                keyPassword = signingValue("KEY_PASSWORD")
+            }
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 

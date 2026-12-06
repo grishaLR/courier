@@ -21,7 +21,7 @@ type BlogSub struct {
 	PublicationURI string `json:"publicationUri"` // at://did/collection/rkey
 	AuthorDID      string `json:"authorDid"`
 	BlogName       string `json:"blogName"`
-	Platform       string `json:"platform"`       // app name from catalog
+	Platform       string `json:"platform"` // app name from catalog
 	WebURL         string `json:"webUrl,omitempty"`
 	IconURL        string `json:"iconUrl,omitempty"`
 	Enabled        bool   `json:"enabled"`
@@ -85,9 +85,9 @@ func New(rdb *redis.Client) *Manager {
 }
 
 // Redis key helpers
-func userSubsKey(did string) string     { return "blog_subs:" + did }
-func authorWatchKey(did string) string   { return "blog_watchers:" + did }
-func blogPrefsKey(did string) string     { return "blog_prefs:" + did }
+func userSubsKey(did string) string    { return "blog_subs:" + did }
+func authorWatchKey(did string) string { return "blog_watchers:" + did }
+func blogPrefsKey(did string) string   { return "blog_prefs:" + did }
 
 // IsDocumentCollection returns the platform name if the collection is a blog document type.
 func IsDocumentCollection(collection string) (string, bool) {

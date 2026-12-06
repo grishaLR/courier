@@ -10,8 +10,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"log"
 	"io"
+	"log"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -84,7 +84,9 @@ func ResolveHandle(handle string) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
-	var result struct{ DID string `json:"did"` }
+	var result struct {
+		DID string `json:"did"`
+	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return "", err
 	}
@@ -305,14 +307,14 @@ func PushAuthorizationRequest(authServer *AuthServerMetadata, clientMetadataURL,
 
 	body := url.Values{
 		"client_id":             {clientMetadataURL},
-		"response_type":        {"code"},
-		"redirect_uri":         {redirectURI},
-		"scope":                {scope},
-		"state":                {state},
-		"code_challenge":       {codeChallenge},
+		"response_type":         {"code"},
+		"redirect_uri":          {redirectURI},
+		"scope":                 {scope},
+		"state":                 {state},
+		"code_challenge":        {codeChallenge},
 		"code_challenge_method": {"S256"},
-		"login_hint":           {loginHint},
-		"dpop_jkt":             {thumbprint},
+		"login_hint":            {loginHint},
+		"dpop_jkt":              {thumbprint},
 	}
 
 	req, _ := http.NewRequest("POST", authServer.PAREndpoint, strings.NewReader(body.Encode()))

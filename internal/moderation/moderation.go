@@ -49,12 +49,12 @@ func (m *Moderator) UnblockDID(did string) {
 
 // badLabels that indicate a sender should be suppressed
 var badLabels = map[string]bool{
-	"spam":           true,
-	"impersonation":  true,
-	"scam":           true,
-	"misleading":     true,
-	"!warn":          true,
-	"!hide":          true,
+	"spam":                true,
+	"impersonation":       true,
+	"scam":                true,
+	"misleading":          true,
+	"!warn":               true,
+	"!hide":               true,
 	"!no-unauthenticated": true,
 }
 
