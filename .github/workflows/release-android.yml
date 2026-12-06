@@ -90,6 +90,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/out/courier-$VERSION_NAME.apk"
           cp app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/out/courier-$VERSION_NAME.aab"
+          # The release gets one APK with a fixed name, so courier.social can
+          # link to releases/latest/download/courier.apk and Obtainium finds a
+          # single APK to install.
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/courier.apk"
 
       - uses: actions/upload-artifact@v5
         with:
@@ -101,7 +105,7 @@ jobs:
         working-directory: .
         run: >-
           gh release create "$GITHUB_REF_NAME"
-          "$RUNNER_TEMP/out/courier-$VERSION_NAME.apk"
+          "$RUNNER_TEMP/courier.apk"
           --title "Android $VERSION_NAME"
           --generate-notes
         env:
