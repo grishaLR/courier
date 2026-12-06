@@ -969,12 +969,33 @@
   },
   {
     "collectionPrefix": "social.colibri",
-    "appName": "Chats where you truly own your data.",
+    "appName": "Colibri",
     "appUrl": "https://colibri.social",
-    "category": "Other",
+    "category": "Chat",
     "description": "Colibri is an open source chat platform built on the AT protocol for \tcommunities big and small.",
     "faviconUrl": "https://colibri.social/og.png",
-    "alternativeFor": ""
+    "alternativeFor": "",
+    "pushConnector": {
+      "permissionSet": "social.colibri.beta.permissionPush",
+      "service": "did:web:api.colibri.social#colibri_notifs",
+      "register": "social.colibri.beta.notification.registerPush",
+      "unregister": "social.colibri.beta.notification.unregisterPush",
+      "platform": "web",
+      "senderKey": "BHXUSsbpLzISEDgFxuZ0MaYQmQBE3FWv6roO7KnJ96zr6DBywQnOaubdraTb23l-ifiQ2_CB-3EIhF-GjmQ3KaU",
+      "fields": {
+        "kind": "kind",
+        "body": "data.body",
+        "id": "tag",
+        "authorDid": "data.messageAuthor",
+        "authorName": "data.authorName",
+        "authorAvatar": "data.authorAvatarUrl",
+        "deepLink": "data.deepLink"
+      },
+      "deepLinkRewrite": {
+        "from": "social.colibri:/channel/",
+        "to": "https://colibri.social/app/c/"
+      }
+    }
   },
   {
     "collectionPrefix": "pub.chive",

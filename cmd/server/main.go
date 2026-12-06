@@ -27,6 +27,7 @@ import (
 	"github.com/grishalr/courier-social/internal/classifier"
 	"github.com/grishalr/courier-social/internal/oauth"
 	"github.com/grishalr/courier-social/internal/hydrator"
+	"github.com/grishalr/courier-social/internal/inbound"
 	"github.com/grishalr/courier-social/internal/jetstream"
 	"github.com/grishalr/courier-social/internal/moderation"
 	"github.com/grishalr/courier-social/internal/push"
@@ -145,6 +146,52 @@ func main() {
 		log.Printf("subscriptions: rebuild error: %v", err)
 	}
 
+	// sendPush delivers an enriched notification to the user's device, if they
+	// have a push target. Shared by the firehose, blog and inbound paths.
+	sendPush := func(user *registry.User, enriched *EnrichedNotification) {
+		if dispatcher == nil {
+			log.Printf("⚠️ push: no dispatcher configured")
+			return
+		}
+		if user.DeviceToken == "" {
+			log.Printf("⚠️ push: no device token for %s", user.DID)
+			return
+		}
+		title, body := formatPush(enriched)
+		pushNotif := &push.Notification{
+			Title:       title,
+			Body:        body,
+			Token:       user.DeviceToken,
+			Platform:    user.Platform,
+			WebPushKeys: webPushKeys(user),
+			Category:    string(enriched.Type),
+			Data: map[string]string{
+				"type":        string(enriched.Type),
+				"uri":         enriched.URI,
+				"fromDid":     enriched.FromDID,
+				"fromAvatar":  enriched.FromAvatar,
+				"appFavicon":  enriched.AppFavicon,
+				"deepLink":    enriched.DeepLink,
+				"subjectText": enriched.SubjectText,
+			},
+		}
+		log.Printf("📲 push: sending %s to %s (%s token %s…)", enriched.Type, user.DID, user.Platform, push.TokenPrefix(user.DeviceToken))
+		go func(token string) {
+			result := dispatcher.Send(pushNotif)
+			if result.Err != nil {
+				log.Printf("⚠️ push: send failed for %s: %v", push.TokenPrefix(token), result.Err)
+			} else {
+				log.Printf("✅ push: sent to %s…", push.TokenPrefix(token))
+			}
+			if result.BadToken {
+				select {
+				case badTokens <- token:
+				default:
+				}
+			}
+		}(user.DeviceToken)
+	}
+
 	// Shared notification processing — used by both Spacedust and Jetstream
 	processNotification := func(notif *classifier.Notification) {
 		did := notif.ForDID
@@ -186,46 +233,7 @@ func main() {
 
 		notifHub.Broadcast(did, enriched)
 
-		if dispatcher == nil {
-			log.Printf("⚠️ push: no dispatcher configured")
-		} else if user.DeviceToken == "" {
-			log.Printf("⚠️ push: no device token for %s", did)
-		}
-		if dispatcher != nil && user.DeviceToken != "" {
-			title, body := formatPush(enriched)
-			pushNotif := &push.Notification{
-				Title:       title,
-				Body:        body,
-				Token:       user.DeviceToken,
-				Platform:    user.Platform,
-				WebPushKeys: webPushKeys(user),
-				Category:    string(notif.Type),
-				Data: map[string]string{
-					"type":        string(notif.Type),
-					"uri":         notif.URI,
-					"fromDid":     notif.FromDID,
-					"fromAvatar":  enriched.FromAvatar,
-					"appFavicon":  enriched.AppFavicon,
-					"deepLink":    enriched.DeepLink,
-					"subjectText": enriched.SubjectText,
-				},
-			}
-			log.Printf("📲 push: sending %s to %s (%s token %s…)", notif.Type, did, user.Platform, push.TokenPrefix(user.DeviceToken))
-			go func(token string) {
-				result := dispatcher.Send(pushNotif)
-				if result.Err != nil {
-					log.Printf("⚠️ push: send failed for %s: %v", push.TokenPrefix(token), result.Err)
-				} else {
-					log.Printf("✅ push: sent to %s…", push.TokenPrefix(token))
-				}
-				if result.BadToken {
-					select {
-					case badTokens <- token:
-					default:
-					}
-				}
-			}(user.DeviceToken)
-		}
+		sendPush(user, enriched)
 	}
 
 	// Process a blog post notification with publication metadata
@@ -268,43 +276,7 @@ func main() {
 
 		notifHub.Broadcast(did, enriched)
 
-		if dispatcher == nil {
-			log.Printf("⚠️ blog push: no dispatcher")
-		} else if user.DeviceToken == "" {
-			log.Printf("⚠️ blog push: no device token for %s", did)
-		} else {
-			title, body := formatPush(enriched)
-			log.Printf("📤 blog push: %s → %s: %s", did, title, body)
-			pushNotif := &push.Notification{
-				Title:       title,
-				Body:        body,
-				Token:       user.DeviceToken,
-				Platform:    user.Platform,
-				WebPushKeys: webPushKeys(user),
-				Category:    string(notif.Type),
-				Data: map[string]string{
-					"type":        string(notif.Type),
-					"uri":         notif.URI,
-					"fromDid":     notif.FromDID,
-					"fromAvatar":  enriched.FromAvatar,
-					"appFavicon":  enriched.AppFavicon,
-					"deepLink":    enriched.DeepLink,
-					"subjectText": enriched.SubjectText,
-				},
-			}
-			go func(token string) {
-				result := dispatcher.Send(pushNotif)
-				if result.Err != nil {
-					log.Printf("⚠️ blog push error: %v", result.Err)
-				}
-				if result.BadToken {
-					select {
-					case badTokens <- token:
-					default:
-					}
-				}
-			}(user.DeviceToken)
-		}
+		sendPush(user, enriched)
 	}
 
 	// Bounded worker pool — event handlers enqueue; workers do the slow Redis/HTTP work.
@@ -551,7 +523,60 @@ func main() {
 		}
 	}
 
-	h := handlers.New(reg, handlers.ResolveDID(bskyAPIURL), addDID, removeDID).
+	// Apps that push to Courier (see internal/inbound). Pushes are relayed
+	// through the same preferences, moderation, inbox and device push as
+	// firehose notifications.
+	inboundStore := inbound.NewStore(rdb)
+	deliverInbound := func(ctx context.Context, n *inbound.Notification) {
+		did := n.ForDID
+		uri := n.App.CollectionPrefix + ":" + n.ID
+		// Apps may retry a push; deliver each notification once.
+		if !rdb.SetNX(ctx, fmt.Sprintf("dedup:%s:%s", did, uri), "1", 10*time.Minute).Val() {
+			return
+		}
+		if n.AuthorDID != "" && !mod.Check(ctx, n.AuthorDID) {
+			log.Printf("🔍 mod: blocked inbound %s from %s", n.Kind, n.AuthorDID)
+			return
+		}
+		user, err := reg.GetUser(ctx, did)
+		if err != nil {
+			return
+		}
+		notifType := classifier.InferType(n.Kind)
+		if !wantsNotification(user.Preferences, notifType) ||
+			!reg.IsAppEnabled(ctx, did, n.App.CollectionPrefix) {
+			return
+		}
+		enriched := &EnrichedNotification{
+			Type:        notifType,
+			FromDID:     n.AuthorDID,
+			ForDID:      did,
+			Collection:  n.App.CollectionPrefix,
+			URI:         uri,
+			DeepLink:    n.DeepLink,
+			FromName:    n.AuthorName,
+			FromAvatar:  n.AuthorAvatar,
+			AppName:     n.App.AppName,
+			AppFavicon:  n.App.FaviconURL,
+			SubjectText: n.Body,
+			CreatedAt:   time.Now().UTC().Format(time.RFC3339),
+		}
+		reg.StoreNotification(ctx, did, enriched)
+		log.Printf("📬 inbound %s [%s] → %s", notifType, n.App.CollectionPrefix, did)
+		notifHub.Broadcast(did, enriched)
+		sendPush(user, enriched)
+	}
+	inboundH := inbound.NewHandler(inboundStore, env("PUBLIC_API_URL", "https://api.courier.social"), deliverInbound)
+
+	// Signing out also disconnects pushing apps; their next push gets 410 Gone.
+	onUnregister := func(did string) {
+		removeDID(did)
+		if err := inboundStore.DeleteAllForUser(context.Background(), did); err != nil {
+			log.Printf("inbound: cleanup for %s: %v", did, err)
+		}
+	}
+
+	h := handlers.New(reg, handlers.ResolveDID(bskyAPIURL), addDID, onUnregister).
 		WithUnifiedPush(dispatcher.VAPIDPublicKey())
 	blogH := handlers.NewBlogHandlers(subMgr)
 	oauthSessions := oauth.NewSessionStore(rdb)
@@ -562,7 +587,7 @@ func main() {
 	oh := handlers.NewOAuthHandlers(oauthSessions, oauthBaseURL)
 
 	r := chi.NewRouter()
-	r.Use(middleware.Logger)
+	r.Use(middleware.RequestLogger(redactingLogFormatter{&middleware.DefaultLogFormatter{Logger: log.New(os.Stdout, "", log.LstdFlags)}}))
 	r.Use(middleware.Recoverer)
 	r.Use(httprate.LimitByIP(60, time.Minute))
 	r.Use(cors.Handler(cors.Options{
@@ -599,6 +624,10 @@ func main() {
 
 		// Push transports the server supports (UnifiedPush VAPID key)
 		r.Get("/push/config", h.PushConfig)
+
+		// Web Push from apps that push to Courier; authenticated by the
+		// unguessable subscription id and the app's pinned VAPID key.
+		r.Post("/inbound/webpush/{id}", inboundH.ServeHTTP)
 	})
 
 	// ── Protected API (requires authenticated session) ───
@@ -1033,4 +1062,20 @@ func webPushKeys(u *registry.User) *push.WebPushKeys {
 		return nil
 	}
 	return &push.WebPushKeys{P256dh: u.PushP256dh, Auth: u.PushAuth}
+}
+
+// redactingLogFormatter keeps bearer secrets in URL paths out of request logs.
+// An inbound Web Push path (/inbound/webpush/{id}) is a capability: anyone
+// who knows it can attempt pushes to that subscription.
+type redactingLogFormatter struct{ next middleware.LogFormatter }
+
+func (f redactingLogFormatter) NewLogEntry(r *http.Request) middleware.LogEntry {
+	if strings.HasPrefix(r.URL.Path, "/inbound/webpush/") {
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = "/inbound/webpush/[redacted]"
+		r2.URL.RawPath = ""
+		r2.RequestURI = r2.URL.Path
+		return f.next.NewLogEntry(r2)
+	}
+	return f.next.NewLogEntry(r)
 }

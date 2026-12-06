@@ -57,6 +57,61 @@ type CatalogApp struct {
 	// SpacedustSources lists the "collection:field" pairs Spacedust needs to deliver
 	// notifications for this app. Omit for apps with no interactive notification model.
 	SpacedustSources []string    `json:"spacedustSources,omitempty"`
+	// PushConnector is set for apps whose notifications can't be read from the
+	// firehose (e.g. private data in permissioned spaces) but which deliver Web
+	// Push to an endpoint the user registers. Courier registers its own
+	// endpoint and relays what the app sends.
+	PushConnector *PushConnector `json:"pushConnector,omitempty"`
+}
+
+// PushConnector describes how to subscribe to an app's Web Push notifications
+// on a user's behalf and how to read the pushes it sends.
+type PushConnector struct {
+	// PermissionSet is the OAuth permission set the user grants Courier,
+	// requested as include:<PermissionSet>?aud=<Service>.
+	PermissionSet string `json:"permissionSet"`
+	// Service is the atproto-proxy target for Register/Unregister,
+	// e.g. "did:web:api.colibri.social#colibri_notifs".
+	Service    string `json:"service"`
+	Register   string `json:"register"`             // procedure NSID, called with provider=webpush
+	Unregister string `json:"unregister,omitempty"` // procedure NSID
+	Platform   string `json:"platform,omitempty"`   // platform value sent with Register; default "web"
+	// SenderKey optionally pins the app's VAPID public key. When empty, the
+	// first verified push to a subscription pins it.
+	SenderKey string `json:"senderKey,omitempty"`
+	// Fields maps Courier notification fields to dotted JSON paths in the
+	// decrypted push, e.g. "data.authorName".
+	Fields PushFieldMap `json:"fields"`
+	// DeepLinkRewrite turns an app-scheme deep link into a web URL by
+	// replacing the From prefix with To.
+	DeepLinkRewrite *PrefixRewrite `json:"deepLinkRewrite,omitempty"`
+}
+
+type PushFieldMap struct {
+	Kind         string `json:"kind"`         // mapped to a notification type by keyword ("mention", "reply", …)
+	Body         string `json:"body"`         // message text
+	ID           string `json:"id"`           // stable identifier, used for dedup and as the notification URI
+	AuthorDID    string `json:"authorDid"`
+	AuthorName   string `json:"authorName"`
+	AuthorAvatar string `json:"authorAvatar"`
+	DeepLink     string `json:"deepLink"`
+}
+
+type PrefixRewrite struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// CatalogPushConnector returns the catalog app with the given collection
+// prefix if it has a push connector.
+func CatalogPushConnector(collectionPrefix string) (*CatalogApp, bool) {
+	apps := CatalogAll()
+	for i := range apps {
+		if apps[i].CollectionPrefix == collectionPrefix && apps[i].PushConnector != nil {
+			return &apps[i], true
+		}
+	}
+	return nil, false
 }
 
 // LoadCatalogFromFile loads the app catalog from a JSON file.
