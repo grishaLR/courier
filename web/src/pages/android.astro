@@ -1,0 +1,182 @@
+---
+// Direct APK download for Android phones, mainly those without Google Play
+// services (GrapheneOS, LineageOS, /e/OS). The release workflow attaches
+// courier.apk to every android/v* GitHub Release, so these links always
+// point at the newest build.
+const repo = 'https://github.com/grishaLR/courier';
+const apkURL = `${repo}/releases/latest/download/courier.apk`;
+const releasesURL = `${repo}/releases/latest`;
+const obtainiumURL = `obtainium://add/${repo}`;
+const packageName = 'social.courier.app';
+const fingerprint =
+  '2D:D9:BA:2F:72:DC:E4:F7:61:08:E9:FC:66:76:4A:8F:B2:63:C2:63:6B:03:B1:18:31:CB:4C:F6:15:7B:05:A7';
+const title = 'Courier for Android (APK)';
+const description =
+  'Download Courier for Android directly, with UnifiedPush notifications for phones without Google Play services.';
+---
+
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{title}</title>
+  <meta name="description" content={description} />
+  <meta property="og:title" content={title} />
+  <meta property="og:description" content={description} />
+  <meta property="og:url" content="https://courier.social/android" />
+  <link rel="icon" type="image/png" href="/favicon.png" media="(prefers-color-scheme: light)" />
+  <link rel="icon" type="image/png" href="/favicon-dark.png" media="(prefers-color-scheme: dark)" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <style>
+    [data-theme="light"] {
+      --bg: #e9e7e7; --bg-alt: #f5f3f3; --text: #100f0f; --text-muted: #706a6a;
+      --border: #d4d2d2; --accent: #8e4162; --link: #fe0075;
+    }
+    [data-theme="dark"] {
+      --bg: #1f202a; --bg-alt: #282a36; --text: #f8f8f2; --text-muted: #b0b4c8;
+      --border: #414558; --accent: #bd93f9; --link: #ff79c6;
+    }
+    :root { --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.6; font-size: 15px;
+    }
+    a { color: var(--link); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .header {
+      border-bottom: 1px solid var(--border); padding: 12px 24px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .header h1 a { color: var(--text); }
+    .header-right { display: flex; align-items: center; gap: 12px; }
+    .theme-toggle {
+      background: none; border: 1px solid var(--border); border-radius: 6px;
+      padding: 4px 8px; cursor: pointer; font-size: 13px; color: var(--text-muted);
+    }
+    .theme-toggle:hover { color: var(--text); border-color: var(--accent); }
+
+    main { max-width: 680px; margin: 0 auto; padding: 40px 24px 80px; }
+    .lede h2 { font-size: 28px; line-height: 1.2; margin-bottom: 12px; }
+    .lede p { color: var(--text-muted); font-size: 16px; }
+
+    .actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 28px 0 8px; }
+    .btn {
+      display: inline-block; padding: 10px 18px; border-radius: 8px; font-weight: 600;
+      border: 1px solid var(--accent);
+    }
+    .btn:hover { text-decoration: none; }
+    .btn-primary { background: var(--accent); color: var(--bg); }
+    .btn-primary:hover { filter: brightness(1.1); }
+    .btn-secondary { color: var(--text); background: var(--bg-alt); border-color: var(--border); }
+    .btn-secondary:hover { border-color: var(--accent); }
+    .small { font-size: 13px; color: var(--text-muted); }
+
+    section { margin-top: 40px; }
+    section h3 { font-size: 17px; margin-bottom: 10px; }
+    ol, ul { padding-left: 22px; }
+    li { margin-bottom: 6px; }
+    li::marker { color: var(--text-muted); }
+
+    .card {
+      background: var(--bg-alt); border: 1px solid var(--border); border-radius: 8px;
+      padding: 14px 16px; margin-top: 10px;
+    }
+    .card dt { font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .card dd { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; margin-bottom: 10px; }
+    .card dd:last-child { margin-bottom: 0; }
+    code { font-family: var(--mono); font-size: 0.9em; }
+    .note { border-left: 3px solid var(--accent); padding-left: 12px; }
+  </style>
+  <script is:inline>
+    (function(){var t=localStorage.getItem('theme');if(t)document.documentElement.dataset.theme=t;else if(window.matchMedia('(prefers-color-scheme:dark)').matches)document.documentElement.dataset.theme='dark'})();
+  </script>
+</head>
+<body>
+  <div class="header">
+    <h1><a href="/">Courier</a></h1>
+    <div class="header-right">
+      <button class="theme-toggle" id="theme-toggle">dark</button>
+    </div>
+  </div>
+
+  <main>
+    <div class="lede">
+      <h2>Courier for Android, without Google</h2>
+      <p>
+        Get notifications from AT Protocol apps on any Android phone, including ones without Google Play
+        services, such as GrapheneOS, LineageOS or /e/OS. Notifications reach you through UnifiedPush,
+        using a distributor app you choose instead of Google.
+      </p>
+    </div>
+
+    <div class="actions">
+      <a class="btn btn-primary" href={apkURL}>Download APK</a>
+      <a class="btn btn-secondary" href={obtainiumURL}>Add to Obtainium</a>
+    </div>
+    <p class="small">
+      Needs Android 8.0 or later. <a href={releasesURL}>Release notes and older versions</a>
+    </p>
+
+    <section>
+      <h3>Get notifications without Google Play</h3>
+      <ol>
+        <li>
+          Install a UnifiedPush distributor, such as <a href="https://ntfy.sh">ntfy</a> or
+          <a href="https://unifiedpush.org/users/distributors/">another distributor</a>.
+        </li>
+        <li>Install Courier and sign in with your Atmosphere account (for example your Bluesky handle).</li>
+        <li>Open <strong>Preferences → Push Delivery</strong> and turn on <strong>Use UnifiedPush</strong>.</li>
+      </ol>
+      <p class="small" style="margin-top: 8px;">
+        On a phone with Google Play services, Courier uses Google's push service by default. You can still
+        switch to UnifiedPush.
+      </p>
+    </section>
+
+    <section>
+      <h3>Keep it up to date</h3>
+      <p>
+        <a href="https://obtainium.imranr.dev">Obtainium</a> checks Courier's GitHub releases and installs
+        updates for you. Without it, download the APK again from this page when a new version comes out.
+      </p>
+    </section>
+
+    <section>
+      <h3>Check the download</h3>
+      <p>
+        Every APK is signed with the same key. To confirm yours came from Courier, compare its signing
+        certificate with the one below, for example with <a href="https://github.com/soupslurpr/AppVerifier">AppVerifier</a>.
+      </p>
+      <dl class="card">
+        <dt>Package</dt>
+        <dd>{packageName}</dd>
+        <dt>Signing certificate (SHA-256)</dt>
+        <dd>{fingerprint}</dd>
+      </dl>
+    </section>
+
+    <section>
+      <h3>Already using Courier from Google Play?</h3>
+      <p class="note">
+        Google Play signs its copy of Courier with a different key, so the two can't update each other. To switch
+        between this APK and the Play Store version, uninstall Courier first, then install the other one and sign in again.
+      </p>
+    </section>
+  </main>
+
+  <script>
+    const toggle = document.getElementById('theme-toggle')!;
+    const html = document.documentElement;
+    toggle.textContent = html.dataset.theme === 'dark' ? 'light' : 'dark';
+    toggle.addEventListener('click', () => {
+      const next = html.dataset.theme === 'dark' ? 'light' : 'dark';
+      html.dataset.theme = next;
+      localStorage.setItem('theme', next);
+      toggle.textContent = next === 'dark' ? 'light' : 'dark';
+    });
+  </script>
+</body>
+</html>
