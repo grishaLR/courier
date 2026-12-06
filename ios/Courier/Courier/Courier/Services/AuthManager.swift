@@ -1,80 +1,149 @@
 import Foundation
 
+/// A signed-in account. Its Courier session token lives in the Keychain.
+struct Account: Codable, Identifiable, Equatable {
+    let did: String
+    var handle: String
+
+    var id: String { did }
+}
+
+/// The accounts signed in on this phone, Bluesky-app style: each keeps its
+/// own Courier session, and pushes arrive for all of them. One is active:
+/// the inbox, preferences and live stream show that one.
 @MainActor
 final class AuthManager: ObservableObject {
     static let shared = AuthManager()
 
+    @Published private(set) var accounts: [Account] = []
     @Published var isAuthenticated = false
+    /// The active account.
     @Published var did: String?
     @Published var handle: String?
 
     private(set) var sessionToken: String?
     private let defaults = UserDefaults.standard
     private let oauthService = OAuthService.shared
-    private let tokenKeychainKey = "courier.sessionToken"
+
+    // "courier.did" holds the active account (as it did when there was only
+    // one), so code that only needs "is anyone signed in" keeps working.
+    private let activeKey = "courier.did"
+    private let accountsKey = "courier.accounts"
+
+    private func tokenKey(_ did: String) -> String { "courier.sessionToken.\(did)" }
 
     private init() {
-        did = defaults.string(forKey: "courier.did")
-        handle = defaults.string(forKey: "courier.handle")
-        sessionToken = KeychainHelper.load(forKey: "courier.sessionToken")
-        isAuthenticated = did != nil && sessionToken != nil
+        migrateSingleAccount()
+        if let data = defaults.data(forKey: accountsKey),
+           let saved = try? JSONDecoder().decode([Account].self, from: data) {
+            // Drop any account whose session went missing.
+            accounts = saved.filter { KeychainHelper.load(forKey: tokenKey($0.did)) != nil }
+        }
+        let active = accounts.first { $0.did == defaults.string(forKey: activeKey) } ?? accounts.first
+        activate(active)
+    }
 
-        // Sync token to APIClient
-        if let token = sessionToken {
-            Task { await APIClient.shared.setSessionToken(token) }
+    /// Before multiple accounts, the one session was stored under fixed keys.
+    private func migrateSingleAccount() {
+        guard defaults.data(forKey: accountsKey) == nil,
+              let did = defaults.string(forKey: activeKey),
+              let token = KeychainHelper.load(forKey: "courier.sessionToken") else { return }
+        let account = Account(did: did, handle: defaults.string(forKey: "courier.handle") ?? did)
+        KeychainHelper.save(token, forKey: tokenKey(did))
+        if let data = try? JSONEncoder().encode([account]) {
+            defaults.set(data, forKey: accountsKey)
+        }
+        KeychainHelper.delete(forKey: "courier.sessionToken")
+        defaults.removeObject(forKey: "courier.handle")
+    }
+
+    private func saveAccounts() {
+        if let data = try? JSONEncoder().encode(accounts) {
+            defaults.set(data, forKey: accountsKey)
         }
     }
 
+    /// Makes `account` the active one (nil: signed out of everything).
+    private func activate(_ account: Account?) {
+        did = account?.did
+        handle = account?.handle
+        sessionToken = account.flatMap { KeychainHelper.load(forKey: tokenKey($0.did)) }
+        if let account {
+            defaults.set(account.did, forKey: activeKey)
+        } else {
+            defaults.removeObject(forKey: activeKey)
+        }
+        isAuthenticated = did != nil && sessionToken != nil
+        let token = sessionToken
+        Task { await APIClient.shared.setSessionToken(token) }
+    }
+
+    /// Signs in, or adds another account when already signed in. The new
+    /// account becomes the active one.
     func authenticate(handleOrDID: String) async throws {
         let inputHandle = handleOrDID.starts(with: "did:") ? nil : handleOrDID
 
         // Server-side OAuth: returns session token + authenticated DID
         let result = try await oauthService.authenticate(handleOrDID: handleOrDID)
-
         let resolvedHandle = inputHandle ?? result.did
 
-        // Store session
-        self.sessionToken = result.sessionToken
-        self.did = result.did
-        self.handle = resolvedHandle
-        self.isAuthenticated = true
-
-        defaults.set(result.did, forKey: "courier.did")
-        defaults.set(resolvedHandle, forKey: "courier.handle")
-        KeychainHelper.save(result.sessionToken, forKey: tokenKeychainKey)
+        KeychainHelper.save(result.sessionToken, forKey: tokenKey(result.did))
+        let account = Account(did: result.did, handle: resolvedHandle)
+        if let i = accounts.firstIndex(where: { $0.did == result.did }) {
+            accounts[i] = account // signed in again to the same account
+        } else {
+            accounts.append(account)
+        }
+        saveAccounts()
+        PushManager.shared.cancelPendingRelease(did: result.did)
 
         await APIClient.shared.setSessionToken(result.sessionToken)
-        PushManager.shared.cancelPendingRelease()
+        activate(account)
 
-        // Register device token with backend (now authenticated)
+        // Register the device for this account with its own session.
         if let token = PushManager.shared.deviceToken {
             _ = try await APIClient.shared.register(
                 handle: resolvedHandle,
                 did: result.did,
-                deviceToken: token
+                deviceToken: token,
+                sessionToken: result.sessionToken
             )
         }
     }
 
+    /// Switches the inbox, preferences and live stream to another account.
+    func switchTo(did: String) async {
+        guard did != self.did, let account = accounts.first(where: { $0.did == did }) else { return }
+        // Point the API client at the new session before views reload.
+        await APIClient.shared.setSessionToken(KeychainHelper.load(forKey: tokenKey(did)))
+        activate(account)
+    }
+
+    /// Sends a new device token to the server for every account.
+    func updateDeviceTokenForAllAccounts(_ token: String) async {
+        for account in accounts {
+            guard let session = KeychainHelper.load(forKey: tokenKey(account.did)) else { continue }
+            try? await APIClient.shared.updateDeviceToken(token: token, sessionToken: session)
+        }
+    }
+
+    /// Signs out of the active account only. Another signed-in account, if
+    /// any, becomes active.
     func signOut() async {
+        guard let did else { return }
         // Unregister deletes this account's data and stops its pushes. If it
-        // fails (expired session, no network), release the device token so a
-        // signed-out phone doesn't keep getting notifications.
-        var unregistered = false
-        if let did {
-            unregistered = (try? await APIClient.shared.unregister(did: did)) != nil
-        }
+        // fails (expired session, no network), release the device token for
+        // this account so a signed-out account doesn't keep notifying.
+        let unregistered = (try? await APIClient.shared.unregister(did: did)) != nil
         if !unregistered, let token = PushManager.shared.deviceToken {
-            await PushManager.shared.releaseToken(token)
+            await PushManager.shared.releaseToken(token, did: did)
         }
-        self.did = nil
-        self.handle = nil
-        self.sessionToken = nil
-        self.isAuthenticated = false
-        defaults.removeObject(forKey: "courier.did")
-        defaults.removeObject(forKey: "courier.handle")
-        KeychainHelper.delete(forKey: tokenKeychainKey)
-        await NotificationCache.shared.clear()
-        await APIClient.shared.setSessionToken(nil)
+        KeychainHelper.delete(forKey: tokenKey(did))
+        await NotificationCache.shared.clear(did: did)
+        accounts.removeAll { $0.did == did }
+        saveAccounts()
+        let next = accounts.first
+        await APIClient.shared.setSessionToken(next.flatMap { KeychainHelper.load(forKey: tokenKey($0.did)) })
+        activate(next)
     }
 }

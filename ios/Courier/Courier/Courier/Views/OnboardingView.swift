@@ -13,6 +13,11 @@ struct OnboardingView: View {
     @EnvironmentObject var authManager: AuthManager
     @EnvironmentObject var pushManager: PushManager
 
+    /// Shown from the account menu to sign in to another account.
+    var addingAccount = false
+    /// Called after a successful sign-in, or Cancel (closes the sheet).
+    var onSignedIn: (() -> Void)? = nil
+
     @State private var handleInput = ""
     @State private var suggestions: [ActorResult] = []
     @State private var isLoading = false
@@ -121,7 +126,7 @@ struct OnboardingView: View {
                             ProgressView()
                                 .frame(maxWidth: .infinity)
                         } else {
-                            Text("Login")
+                            Text(addingAccount ? "Add Account" : "Login")
                                 .frame(maxWidth: .infinity)
                         }
                     }
@@ -134,6 +139,13 @@ struct OnboardingView: View {
             }
             }
             .background(Color("BackgroundColor").ignoresSafeArea())
+            .toolbar {
+                if addingAccount {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { onSignedIn?() }
+                    }
+                }
+            }
         }
     }
 
@@ -165,6 +177,7 @@ struct OnboardingView: View {
 
         do {
             try await authManager.authenticate(handleOrDID: handleInput.trimmingCharacters(in: .whitespaces))
+            onSignedIn?()
         } catch {
             errorMessage = error.localizedDescription
         }

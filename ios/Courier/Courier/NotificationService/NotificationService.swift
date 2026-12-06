@@ -79,11 +79,20 @@ class NotificationService: UNNotificationServiceExtension {
         guard let headline = lines.first.map(String.init), !headline.isEmpty else { return nil }
         let preview = lines.count > 1 ? String(lines[1]) : ""
 
-        let source = [appName, fromHandle.isEmpty ? "" : "@\(fromHandle)"]
+        // With several accounts on the phone, the server names the one this
+        // is for; otherwise the sender's handle.
+        let forHandle = info["forHandle"] as? String ?? ""
+        let shownHandle = forHandle.isEmpty ? fromHandle : forHandle
+        let source = [appName, shownHandle.isEmpty ? "" : "@\(shownHandle)"]
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
         content.title = headline
-        content.body = preview.isEmpty ? source : preview
+        if preview.isEmpty {
+            content.body = source
+        } else {
+            // Which account it reached matters even with a preview.
+            content.body = forHandle.isEmpty ? preview : "\(preview)\n\(source)"
+        }
 
         let inImage = INImage(imageData: png)
         let sender = INPerson(

@@ -112,11 +112,7 @@ struct InboxView: View {
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        Task { await authManager.signOut() }
-                    } label: {
-                        Image(systemName: "rectangle.portrait.and.arrow.right")
-                    }
+                    AccountMenu()
                 }
             }
             .alert("Clear Notifications", isPresented: $showClearConfirm) {

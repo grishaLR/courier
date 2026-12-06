@@ -30,12 +30,9 @@ final class PushManager: NSObject, ObservableObject {
         let oldToken = self.deviceToken
         self.deviceToken = token
 
-        // If token changed and user is logged in, update the backend
+        // If the token changed, update it for every signed-in account.
         if token != oldToken {
-            Task {
-                guard UserDefaults.standard.string(forKey: "courier.did") != nil else { return }
-                try? await APIClient.shared.updateDeviceToken(token: token)
-            }
+            Task { await AuthManager.shared.updateDeviceTokenForAllAccounts(token) }
         }
     }
 
@@ -44,32 +41,71 @@ final class PushManager: NSObject, ObservableObject {
 
     // MARK: - Sign-out
 
-    private let pendingReleaseKey = "courier.pendingTokenRelease"
+    /// A release that failed at sign-out, retried at launch.
+    private struct PendingRelease: Codable, Equatable {
+        let token: String
+        /// The account signed out; nil for a release from before
+        /// multiple accounts (all accounts on the device).
+        let did: String?
+    }
 
-    /// Asks the server to stop pushing to `token`. If that fails too (offline),
-    /// remembers the token and tries again on the next launch.
-    func releaseToken(_ token: String) async {
-        do {
-            try await APIClient.shared.releaseDeviceToken(token)
-            UserDefaults.standard.removeObject(forKey: pendingReleaseKey)
-        } catch {
-            UserDefaults.standard.set(token, forKey: pendingReleaseKey)
+    private let pendingReleasesKey = "courier.pendingTokenReleases"
+    private let legacyPendingReleaseKey = "courier.pendingTokenRelease"
+
+    private var pendingReleases: [PendingRelease] {
+        get {
+            var list: [PendingRelease] = []
+            if let data = UserDefaults.standard.data(forKey: pendingReleasesKey),
+               let saved = try? JSONDecoder().decode([PendingRelease].self, from: data) {
+                list = saved
+            }
+            if let legacy = UserDefaults.standard.string(forKey: legacyPendingReleaseKey) {
+                list.append(PendingRelease(token: legacy, did: nil))
+            }
+            return list
+        }
+        set {
+            UserDefaults.standard.removeObject(forKey: legacyPendingReleaseKey)
+            if newValue.isEmpty {
+                UserDefaults.standard.removeObject(forKey: pendingReleasesKey)
+            } else if let data = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(data, forKey: pendingReleasesKey)
+            }
         }
     }
 
-    /// Retries a release that failed at sign-out. Skipped once the user has
-    /// signed in again: the token is theirs again and must keep working.
+    /// Asks the server to stop pushing to `token` for the account `did`. If
+    /// that fails too (offline), remembers it and tries again on the next
+    /// launch.
+    func releaseToken(_ token: String, did: String) async {
+        let release = PendingRelease(token: token, did: did)
+        if (try? await APIClient.shared.releaseDeviceToken(token, did: did)) != nil {
+            pendingReleases.removeAll { $0 == release }
+        } else if !pendingReleases.contains(release) {
+            pendingReleases.append(release)
+        }
+    }
+
+    /// Retries releases that failed at sign-out. One for an account that has
+    /// signed in again is dropped: its pushes must keep working.
     func retryPendingRelease() async {
-        guard let token = UserDefaults.standard.string(forKey: pendingReleaseKey) else { return }
-        guard UserDefaults.standard.string(forKey: "courier.did") == nil else {
-            UserDefaults.standard.removeObject(forKey: pendingReleaseKey)
-            return
+        let signedIn = Set(AuthManager.shared.accounts.map(\.did))
+        var remaining: [PendingRelease] = []
+        for release in pendingReleases {
+            if let did = release.did {
+                if signedIn.contains(did) { continue }
+            } else if !signedIn.isEmpty {
+                continue // from before multiple accounts: someone is signed in again
+            }
+            if (try? await APIClient.shared.releaseDeviceToken(release.token, did: release.did)) == nil {
+                remaining.append(release)
+            }
         }
-        await releaseToken(token)
+        pendingReleases = remaining
     }
 
-    /// Signing in again cancels any release still pending for this device.
-    func cancelPendingRelease() {
-        UserDefaults.standard.removeObject(forKey: pendingReleaseKey)
+    /// Signing in to an account cancels any release still pending for it.
+    func cancelPendingRelease(did: String) {
+        pendingReleases.removeAll { $0.did == did || $0.did == nil }
     }
 }

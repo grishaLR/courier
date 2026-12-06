@@ -291,11 +291,7 @@ struct PreferencesView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        Task { await authManager.signOut() }
-                    } label: {
-                        Image(systemName: "rectangle.portrait.and.arrow.right")
-                    }
+                    AccountMenu()
                 }
             }
             .onChange(of: typePrefs) { _, _ in
