@@ -1,0 +1,149 @@
+---
+// One page to send people to: how to install Courier on each platform.
+const testflightURL = 'https://testflight.apple.com/join/HDfrhzBq';
+const title = 'Get Courier';
+const description =
+  'Push notifications for the Atmosphere. Install Courier on iPhone or Android, with or without Google Play services.';
+---
+
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{title}</title>
+  <meta name="description" content={description} />
+  <meta property="og:title" content={title} />
+  <meta property="og:description" content={description} />
+  <meta property="og:url" content="https://courier.social/get" />
+  <meta property="og:image" content="https://courier.social/og-image.png" />
+  <link rel="icon" type="image/png" href="/favicon.png" media="(prefers-color-scheme: light)" />
+  <link rel="icon" type="image/png" href="/favicon-dark.png" media="(prefers-color-scheme: dark)" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <style>
+    [data-theme="light"] {
+      --bg: #e9e7e7; --bg-alt: #f5f3f3; --text: #100f0f; --text-muted: #706a6a;
+      --border: #d4d2d2; --accent: #8e4162; --link: #fe0075;
+    }
+    [data-theme="dark"] {
+      --bg: #1f202a; --bg-alt: #282a36; --text: #f8f8f2; --text-muted: #b0b4c8;
+      --border: #414558; --accent: #bd93f9; --link: #ff79c6;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.6; font-size: 15px;
+    }
+    a { color: var(--link); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .header {
+      border-bottom: 1px solid var(--border); padding: 12px 24px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .header h1 { font-size: 16px; font-weight: 600; }
+    .header h1 a { color: var(--text); }
+    .header-right { display: flex; align-items: center; gap: 12px; }
+    .header-link { font-size: 13px; color: var(--text-muted); }
+    .theme-toggle {
+      background: none; border: 1px solid var(--border); border-radius: 6px;
+      padding: 4px 8px; cursor: pointer; font-size: 13px; color: var(--text-muted);
+    }
+    .theme-toggle:hover { color: var(--text); border-color: var(--accent); }
+
+    main { max-width: 720px; margin: 0 auto; padding: 48px 24px 80px; }
+    .lede h2 { font-size: 32px; line-height: 1.15; margin-bottom: 12px; }
+    .lede p { color: var(--text-muted); font-size: 17px; max-width: 560px; }
+
+    .platforms { display: grid; gap: 14px; margin-top: 36px; }
+    .platform {
+      background: var(--bg-alt); border: 1px solid var(--border); border-radius: 10px;
+      padding: 20px; display: flex; gap: 16px; align-items: center; justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    .platform h3 { font-size: 17px; margin-bottom: 2px; }
+    .platform p { font-size: 14px; color: var(--text-muted); max-width: 420px; }
+    .btn {
+      display: inline-block; padding: 10px 18px; border-radius: 8px; font-weight: 600;
+      border: 1px solid var(--accent); background: var(--accent); color: var(--bg); white-space: nowrap;
+    }
+    .btn:hover { text-decoration: none; filter: brightness(1.1); }
+    .btn-secondary { background: none; color: var(--text); border-color: var(--border); }
+    .btn-secondary:hover { border-color: var(--accent); filter: none; }
+
+    section { margin-top: 48px; }
+    section h3 { font-size: 17px; margin-bottom: 10px; }
+    ul { padding-left: 22px; }
+    li { margin-bottom: 6px; }
+    li::marker { color: var(--text-muted); }
+    .small { font-size: 13px; color: var(--text-muted); margin-top: 16px; }
+  </style>
+  <script is:inline>
+    (function(){var t=localStorage.getItem('theme');if(t)document.documentElement.dataset.theme=t;else if(window.matchMedia('(prefers-color-scheme:dark)').matches)document.documentElement.dataset.theme='dark'})();
+  </script>
+</head>
+<body>
+  <div class="header">
+    <h1><a href="/">Courier</a></h1>
+    <div class="header-right">
+      <a class="header-link" href="/">App catalog</a>
+      <button class="theme-toggle" id="theme-toggle">dark</button>
+    </div>
+  </div>
+
+  <main>
+    <div class="lede">
+      <h2>Push notifications for the Atmosphere</h2>
+      <p>
+        Courier notifies you when people like, reply to, follow or mention you across AT Protocol apps,
+        all in one inbox. Sign in with your Atmosphere account, such as your Bluesky handle.
+      </p>
+    </div>
+
+    <div class="platforms">
+      <div class="platform">
+        <div>
+          <h3>iPhone</h3>
+          <p>Courier is in beta on TestFlight. The link installs TestFlight first if you don't have it.</p>
+        </div>
+        <a class="btn" href={testflightURL}>Join the beta</a>
+      </div>
+
+      <div class="platform">
+        <div>
+          <h3>Android</h3>
+          <p>
+            Install the app directly. It works with or without Google Play services, including on GrapheneOS,
+            with notifications through UnifiedPush.
+          </p>
+        </div>
+        <a class="btn" href="/android">Get the APK</a>
+      </div>
+    </div>
+
+    <section>
+      <h3>What you can do</h3>
+      <ul>
+        <li>Get likes, replies, reposts, follows and mentions from many Atmosphere apps in one place.</li>
+        <li>Choose which apps and which kinds of notifications reach you.</li>
+        <li>Connect apps that push to Courier directly, such as Colibri, to get their mentions and replies too.</li>
+      </ul>
+      <p class="small">
+        Courier never sees your password and keeps only what it needs to deliver notifications.
+        See the <a href="/privacy">privacy policy</a>.
+      </p>
+    </section>
+  </main>
+
+  <script>
+    const toggle = document.getElementById('theme-toggle')!;
+    const html = document.documentElement;
+    toggle.textContent = html.dataset.theme === 'dark' ? 'light' : 'dark';
+    toggle.addEventListener('click', () => {
+      const next = html.dataset.theme === 'dark' ? 'light' : 'dark';
+      html.dataset.theme = next;
+      localStorage.setItem('theme', next);
+      toggle.textContent = next === 'dark' ? 'light' : 'dark';
+    });
+  </script>
+</body>
+</html>

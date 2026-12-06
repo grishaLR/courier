@@ -99,6 +99,11 @@ const totalApps = catalog.length;
       padding: 4px 8px; cursor: pointer; font-size: 13px; color: var(--text-muted);
     }
     .theme-toggle:hover { color: var(--text); border-color: var(--accent); }
+    .get-app {
+      font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 6px;
+      background: var(--accent); color: var(--bg);
+    }
+    .get-app:hover { text-decoration: none; filter: brightness(1.1); }
     .json-link { font-size: 12px; font-family: var(--mono); color: var(--text-muted); }
 
     .toolbar {
@@ -217,7 +222,7 @@ const totalApps = catalog.length;
       <span class="subtitle">a window into the atmosphere</span>
     </div>
     <div class="header-right">
-      <a class="json-link" href="/android">Android APK</a>
+      <a class="get-app" href="/get">Get the Courier app</a>
       <a class="json-link" href="/api">API</a>
       <a class="json-link" href="/app_catalog.json">JSON</a>
       <button class="theme-toggle" id="theme-toggle">dark</button>
