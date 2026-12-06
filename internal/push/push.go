@@ -120,9 +120,9 @@ func (d *Dispatcher) worker(jobs <-chan job) {
 		var result *Result
 		switch j.notif.Platform {
 		case "ios":
-			result = d.sendAPNs(j.notif)
+			result = d.sendAPNs(fitNativePayload(j.notif))
 		case "android":
-			result = d.sendFCM(j.notif)
+			result = d.sendFCM(fitNativePayload(j.notif))
 		case PlatformUnifiedPush:
 			result = d.sendWebPush(j.notif)
 		default:
@@ -291,4 +291,42 @@ func TokenPrefix(token string) string {
 		return token
 	}
 	return token[:8]
+}
+
+// APNs and FCM reject payloads over 4 KB. FCM reports that as an invalid
+// argument, which reads as a bad token and would clear the user's device, so
+// keep each field within a budget that fits even with FCM's duplicated title
+// and body. Links and image URLs are dropped rather than cut, since a cut URL
+// is broken.
+const (
+	maxNativeTitle = 150
+	maxNativeBody  = 500
+	maxNativeText  = 300 // subjectText
+	maxNativeURL   = 400
+	maxNativeOther = 128
+)
+
+func fitNativePayload(n *Notification) *Notification {
+	out := *n
+	out.Title = truncateUTF8(n.Title, maxNativeTitle)
+	out.Body = truncateUTF8(n.Body, maxNativeBody)
+	out.Data = make(map[string]string, len(n.Data))
+	for k, v := range n.Data {
+		switch k {
+		case "subjectText":
+			v = truncateUTF8(v, maxNativeText)
+		case "uri", "deepLink", "fromAvatar", "appFavicon":
+			if len(v) > maxNativeURL {
+				v = ""
+			}
+		default:
+			if len(v) > maxNativeOther {
+				v = ""
+			}
+		}
+		if v != "" {
+			out.Data[k] = v
+		}
+	}
+	return &out
 }

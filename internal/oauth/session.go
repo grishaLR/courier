@@ -16,9 +16,19 @@ type SessionStore struct {
 }
 
 type Session struct {
-	DID    string `json:"did"`
-	Handle string `json:"handle,omitempty"`
+	DID       string    `json:"did"`
+	Handle    string    `json:"handle,omitempty"`
+	CreatedAt time.Time `json:"createdAt,omitempty"`
 }
+
+const (
+	// sessionIdle is how long a session lasts without use. Each use renews
+	// it, so a signed-in app keeps working (and can still sign out and
+	// disconnect its apps) as long as it's opened now and then.
+	sessionIdle = 7 * 24 * time.Hour
+	// sessionMaxAge caps a session however often it's used.
+	sessionMaxAge = 90 * 24 * time.Hour
+)
 
 func NewSessionStore(rdb *redis.Client) *SessionStore {
 	return &SessionStore{rdb: rdb}
@@ -49,12 +59,12 @@ func (s *SessionStore) GetOAuthState(ctx context.Context, state string) (*OAuthS
 // CreateSession creates a new session for an authenticated DID.
 func (s *SessionStore) CreateSession(ctx context.Context, did, handle string) (string, error) {
 	token := generateSessionToken()
-	session := Session{DID: did, Handle: handle}
+	session := Session{DID: did, Handle: handle, CreatedAt: time.Now().UTC()}
 	data, err := json.Marshal(session)
 	if err != nil {
 		return "", err
 	}
-	if err := s.rdb.Set(ctx, "session:"+token, data, 7*24*time.Hour).Err(); err != nil {
+	if err := s.rdb.Set(ctx, "session:"+token, data, sessionIdle).Err(); err != nil {
 		return "", err
 	}
 	return token, nil
@@ -69,6 +79,22 @@ func (s *SessionStore) GetSession(ctx context.Context, token string) (*Session, 
 	var session Session
 	if err := json.Unmarshal(data, &session); err != nil {
 		return nil, err
+	}
+	// Sessions created before CreatedAt existed have no age to check; they
+	// still expire after sessionIdle without use.
+	if !session.CreatedAt.IsZero() {
+		age := time.Since(session.CreatedAt)
+		if age > sessionMaxAge {
+			s.rdb.Del(ctx, "session:"+token)
+			return nil, fmt.Errorf("invalid or expired session")
+		}
+		ttl := sessionIdle
+		if left := sessionMaxAge - age; left < ttl {
+			ttl = left
+		}
+		s.rdb.Expire(ctx, "session:"+token, ttl)
+	} else {
+		s.rdb.Expire(ctx, "session:"+token, sessionIdle)
 	}
 	return &session, nil
 }

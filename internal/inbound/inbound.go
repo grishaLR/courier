@@ -22,8 +22,10 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
@@ -87,20 +89,48 @@ func (s *Store) Create(ctx context.Context, did, app string) (*Subscription, *pu
 		Auth:       auth,
 		CreatedAt:  time.Now().UTC(),
 	}
-	pipe := s.rdb.TxPipeline()
-	pipe.HSet(ctx, subKey(sub.ID), map[string]interface{}{
-		"did":        sub.DID,
-		"app":        sub.App,
-		"privateKey": sub.PrivateKey,
-		"auth":       sub.Auth,
-		"createdAt":  sub.CreatedAt.Format(time.RFC3339),
-	})
-	pipe.HSet(ctx, userSubsKey(did), app, sub.ID)
-	if _, err := pipe.Exec(ctx); err != nil {
+	// Replace any earlier subscription with this app in the same step:
+	// otherwise reconnecting would leave the old endpoint live, relaying
+	// pushes that Disconnect could no longer reach.
+	err = createScript.Run(ctx, s.rdb, []string{userSubsKey(did), subKey(sub.ID)},
+		app, sub.ID, sub.DID, sub.App, sub.PrivateKey, sub.Auth, sub.CreatedAt.Format(time.RFC3339),
+	).Err()
+	if err != nil && err != redis.Nil {
 		return nil, nil, err
 	}
 	return sub, recv, nil
 }
+
+// KEYS: user index, new subscription. ARGV: app, id, did, app, privateKey, auth, createdAt.
+var createScript = redis.NewScript(`
+local old = redis.call('HGET', KEYS[1], ARGV[1])
+if old and old ~= ARGV[2] then
+	redis.call('DEL', 'inbound:' .. old)
+end
+redis.call('HSET', KEYS[2], 'did', ARGV[3], 'app', ARGV[4], 'privateKey', ARGV[5], 'auth', ARGV[6], 'createdAt', ARGV[7])
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+return 0
+`)
+
+// DeleteSubscription removes one subscription by id, and the user's index
+// entry only if it still points at that id: a concurrent connect may have
+// replaced it with a working subscription.
+func (s *Store) DeleteSubscription(ctx context.Context, did, app, id string) error {
+	err := deleteSubScript.Run(ctx, s.rdb, []string{userSubsKey(did), subKey(id)}, app, id).Err()
+	if err == redis.Nil {
+		return nil
+	}
+	return err
+}
+
+// KEYS: user index, subscription. ARGV: app, id.
+var deleteSubScript = redis.NewScript(`
+redis.call('DEL', KEYS[2])
+if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then
+	redis.call('HDEL', KEYS[1], ARGV[1])
+end
+return 0
+`)
 
 func (s *Store) Get(ctx context.Context, id string) (*Subscription, error) {
 	v, err := s.rdb.HGetAll(ctx, subKey(id)).Result()
@@ -167,12 +197,23 @@ type Handler struct {
 	origin  string // scheme://host the VAPID "aud" claim must name
 	deliver DeliverFunc
 	now     func() time.Time
+	// inflight bounds concurrent deliveries; when it's full the app is told
+	// to retry later.
+	inflight chan struct{}
 }
+
+const (
+	maxInflight     = 64
+	deliveryTimeout = 30 * time.Second
+)
 
 // NewHandler: baseURL is the public URL of this server (e.g.
 // https://api.courier.social); endpoints are baseURL + Path(id).
 func NewHandler(store *Store, baseURL string, deliver DeliverFunc) *Handler {
-	return &Handler{store: store, origin: strings.TrimRight(baseURL, "/"), deliver: deliver, now: time.Now}
+	return &Handler{
+		store: store, origin: strings.TrimRight(baseURL, "/"), deliver: deliver, now: time.Now,
+		inflight: make(chan struct{}, maxInflight),
+	}
 }
 
 // Endpoint is the URL to register with the app for sub.
@@ -202,19 +243,34 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	app, ok := registry.CatalogPushConnector(sub.App)
 	if !ok {
-		http.Error(w, "unknown subscription", http.StatusGone)
+		// The subscription exists but the catalog lost its connector (a bad
+		// catalog deploy, or the default catalog after a load failure).
+		// 410 would make the app drop every subscription for good; 503 makes
+		// it retry once the catalog is fixed.
+		log.Printf("inbound: no push connector for %s in the catalog", sub.App)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
 
-	senderKey, err := h.verifyVAPID(r.Header.Get("Authorization"))
+	authz := r.Header.Get("Authorization")
+	expected := app.PushConnector.SenderKey
+	if expected == "" {
+		expected = sub.SenderKey
+	}
+	// Compare the claimed key with the pinned one before spending a
+	// signature check on it.
+	if expected != "" {
+		if k, err := vapidKeyParam(authz); err != nil || k != expected {
+			log.Printf("inbound: %s for %s: sender key does not match the pinned key", sub.App, sub.DID)
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+	}
+	senderKey, err := h.verifyVAPID(authz)
 	if err != nil {
 		log.Printf("inbound: %s for %s: rejected sender: %v", sub.App, sub.DID, err)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
-	}
-	expected := app.PushConnector.SenderKey
-	if expected == "" {
-		expected = sub.SenderKey
 	}
 	if expected == "" {
 		if _, err := h.store.pinSenderKey(ctx, sub.ID, senderKey); err != nil {
@@ -255,9 +311,41 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n.ForDID = sub.DID
+	select {
+	case h.inflight <- struct{}{}:
+	default:
+		// Busy: RFC 8030 push services retry on 429.
+		w.Header().Set("Retry-After", "30")
+		http.Error(w, "busy", http.StatusTooManyRequests)
+		return
+	}
 	w.WriteHeader(http.StatusCreated)
 	// Deliver after responding: the app only needs to know we have it.
-	go h.deliver(context.Background(), n)
+	go func() {
+		defer func() { <-h.inflight }()
+		ctx, cancel := context.WithTimeout(context.Background(), deliveryTimeout)
+		defer cancel()
+		h.deliver(ctx, n)
+	}()
+}
+
+// vapidKeyParam returns the k= key of a "vapid t=…, k=…" header, in the
+// unpadded base64url form the catalog pins.
+func vapidKeyParam(authz string) (string, error) {
+	params, ok := strings.CutPrefix(authz, "vapid ")
+	if !ok {
+		return "", errors.New("missing vapid authorization")
+	}
+	for _, p := range strings.Split(params, ",") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(p), "k="); ok {
+			raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(v, "="))
+			if err != nil {
+				return "", err
+			}
+			return base64.RawURLEncoding.EncodeToString(raw), nil
+		}
+	}
+	return "", errors.New("vapid header has no k")
 }
 
 // verifyVAPID checks an RFC 8292 "vapid t=<jwt>, k=<key>" header: the JWT is
@@ -312,17 +400,28 @@ func Map(plain []byte, app *registry.CatalogApp) (*Notification, error) {
 		return nil, fmt.Errorf("push is not a JSON object: %w", err)
 	}
 	f := app.PushConnector.Fields
+	// The app's text ends up in APNs and FCM payloads (4 KB limits) and in
+	// Redis keys, so cap every field.
 	n := &Notification{
 		App:          app,
-		Kind:         lookup(doc, f.Kind),
-		Body:         lookup(doc, f.Body),
+		Kind:         truncate(lookup(doc, f.Kind), maxKind),
+		Body:         truncate(lookup(doc, f.Body), maxBodyText),
 		ID:           lookup(doc, f.ID),
 		AuthorDID:    lookup(doc, f.AuthorDID),
-		AuthorName:   lookup(doc, f.AuthorName),
+		AuthorName:   truncate(lookup(doc, f.AuthorName), maxAuthorName),
 		AuthorAvatar: lookup(doc, f.AuthorAvatar),
 	}
 	if n.ID == "" {
 		return nil, errors.New("push has no id")
+	}
+	if len(n.ID) > maxID {
+		return nil, errors.New("push id too long")
+	}
+	if len(n.AuthorDID) > maxURL {
+		n.AuthorDID = ""
+	}
+	if len(n.AuthorAvatar) > maxURL {
+		n.AuthorAvatar = ""
 	}
 	if n.AuthorDID != "" && !strings.HasPrefix(n.AuthorDID, "did:") {
 		n.AuthorDID = ""
@@ -334,10 +433,45 @@ func Map(plain []byte, app *registry.CatalogApp) (*Notification, error) {
 	if rw := app.PushConnector.DeepLinkRewrite; rw != nil && strings.HasPrefix(link, rw.From) {
 		link = rw.To + strings.TrimPrefix(link, rw.From)
 	}
-	if strings.HasPrefix(link, "https://") {
+	if len(link) <= maxURL && sameSite(link, app.AppURL) {
 		n.DeepLink = link
 	}
 	return n, nil
+}
+
+const (
+	maxKind       = 64
+	maxBodyText   = 300
+	maxAuthorName = 100
+	maxID         = 256
+	maxURL        = 512
+)
+
+// sameSite reports whether link is an https URL on the app's own host or a
+// subdomain of it, so a push can't send a tap to an unrelated site.
+func sameSite(link, appURL string) bool {
+	l, err := url.Parse(link)
+	if err != nil || l.Scheme != "https" || l.User != nil {
+		return false
+	}
+	a, err := url.Parse(appURL)
+	if err != nil || a.Hostname() == "" {
+		return false
+	}
+	lh, ah := strings.ToLower(l.Hostname()), strings.ToLower(a.Hostname())
+	return lh == ah || strings.HasSuffix(lh, "."+ah)
+}
+
+// truncate shortens s to at most n bytes on a UTF-8 boundary, adding "…".
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := n - len("…")
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 // lookup follows a dotted path ("data.authorName") to a string value.

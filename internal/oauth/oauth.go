@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/grishalr/courier-social/internal/netguard"
 )
 
 // AuthServerMetadata from the PDS's .well-known/oauth-authorization-server
@@ -77,7 +79,7 @@ type DPoPState struct {
 // ResolveHandle resolves an AT Protocol handle to a DID.
 func ResolveHandle(handle string) (string, error) {
 	handle = strings.TrimPrefix(handle, "@")
-	resp, err := http.Get("https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=" + url.QueryEscape(handle))
+	resp, err := HTTPClient.Get("https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=" + url.QueryEscape(handle))
 	if err != nil {
 		return "", err
 	}
@@ -106,7 +108,7 @@ func ResolvePDS(did string) (string, error) {
 		docURL = "https://" + host + "/.well-known/did.json"
 	}
 
-	resp, err := http.Get(docURL)
+	resp, err := HTTPClient.Get(docURL)
 	if err != nil {
 		return "", err
 	}
@@ -119,7 +121,10 @@ func ResolvePDS(did string) (string, error) {
 
 	for _, svc := range doc.Service {
 		if svc.Type == "AtprotoPersonalDataServer" {
-			return svc.ServiceEndpoint, nil
+			if err := checkURL("PDS", svc.ServiceEndpoint); err != nil {
+				return "", err
+			}
+			return strings.TrimRight(svc.ServiceEndpoint, "/"), nil
 		}
 	}
 	return "", fmt.Errorf("no PDS found for %s", did)
@@ -130,7 +135,10 @@ func ResolvePDS(did string) (string, error) {
 // for bsky.social users that points to https://bsky.social, while for self-hosted
 // PDSes it typically points back at the PDS itself.
 func FetchAuthServerMetadata(pdsURL string) (*AuthServerMetadata, error) {
-	prResp, err := http.Get(pdsURL + "/.well-known/oauth-protected-resource")
+	if err := checkURL("PDS", pdsURL); err != nil {
+		return nil, err
+	}
+	prResp, err := HTTPClient.Get(pdsURL + "/.well-known/oauth-protected-resource")
 	if err != nil {
 		return nil, err
 	}
@@ -148,8 +156,11 @@ func FetchAuthServerMetadata(pdsURL string) (*AuthServerMetadata, error) {
 		return nil, fmt.Errorf("no authorization_servers advertised by PDS %s", pdsURL)
 	}
 	asURL := strings.TrimRight(pr.AuthorizationServers[0], "/")
+	if err := checkURL("authorization server", asURL); err != nil {
+		return nil, err
+	}
 
-	resp, err := http.Get(asURL + "/.well-known/oauth-authorization-server")
+	resp, err := HTTPClient.Get(asURL + "/.well-known/oauth-authorization-server")
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +169,10 @@ func FetchAuthServerMetadata(pdsURL string) (*AuthServerMetadata, error) {
 		return nil, fmt.Errorf("oauth-authorization-server returned %d", resp.StatusCode)
 	}
 	var meta AuthServerMetadata
-	if err := json.NewDecoder(resp.Body).Decode(&meta); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil {
+		return nil, err
+	}
+	if err := checkAuthServer(&meta); err != nil {
 		return nil, err
 	}
 	return &meta, nil
@@ -305,7 +319,7 @@ func PushAuthorizationRequest(authServer *AuthServerMetadata, clientMetadataURL,
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("DPoP", dpopJWT)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := HTTPClient.Do(req)
 	if err != nil {
 		return "", "", err
 	}
@@ -321,7 +335,7 @@ func PushAuthorizationRequest(authServer *AuthServerMetadata, clientMetadataURL,
 		req2, _ := http.NewRequest("POST", authServer.PAREndpoint, strings.NewReader(body.Encode()))
 		req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req2.Header.Set("DPoP", dpopJWT2)
-		resp2, err := http.DefaultClient.Do(req2)
+		resp2, err := HTTPClient.Do(req2)
 		if err != nil {
 			return "", "", err
 		}
@@ -383,7 +397,7 @@ func ExchangeCodeForToken(authServer *AuthServerMetadata, code, codeVerifier, cl
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("DPoP", dpopJWT)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := HTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -399,11 +413,15 @@ func ExchangeCodeForToken(authServer *AuthServerMetadata, code, codeVerifier, cl
 		req2, _ := http.NewRequest("POST", authServer.TokenEndpoint, strings.NewReader(body.Encode()))
 		req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req2.Header.Set("DPoP", dpopJWT2)
-		resp2, err := http.DefaultClient.Do(req2)
+		resp2, err := HTTPClient.Do(req2)
 		if err != nil {
 			return nil, err
 		}
 		defer resp2.Body.Close()
+		if resp2.StatusCode != 200 {
+			respBody, _ := io.ReadAll(io.LimitReader(resp2.Body, 4096))
+			return nil, fmt.Errorf("token exchange failed (%d): %s", resp2.StatusCode, string(respBody))
+		}
 		var token TokenResponse
 		if err := json.NewDecoder(resp2.Body).Decode(&token); err != nil {
 			return nil, err
@@ -445,7 +463,7 @@ func DPoPRequest(ctx context.Context, key *ecdsa.PrivateKey, accessToken, method
 		}
 		req.Header.Set("Authorization", "DPoP "+accessToken)
 		req.Header.Set("DPoP", proof)
-		resp, err := httpClient.Do(req)
+		resp, err := HTTPClient.Do(req)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -476,7 +494,7 @@ func RevokeToken(ctx context.Context, authServer *AuthServerMetadata, clientID, 
 		req, _ := http.NewRequestWithContext(ctx, "POST", authServer.RevocationEndpoint, strings.NewReader(form))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("DPoP", proof)
-		resp, err := httpClient.Do(req)
+		resp, err := HTTPClient.Do(req)
 		if err != nil {
 			return err
 		}
@@ -494,7 +512,52 @@ func RevokeToken(ctx context.Context, authServer *AuthServerMetadata, clientID, 
 	return fmt.Errorf("revocation nonce retry failed")
 }
 
-var httpClient = &http.Client{Timeout: 20 * time.Second}
+// HTTPClient makes every OAuth and PDS request. PDS, authorization server and
+// endpoint URLs come from DID documents and server metadata that anyone can
+// publish, so it refuses private and loopback addresses. Tests may replace it.
+var HTTPClient = netguard.NewClient(20 * time.Second)
+
+// RequireHTTPS rejects non-https PDS and authorization server URLs. Tests
+// that run against httptest servers turn it off.
+var RequireHTTPS = true
+
+// checkURL rejects URLs Courier shouldn't send requests to.
+func checkURL(kind, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("%s is not a valid URL", kind)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%s must not contain credentials", kind)
+	}
+	if RequireHTTPS && u.Scheme != "https" {
+		return fmt.Errorf("%s must use https", kind)
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return fmt.Errorf("%s must use https", kind)
+	}
+	return nil
+}
+
+// checkAuthServer validates every endpoint Courier will call on an
+// authorization server.
+func checkAuthServer(m *AuthServerMetadata) error {
+	for kind, u := range map[string]string{
+		"authorization endpoint": m.AuthorizationEndpoint,
+		"token endpoint":         m.TokenEndpoint,
+		"PAR endpoint":           m.PAREndpoint,
+	} {
+		if err := checkURL(kind, u); err != nil {
+			return err
+		}
+	}
+	if m.RevocationEndpoint != "" {
+		if err := checkURL("revocation endpoint", m.RevocationEndpoint); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func base64URLEncode(data []byte) string {
 	return base64.RawURLEncoding.EncodeToString(data)

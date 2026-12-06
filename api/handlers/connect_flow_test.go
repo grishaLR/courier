@@ -72,6 +72,10 @@ func newFakeAtproto(t *testing.T) *fakeAtproto {
 	})
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
+	// The fake servers are on loopback over http, which production refuses.
+	prevClient, prevHTTPS := oauth.HTTPClient, oauth.RequireHTTPS
+	oauth.HTTPClient, oauth.RequireHTTPS = f.srv.Client(), false
+	t.Cleanup(func() { oauth.HTTPClient, oauth.RequireHTTPS = prevClient, prevHTTPS })
 	return f
 }
 
@@ -173,5 +177,35 @@ func TestConnectCleansUpWhenAppRefuses(t *testing.T) {
 	}
 	if subs, _ := store.ForUser(context.Background(), "did:plc:alice"); len(subs) != 0 {
 		t.Fatalf("subscription left behind: %v", subs)
+	}
+}
+
+// Denying the permission sends the user back to the app, not to a JSON error.
+func TestCallbackDeniedConnectRedirectsToApp(t *testing.T) {
+	c, _, _, st := connectFixture(t)
+	ctx := context.Background()
+	if err := c.oauth.sessions.SaveOAuthState(ctx, "state-1", st); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	c.oauth.Callback(w, httptest.NewRequest("GET", "/auth/callback?error=access_denied&state=state-1", nil))
+	loc := w.Header().Get("Location")
+	if w.Code != http.StatusFound || !strings.HasPrefix(loc, "social.courier:/connect/callback?") ||
+		!strings.Contains(loc, "status=error") || !strings.Contains(loc, "wasn%27t+granted") {
+		t.Fatalf("status %d, redirect %q", w.Code, loc)
+	}
+}
+
+// A successful connect turns the app's notifications on.
+func TestConnectEnablesApp(t *testing.T) {
+	c, _, _, st := connectFixture(t)
+	var enabled string
+	c.WithAppEnabler(func(_ context.Context, did, app string) error {
+		enabled = did + " " + app
+		return nil
+	})
+	c.completeConnect(httptest.NewRecorder(), httptest.NewRequest("GET", "/auth/callback", nil), st, "code-1")
+	if enabled != "did:plc:alice social.colibri" {
+		t.Fatalf("enabled %q", enabled)
 	}
 }

@@ -126,7 +126,9 @@ struct PreferencesView: View {
                             .listRowBackground(Color("BackgroundColor"))
                         }
 
-                        if !connectable.isEmpty {
+                        // Keep the section when loading failed, so the error (and,
+                        // once fixed, Disconnect) can still be reached.
+                        if !connectable.isEmpty || connectError != nil {
                             Section {
                                 if connectedAppsExpanded {
                                     Text("These apps keep their data private, so Courier can only show their notifications if you connect them. Courier gets permission to receive notifications only, not to read your messages.")
@@ -424,10 +426,10 @@ struct PreferencesView: View {
         } catch {
             // Closing the sign-in sheet is not an error worth showing.
             if (error as? ASWebAuthenticationSessionError)?.code != .canceledLogin {
-                connectError = "Couldn't connect \(app.appName)."
+                connectError = Self.isUnauthorized(error) ? Self.sessionExpired : "Couldn't connect \(app.appName)."
             }
         }
-        connectable = (try? await APIClient.shared.listConnections()) ?? connectable
+        await reloadConnections()
     }
 
     private func disconnect(_ app: APIClient.ConnectableApp) async {
@@ -437,9 +439,30 @@ struct PreferencesView: View {
         do {
             try await APIClient.shared.disconnect(app: app.app)
         } catch {
-            connectError = "Couldn't disconnect \(app.appName)."
+            connectError = Self.isUnauthorized(error) ? Self.sessionExpired : "Couldn't disconnect \(app.appName)."
         }
-        connectable = (try? await APIClient.shared.listConnections()) ?? connectable
+        await reloadConnections()
+    }
+
+    private static let sessionExpired = "Your session has expired. Sign out and sign in again."
+
+    private static func isUnauthorized(_ error: Error) -> Bool {
+        if case .httpError(401) = error as? APIError { return true }
+        return false
+    }
+
+    /// Reloads the connectable apps, keeping the current list if that fails.
+    private func reloadConnections() async {
+        do {
+            connectable = try await APIClient.shared.listConnections()
+        } catch {
+            if Self.isUnauthorized(error) {
+                connectError = Self.sessionExpired
+                connectedAppsExpanded = true
+            } else if connectable.isEmpty {
+                connectError = "Couldn't load connected apps."
+            }
+        }
     }
 
     private func sectionLabel(_ title: String) -> some View {
@@ -630,7 +653,7 @@ struct PreferencesView: View {
             expandedCategories = Set(yourApps.map(\.category))
 
             // Apps that push to Courier (e.g. Colibri)
-            connectable = (try? await APIClient.shared.listConnections()) ?? []
+            await reloadConnections()
 
             // Load blog subscriptions
             blogSubs = (try? await APIClient.shared.getBlogSubs()) ?? []

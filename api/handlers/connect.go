@@ -47,6 +47,16 @@ type ConnectHandlers struct {
 	oauth   *OAuthHandlers
 	store   *inbound.Store
 	inbound *inbound.Handler
+	// enableApp turns on notifications from an app the user just connected.
+	enableApp func(ctx context.Context, did, app string) error
+}
+
+// WithAppEnabler sets how a successful connect turns on the app's
+// notifications. Clients store apps they haven't seen as off, so without this
+// a connected app could stay silent.
+func (c *ConnectHandlers) WithAppEnabler(f func(ctx context.Context, did, app string) error) *ConnectHandlers {
+	c.enableApp = f
+	return c
 }
 
 func NewConnectHandlers(oh *OAuthHandlers, store *inbound.Store, ih *inbound.Handler) *ConnectHandlers {
@@ -182,7 +192,32 @@ func (c *ConnectHandlers) completeConnect(w http.ResponseWriter, r *http.Request
 		log.Printf("connect: %s for %s failed: %v", appPrefix, st.DID, err)
 	} else {
 		log.Printf("connect: %s connected for %s", appPrefix, st.DID)
+		if c.enableApp != nil {
+			if eerr := c.enableApp(r.Context(), st.DID, appPrefix); eerr != nil {
+				log.Printf("connect: enable %s for %s: %v", appPrefix, st.DID, eerr)
+			}
+		}
 	}
+	c.redirectResult(w, r, st, err)
+}
+
+// failConnect redirects a connect flow that ended at the authorization server
+// (the user denied the permission, or the server reported an error).
+func (c *ConnectHandlers) failConnect(w http.ResponseWriter, r *http.Request, st *oauth.OAuthState, oauthErr string) {
+	log.Printf("connect: %s for %s: authorization server returned %s", st.ConnectApp, st.DID, oauthErr)
+	msg := "Something went wrong. Try again."
+	if oauthErr == "access_denied" {
+		name := st.ConnectApp
+		if app, ok := registry.CatalogPushConnector(st.ConnectApp); ok {
+			name = app.AppName
+		}
+		msg = "Permission to receive " + name + " notifications wasn't granted."
+	}
+	c.redirectResult(w, r, st, &connectError{msg, oauthErr})
+}
+
+func (c *ConnectHandlers) redirectResult(w http.ResponseWriter, r *http.Request, st *oauth.OAuthState, err error) {
+	appPrefix := st.ConnectApp
 	q := url.Values{"app": {appPrefix}}
 	if err != nil {
 		q.Set("status", "error")
@@ -255,7 +290,9 @@ func (c *ConnectHandlers) connect(ctx context.Context, st *oauth.OAuthState, cod
 	status, resp, err := oauth.DPoPRequest(ctx, dpopKey, token.AccessToken, "POST",
 		strings.TrimRight(st.PDS, "/")+"/xrpc/"+pc.Register, header, body)
 	if err != nil || status/100 != 2 {
-		c.store.Delete(context.WithoutCancel(ctx), st.DID, app.CollectionPrefix)
+		// Remove only this attempt's subscription: a concurrent connect may
+		// have succeeded and replaced it.
+		c.store.DeleteSubscription(context.WithoutCancel(ctx), st.DID, app.CollectionPrefix, sub.ID)
 		if err == nil {
 			err = fmt.Errorf("%s returned %d: %.300s", pc.Register, status, resp)
 		}

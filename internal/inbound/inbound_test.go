@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 	"github.com/alicebob/miniredis/v2"
@@ -39,6 +40,7 @@ func colibriApp() registry.CatalogApp {
 	return registry.CatalogApp{
 		CollectionPrefix: "social.colibri",
 		AppName:          "Colibri",
+		AppURL:           "https://colibri.social",
 		PushConnector: &registry.PushConnector{
 			PermissionSet: "social.colibri.beta.permissionPush",
 			Service:       "did:web:api.colibri.social#colibri_notifs",
@@ -244,5 +246,79 @@ func TestShippedCatalogColibriConnector(t *testing.T) {
 	if n.Kind != "mention" || n.AuthorName == "" || n.AuthorDID == "" || n.Body == "" ||
 		!strings.HasPrefix(n.DeepLink, "https://colibri.social/app/c/") {
 		t.Fatalf("catalog mapping incomplete: %+v", n)
+	}
+}
+
+func TestMapCapsFieldsAndDeepLinkHost(t *testing.T) {
+	app := colibriApp()
+	long := strings.Repeat("é", 3000)
+	n, err := Map([]byte(`{"tag":"x","kind":"mention","data":{"body":"`+long+`","authorName":"`+long+`","deepLink":"social.colibri:/channel/abc"}}`), &app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(n.Body) > maxBodyText || len(n.AuthorName) > maxAuthorName || !utf8.ValidString(n.Body) {
+		t.Fatalf("fields not capped: body %d, name %d", len(n.Body), len(n.AuthorName))
+	}
+	if n.DeepLink != "https://colibri.social/app/c/abc" {
+		t.Fatalf("own-site link dropped: %q", n.DeepLink)
+	}
+	for _, link := range []string{"https://evil.example/x", "https://colibri.social.evil.example/x", "http://colibri.social/x"} {
+		n, _ := Map([]byte(`{"tag":"x","data":{"deepLink":"`+link+`"}}`), &app)
+		if n.DeepLink != "" {
+			t.Errorf("%s kept", link)
+		}
+	}
+	if n, _ := Map([]byte(`{"tag":"x","data":{"deepLink":"https://www.colibri.social/x"}}`), &app); n.DeepLink == "" {
+		t.Error("subdomain link dropped")
+	}
+	if _, err := Map([]byte(`{"tag":"`+strings.Repeat("a", 300)+`"}`), &app); err == nil {
+		t.Error("oversized id accepted")
+	}
+}
+
+// Reconnecting must not leave the old endpoint relaying.
+func TestReconnectReplacesOldSubscription(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	first, _, _ := f.store.Create(ctx, "did:plc:a", "social.colibri")
+	second, _, _ := f.store.Create(ctx, "did:plc:a", "social.colibri")
+	if got, _ := f.store.Get(ctx, first.ID); got != nil {
+		t.Fatal("old subscription still exists after reconnect")
+	}
+	if err := f.store.Delete(ctx, "did:plc:a", "social.colibri"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.store.Get(ctx, second.ID); got != nil {
+		t.Fatal("subscription survives disconnect")
+	}
+}
+
+// A failed connect cleans up only its own subscription.
+func TestDeleteSubscriptionKeepsNewerOne(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	failed, _, _ := f.store.Create(ctx, "did:plc:a", "social.colibri")
+	f.store.rdb.HSet(ctx, subKey("other"), "did", "did:plc:a")                 // a concurrent connect's subscription…
+	f.store.rdb.HSet(ctx, userSubsKey("did:plc:a"), "social.colibri", "other") // …now in the index
+	if err := f.store.DeleteSubscription(ctx, "did:plc:a", "social.colibri", failed.ID); err != nil {
+		t.Fatal(err)
+	}
+	subs, _ := f.store.ForUser(ctx, "did:plc:a")
+	if subs["social.colibri"] != "other" {
+		t.Fatalf("index entry for the newer subscription removed: %v", subs)
+	}
+	if got, _ := f.store.Get(ctx, failed.ID); got != nil {
+		t.Fatal("failed subscription not removed")
+	}
+}
+
+// Losing the connector from the catalog must not tell apps to drop everything.
+func TestMissingConnectorIsUnavailableNotGone(t *testing.T) {
+	f := newFixture(t)
+	sub, recv, _ := f.store.Create(context.Background(), "did:plc:receiver", "social.colibri")
+	registry.SetCatalog(nil)
+	priv, pub, _ := webpush.GenerateVAPIDKeys()
+	if code := f.send(t, sub, recv.P256dh(), recv.Auth(), []byte(colibriMention), priv, pub); code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503", code)
 	}
 }

@@ -135,6 +135,15 @@ func (h *OAuthHandlers) Start(w http.ResponseWriter, r *http.Request) {
 func (h *OAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
+	// The authorization server reports a denial or failure with ?error= and no
+	// code. For a connect flow, send the user back to the app with the result
+	// rather than leaving them on an error page in the browser.
+	if oauthErr := r.URL.Query().Get("error"); oauthErr != "" && code == "" && state != "" && h.connect != nil {
+		if st, err := h.sessions.GetOAuthState(r.Context(), state); err == nil && st.ConnectApp != "" {
+			h.connect.failConnect(w, r, st, oauthErr)
+			return
+		}
+	}
 	if code == "" || state == "" {
 		httpError(w, http.StatusBadRequest, "missing code or state")
 		return

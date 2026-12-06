@@ -530,8 +530,12 @@ func main() {
 	deliverInbound := func(ctx context.Context, n *inbound.Notification) {
 		did := n.ForDID
 		uri := n.App.CollectionPrefix + ":" + n.ID
-		// Apps may retry a push; deliver each notification once.
-		if !rdb.SetNX(ctx, fmt.Sprintf("dedup:%s:%s", did, uri), "1", 10*time.Minute).Val() {
+		// Apps may retry a push; deliver each notification once. If Redis
+		// can't answer, deliver anyway: a rare duplicate beats a lost push.
+		first, err := rdb.SetNX(ctx, fmt.Sprintf("dedup:%s:%s", did, uri), "1", 10*time.Minute).Result()
+		if err != nil {
+			log.Printf("inbound: dedup check for %s: %v", did, err)
+		} else if !first {
 			return
 		}
 		if n.AuthorDID != "" && !mod.Check(ctx, n.AuthorDID) {
@@ -540,6 +544,7 @@ func main() {
 		}
 		user, err := reg.GetUser(ctx, did)
 		if err != nil {
+			log.Printf("inbound: load user %s: %v", did, err)
 			return
 		}
 		notifType := classifier.InferType(n.Kind)
@@ -585,12 +590,36 @@ func main() {
 	ah := handlers.NewAuthHandlers(authService, oauthSessions)
 	oauthBaseURL := env("BASE_URL", "https://courier.social")
 	oh := handlers.NewOAuthHandlers(oauthSessions, oauthBaseURL)
-	connectH := handlers.NewConnectHandlers(oh, inboundStore, inboundH)
+	connectH := handlers.NewConnectHandlers(oh, inboundStore, inboundH).
+		WithAppEnabler(func(ctx context.Context, did, app string) error {
+			prefs, err := reg.GetAppPreferences(ctx, did)
+			if err != nil {
+				return err
+			}
+			if prefs == nil {
+				prefs = map[string]bool{}
+			}
+			prefs[app] = true
+			return reg.SetAppPreferences(ctx, did, prefs)
+		})
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestLogger(redactingLogFormatter{&middleware.DefaultLogFormatter{Logger: log.New(os.Stdout, "", log.LstdFlags)}}))
 	r.Use(middleware.Recoverer)
-	r.Use(httprate.LimitByIP(60, time.Minute))
+	// Apps push every user's notifications from their own servers, so a
+	// per-IP limit would cap all relayed pushes together. Inbound pushes are
+	// limited per subscription instead (see the route below).
+	ipLimit := httprate.LimitByIP(60, time.Minute)
+	r.Use(func(next http.Handler) http.Handler {
+		limited := ipLimit(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/inbound/webpush/") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			limited.ServeHTTP(w, r)
+		})
+	})
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   []string{"https://courier.social", "https://www.courier.social", "http://localhost:*"},
 		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
@@ -628,7 +657,9 @@ func main() {
 
 		// Web Push from apps that push to Courier; authenticated by the
 		// unguessable subscription id and the app's pinned VAPID key.
-		r.Post("/inbound/webpush/{id}", inboundH.ServeHTTP)
+		r.With(httprate.Limit(120, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+			return r.URL.Path, nil
+		}))).Post("/inbound/webpush/{id}", inboundH.ServeHTTP)
 	})
 
 	// ── Protected API (requires authenticated session) ───
@@ -875,7 +906,9 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 		if appLabel == "" {
 			appLabel = collectionShortName(n.Collection)
 		}
-		return appLabel, fmt.Sprintf("%s interacted with your content on %s", name, appLabel)
+		// Pushes relayed from apps (e.g. a Colibri message) carry their text
+		// here; show it rather than an empty-looking notification.
+		return appLabel, fmt.Sprintf("%s interacted with your content on %s%s", name, appLabel, preview)
 	}
 }
 

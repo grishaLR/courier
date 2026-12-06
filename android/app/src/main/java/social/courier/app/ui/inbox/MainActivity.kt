@@ -1,6 +1,7 @@
 package social.courier.app.ui.inbox
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -76,6 +77,10 @@ class MainActivity : ComponentActivity() {
     companion object {
         fun isConnectCallback(uri: Uri): Boolean =
             uri.scheme == "social.courier" && uri.path == "/connect/callback"
+
+        private const val SESSION_EXPIRED = "Your session has expired. Sign out and sign in again."
+
+        private fun Throwable.isUnauthorized() = this is retrofit2.HttpException && code() == 401
     }
 
     private fun handleConnectCallback(intent: Intent?) {
@@ -85,6 +90,8 @@ class MainActivity : ComponentActivity() {
         val ok = uri.getQueryParameter("status") == "connected"
         val message = uri.getQueryParameter("message")
         connectResult.value = ConnectResult(app, ok, message)
+        // Consume it, so recreating the activity doesn't report it again.
+        intent.data = null
         Toast.makeText(
             this,
             if (ok) "Connected" else (message ?: "Couldn't connect"),
@@ -109,7 +116,9 @@ class MainActivity : ComponentActivity() {
                 requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-        handleConnectCallback(intent)
+        // After a rotation the activity is recreated with the same intent;
+        // its result was already shown.
+        if (savedInstanceState == null) handleConnectCallback(intent)
         setContent {
             CourierTheme(themeManager) {
                 AppShell()
@@ -424,13 +433,22 @@ class MainActivity : ComponentActivity() {
         var error by remember { mutableStateOf<String?>(null) }
         val result by connectResult.collectAsState()
         val resumed by resumes.collectAsState()
-        val scope = rememberCoroutineScope()
+        // Not rememberCoroutineScope: this section is a list item that leaves
+        // composition when collapsed or scrolled away, which would cancel a
+        // connect or disconnect mid-request.
+        val scope = lifecycleScope
         val bearer = "Bearer ${authManager.sessionToken}"
 
         suspend fun reload() {
             runCatching { ApiClient.api.listConnections(bearer) }
                 .onSuccess { apps = it; error = null }
-                .onFailure { if (apps == null) error = "Couldn't load apps." }
+                .onFailure { e ->
+                    error = when {
+                        e.isUnauthorized() -> SESSION_EXPIRED
+                        apps == null -> "Couldn't load apps."
+                        else -> error
+                    }
+                }
         }
         // Reload on open, when a connect sign-in comes back, and when the
         // screen returns after the sign-in tab was closed without finishing.
@@ -480,9 +498,13 @@ class MainActivity : ComponentActivity() {
                     } else if (app.connected) {
                         TextButton(onClick = {
                             busy = app.app
+                            error = null
+                            connectResult.value = null
                             scope.launch {
                                 runCatching { ApiClient.api.disconnect(bearer, app.app) }
-                                    .onFailure { error = "Couldn't disconnect ${app.appName}." }
+                                    .onFailure { e ->
+                                        error = if (e.isUnauthorized()) SESSION_EXPIRED else "Couldn't disconnect ${app.appName}."
+                                    }
                                 reload()
                                 busy = null
                             }
@@ -491,15 +513,21 @@ class MainActivity : ComponentActivity() {
                         Button(onClick = {
                             busy = app.app
                             error = null
+                            connectResult.value = null
                             scope.launch {
                                 runCatching { ApiClient.api.startConnect(bearer, app.app) }
                                     .onSuccess { res ->
                                         // The result returns via social.courier:/connect/callback.
-                                        CustomTabsIntent.Builder().build()
-                                            .launchUrl(this@MainActivity, Uri.parse(res.authorizationURL))
+                                        try {
+                                            CustomTabsIntent.Builder().build()
+                                                .launchUrl(this@MainActivity, Uri.parse(res.authorizationURL))
+                                        } catch (_: ActivityNotFoundException) {
+                                            error = "No browser is installed to sign in with."
+                                            busy = null
+                                        }
                                     }
-                                    .onFailure {
-                                        error = "Couldn't start connecting ${app.appName}."
+                                    .onFailure { e ->
+                                        error = if (e.isUnauthorized()) SESSION_EXPIRED else "Couldn't start connecting ${app.appName}."
                                         busy = null
                                     }
                             }
