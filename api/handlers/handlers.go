@@ -69,6 +69,9 @@ func (h *Handlers) validate(t *pushTarget, allowEmptyToken bool) error {
 			len(t.PushKeys.P256dh) > 128 || len(t.PushKeys.Auth) > 64 {
 			return fmt.Errorf("pushKeys.p256dh and pushKeys.auth are required for unifiedpush")
 		}
+		if err := push.ValidateWebPushKeys(t.PushKeys.P256dh, t.PushKeys.Auth); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("platform must be 'ios', 'android' or 'unifiedpush'")
 	}
@@ -197,6 +200,13 @@ func (h *Handlers) UpdateDeviceToken(w http.ResponseWriter, r *http.Request) {
 		// Older clients send only a rotated token for their existing platform.
 		if req.DeviceToken == "" {
 			httpError(w, http.StatusBadRequest, "deviceToken is required")
+			return
+		}
+		// The token is an APNs or FCM token. Storing it under a UnifiedPush
+		// target would make the next send reject it as a bad endpoint and
+		// clear it, so refuse; the client must name its platform.
+		if u, gerr := h.reg.GetUser(r.Context(), did); gerr == nil && u != nil && u.Platform == push.PlatformUnifiedPush {
+			httpError(w, http.StatusConflict, "this account delivers through UnifiedPush; send platform with the token")
 			return
 		}
 		err = h.reg.UpdateDeviceToken(r.Context(), did, req.DeviceToken)

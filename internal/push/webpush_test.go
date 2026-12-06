@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -211,5 +212,65 @@ func TestWebPushPayloadTrimsOnlyWhatIsNeeded(t *testing.T) {
 	}
 	if len(b) > maxWebPushPayload || len(b) < maxWebPushPayload-64 {
 		t.Fatalf("payload %d bytes, want close to %d", len(b), maxWebPushPayload)
+	}
+}
+
+func TestIsPublicAddrSpecialRanges(t *testing.T) {
+	for _, a := range []string{
+		"127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "0.1.2.3",
+		"240.0.0.1", "255.255.255.255", "198.18.0.1", "192.0.0.8",
+		"::1", "::127.0.0.1", "::ffff:127.0.0.1", "fe80::1", "fd00::1", "fec0::1",
+		"64:ff9b::a00:1",           // NAT64 → 10.0.0.1
+		"64:ff9b::a9fe:a9fe",       // NAT64 → 169.254.169.254
+		"2002:7f00:1::",            // 6to4 → 127.0.0.1
+		"2001:0:0:0:0:0:f5ff:fffe", // Teredo → 10.0.0.1
+	} {
+		if isPublicAddr(netip.MustParseAddr(a)) {
+			t.Errorf("%s should not be public", a)
+		}
+	}
+	for _, a := range []string{"1.1.1.1", "2606:4700:4700::1111", "64:ff9b::101:101", "2002:101:101::"} {
+		if !isPublicAddr(netip.MustParseAddr(a)) {
+			t.Errorf("%s should be public", a)
+		}
+	}
+}
+
+func TestNormalizeVAPIDKeys(t *testing.T) {
+	priv, _ := ecdh.P256().GenerateKey(rand.Reader)
+	pub := base64.RawURLEncoding.EncodeToString(priv.PublicKey().Bytes())
+	privS := base64.RawURLEncoding.EncodeToString(priv.Bytes())
+
+	gotPub, gotPriv, err := NormalizeVAPIDKeys(base64.URLEncoding.EncodeToString(priv.PublicKey().Bytes())+"\n", privS)
+	if err != nil || gotPub != pub || gotPriv != privS {
+		t.Fatalf("padded key not normalized: %q %v", gotPub, err)
+	}
+	other, _ := ecdh.P256().GenerateKey(rand.Reader)
+	if _, _, err := NormalizeVAPIDKeys(base64.RawURLEncoding.EncodeToString(other.PublicKey().Bytes()), privS); err == nil {
+		t.Fatal("mismatched pair accepted")
+	}
+	if _, _, err := NormalizeVAPIDKeys(pub, "not-a-key"); err == nil {
+		t.Fatal("malformed private key accepted")
+	}
+}
+
+func TestWebPushInvalidKeysIsBadToken(t *testing.T) {
+	d := &Dispatcher{webPush: &WebPushConfig{}, webPushHTTP: http.DefaultClient}
+	r := d.sendWebPush(&Notification{
+		Token:       "https://push.example.com/x",
+		Platform:    PlatformUnifiedPush,
+		WebPushKeys: &WebPushKeys{P256dh: "BPkey", Auth: "authsecret"},
+	})
+	if !r.BadToken {
+		t.Fatalf("want BadToken, got %+v", r)
+	}
+}
+
+func TestTokenPrefixEndpoint(t *testing.T) {
+	if got := TokenPrefix("https://ntfy.sh/upAbCdEf123456"); got != "ntfy.sh…123456" {
+		t.Fatalf("got %q", got)
+	}
+	if got := TokenPrefix("abc"); got != "abc" {
+		t.Fatalf("got %q", got)
 	}
 }

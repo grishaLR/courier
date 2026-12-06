@@ -469,8 +469,7 @@ class MainActivity : ComponentActivity() {
                 status.error != null -> status.error
                 !status.endpointReady -> "Waiting for your distributor…"
                 else -> "Delivering through " +
-                    (status.distributorPackage?.let { PushTransport.distributorLabel(this@MainActivity, it) }
-                        ?: "your distributor") + "."
+                    (status.distributorLabel ?: "your distributor") + "."
             }
             Spacer(Modifier.height(8.dp))
             Text(

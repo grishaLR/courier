@@ -7,6 +7,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/grishalr/courier-social/internal/push"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -297,20 +298,20 @@ func (r *Registry) RemoveByToken(ctx context.Context, token string) error {
 		return err
 	}
 	log.Printf("cleared bad token for %s (%s…)", did, tokenPrefix(token))
-	// Only clear if it is still the user's current token: they may have switched
-	// transports since the failed send was queued.
-	current, err := r.rdb.HGet(ctx, userKey(did), "deviceToken").Result()
-	if err != nil && err != redis.Nil {
-		return err
-	}
-	pipe := r.rdb.Pipeline()
-	if current == token {
-		pipe.HSet(ctx, userKey(did), "deviceToken", "", "pushP256dh", "", "pushAuth", "")
-	}
-	pipe.Del(ctx, tokenKey(token))
-	_, err = pipe.Exec(ctx)
-	return err
+	// Only clear if it is still the user's current token: they may have
+	// re-registered or switched transports since the failed send was queued.
+	// The check and the clear run as one script so a fresh registration can't
+	// land between them.
+	return removeTokenScript.Run(ctx, r.rdb, []string{userKey(did), tokenKey(token)}, token).Err()
 }
+
+var removeTokenScript = redis.NewScript(`
+if redis.call('HGET', KEYS[1], 'deviceToken') == ARGV[1] then
+	redis.call('HSET', KEYS[1], 'deviceToken', '', 'pushP256dh', '', 'pushAuth', '')
+end
+redis.call('DEL', KEYS[2])
+return 0
+`)
 
 // StoreNotification appends a notification to the user's history, capped at 50.
 func (r *Registry) StoreNotification(ctx context.Context, did string, notif interface{}) error {
@@ -379,9 +380,4 @@ func (r *Registry) GetCursor(ctx context.Context) (int64, error) {
 	return val, err
 }
 
-func tokenPrefix(token string) string {
-	if len(token) <= 8 {
-		return token
-	}
-	return token[:8]
-}
+func tokenPrefix(token string) string { return push.TokenPrefix(token) }

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 
 	"firebase.google.com/go/v4/messaging"
@@ -22,7 +24,7 @@ type Notification struct {
 	Data     map[string]string
 	// WebPushKeys are required when Platform is "unifiedpush".
 	WebPushKeys *WebPushKeys
-	Category string // notification category for iOS / channel for Android
+	Category    string // notification category for iOS / channel for Android
 }
 
 type Result struct {
@@ -38,7 +40,7 @@ type APNsConfig struct {
 	KeyID    string
 	TeamID   string
 	BundleID string
-	Sandbox  bool   // use sandbox/development endpoint
+	Sandbox  bool // use sandbox/development endpoint
 }
 
 type Dispatcher struct {
@@ -47,9 +49,15 @@ type Dispatcher struct {
 	webPush     *WebPushConfig
 	webPushHTTP *http.Client
 	bundleID    string
-	jobs       chan job
-	wg         sync.WaitGroup
+	jobs        chan job
+	// webJobs feeds separate workers, so slow or unresponsive push servers
+	// (whose URLs users choose) can't hold up APNs and FCM delivery.
+	webJobs chan job
+	wg      sync.WaitGroup
 }
+
+// webPushWorkers is the number of concurrent Web Push sends.
+const webPushWorkers = 8
 
 type job struct {
 	notif    *Notification
@@ -64,6 +72,7 @@ func NewDispatcher(apnsCfg *APNsConfig, fcmClient *messaging.Client, webPushCfg 
 	}
 	if webPushCfg != nil {
 		d.webPushHTTP = newWebPushHTTPClient()
+		d.webJobs = make(chan job, 500)
 	}
 
 	if apnsCfg != nil {
@@ -93,15 +102,21 @@ func NewDispatcher(apnsCfg *APNsConfig, fcmClient *messaging.Client, webPushCfg 
 
 	for i := 0; i < workers; i++ {
 		d.wg.Add(1)
-		go d.worker()
+		go d.worker(d.jobs)
+	}
+	if d.webJobs != nil {
+		for i := 0; i < webPushWorkers; i++ {
+			d.wg.Add(1)
+			go d.worker(d.webJobs)
+		}
 	}
 
 	return d, nil
 }
 
-func (d *Dispatcher) worker() {
+func (d *Dispatcher) worker(jobs <-chan job) {
 	defer d.wg.Done()
-	for j := range d.jobs {
+	for j := range jobs {
 		var result *Result
 		switch j.notif.Platform {
 		case "ios":
@@ -121,12 +136,28 @@ func (d *Dispatcher) worker() {
 
 func (d *Dispatcher) Send(notif *Notification) *Result {
 	ch := make(chan *Result, 1)
-	d.jobs <- job{notif: notif, resultCh: ch}
+	d.enqueue(job{notif: notif, resultCh: ch})
 	return <-ch
 }
 
 func (d *Dispatcher) SendAsync(notif *Notification, resultCh chan<- *Result) {
-	d.jobs <- job{notif: notif, resultCh: resultCh}
+	d.enqueue(job{notif: notif, resultCh: resultCh})
+}
+
+func (d *Dispatcher) enqueue(j job) {
+	if j.notif.Platform != PlatformUnifiedPush || d.webJobs == nil {
+		d.jobs <- j
+		return
+	}
+	// Never block the caller on Web Push: if its queue is full (push servers
+	// are slow), drop the message rather than stall everyone's delivery.
+	select {
+	case d.webJobs <- j:
+	default:
+		if j.resultCh != nil {
+			j.resultCh <- &Result{Token: j.notif.Token, Err: fmt.Errorf("webpush: queue full, dropped")}
+		}
+	}
 }
 
 // UnifiedPushEnabled reports whether the server can deliver to UnifiedPush endpoints.
@@ -143,6 +174,9 @@ func (d *Dispatcher) VAPIDPublicKey() string {
 
 func (d *Dispatcher) Close() {
 	close(d.jobs)
+	if d.webJobs != nil {
+		close(d.webJobs)
+	}
 	d.wg.Wait()
 }
 
@@ -244,8 +278,15 @@ func (d *Dispatcher) sendFCM(notif *Notification) *Result {
 	return &Result{Token: notif.Token, Success: true}
 }
 
-// TokenPrefix returns a short, log-safe prefix of a device token or endpoint.
+// TokenPrefix returns a short, log-safe prefix of a device token. For a Web
+// Push endpoint, whose prefix is always "https://", it returns the host and
+// the last few characters instead, so log lines tell devices apart.
 func TokenPrefix(token string) string {
+	if strings.HasPrefix(token, "https://") {
+		if u, err := url.Parse(token); err == nil && len(token) > 6 {
+			return u.Host + "…" + token[len(token)-6:]
+		}
+	}
 	if len(token) <= 8 {
 		return token
 	}

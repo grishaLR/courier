@@ -194,8 +194,8 @@ func main() {
 		if dispatcher != nil && user.DeviceToken != "" {
 			title, body := formatPush(enriched)
 			pushNotif := &push.Notification{
-				Title:    title,
-				Body:     body,
+				Title:       title,
+				Body:        body,
 				Token:       user.DeviceToken,
 				Platform:    user.Platform,
 				WebPushKeys: webPushKeys(user),
@@ -276,8 +276,8 @@ func main() {
 			title, body := formatPush(enriched)
 			log.Printf("📤 blog push: %s → %s: %s", did, title, body)
 			pushNotif := &push.Notification{
-				Title:    title,
-				Body:     body,
+				Title:       title,
+				Body:        body,
 				Token:       user.DeviceToken,
 				Platform:    user.Platform,
 				WebPushKeys: webPushKeys(user),
@@ -717,13 +717,23 @@ func initPushDispatcher() *push.Dispatcher {
 	// UnifiedPush (Web Push) needs only a VAPID key pair; generate one with
 	// `go run ./cmd/vapidkeys`.
 	var webPushCfg *push.WebPushConfig
-	if pub, priv := os.Getenv("VAPID_PUBLIC_KEY"), os.Getenv("VAPID_PRIVATE_KEY"); pub != "" && priv != "" {
-		webPushCfg = &push.WebPushConfig{
-			VAPIDPublicKey:  pub,
-			VAPIDPrivateKey: priv,
-			Subscriber:      env("VAPID_SUBSCRIBER", "https://courier.social"),
+	pub, priv := strings.TrimSpace(os.Getenv("VAPID_PUBLIC_KEY")), strings.TrimSpace(os.Getenv("VAPID_PRIVATE_KEY"))
+	switch {
+	case pub == "" && priv == "":
+		// UnifiedPush not configured.
+	case pub == "" || priv == "":
+		log.Println("unifiedpush: only one of VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY is set (continuing without UnifiedPush)")
+	default:
+		if pub, priv, err := push.NormalizeVAPIDKeys(pub, priv); err != nil {
+			log.Printf("unifiedpush: %v (continuing without UnifiedPush)", err)
+		} else {
+			webPushCfg = &push.WebPushConfig{
+				VAPIDPublicKey:  pub,
+				VAPIDPrivateKey: priv,
+				Subscriber:      env("VAPID_SUBSCRIBER", "https://courier.social"),
+			}
+			log.Println("unifiedpush: configured")
 		}
-		log.Println("unifiedpush: configured")
 	}
 
 	if apnsCfg == nil && fcmClient == nil && webPushCfg == nil {

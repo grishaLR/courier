@@ -2,6 +2,7 @@ package social.courier.app.service
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.util.Log
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CoroutineScope
@@ -11,6 +12,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import retrofit2.HttpException
 import kotlinx.coroutines.tasks.await
 import org.unifiedpush.android.connector.UnifiedPush
 import social.courier.app.api.ApiClient
@@ -45,6 +49,8 @@ object PushTransport {
         val endpointReady: Boolean,
         val distributorPackage: String?,
         val error: String?,
+        /** Display name of the distributor, looked up off the main thread. */
+        val distributorLabel: String? = null,
     )
 
     /** For callbacks (FCM, UnifiedPush) that have no lifecycle scope of their own. */
@@ -59,19 +65,33 @@ object PushTransport {
     fun mode(context: Context): Mode =
         if (prefs(context).getString(KEY_MODE, null) == Mode.UNIFIED_PUSH.name) Mode.UNIFIED_PUSH else Mode.FCM
 
+    /**
+     * Recompute [status]. Runs on a background thread: reading the distributor
+     * queries its database and the package manager.
+     */
     fun refreshStatus(context: Context) {
-        val p = prefs(context)
-        _status.value = Status(
-            mode = mode(context),
-            endpointReady = p.getString(KEY_UP_ENDPOINT, null) != null,
-            distributorPackage = runCatching { UnifiedPush.getAckDistributor(context) }.getOrNull(),
-            error = p.getString(KEY_UP_ERROR, null),
-        )
+        val ctx = context.applicationContext
+        scope.launch {
+            val p = prefs(ctx)
+            val pkg = runCatching { UnifiedPush.getAckDistributor(ctx) }.getOrNull()
+            _status.value = Status(
+                mode = mode(ctx),
+                endpointReady = p.getString(KEY_UP_ENDPOINT, null) != null,
+                distributorPackage = pkg,
+                error = p.getString(KEY_UP_ERROR, null),
+                distributorLabel = pkg?.let { distributorLabel(ctx, it) },
+            )
+        }
     }
 
     // ── UnifiedPush callbacks (see UnifiedPushService) ───────────────────────
 
     fun saveEndpoint(context: Context, url: String, p256dh: String, auth: String) {
+        if (mode(context) != Mode.UNIFIED_PUSH) {
+            // Arrived after the user turned UnifiedPush off; its keys are gone.
+            Log.i(TAG, "Ignoring UnifiedPush endpoint: UnifiedPush is off")
+            return
+        }
         prefs(context).edit()
             .putString(KEY_UP_ENDPOINT, url)
             .putString(KEY_UP_P256DH, p256dh)
@@ -145,6 +165,10 @@ object PushTransport {
      * this device's current target.
      */
     suspend fun onAppStart(context: Context) {
+        // onStart fires on every foreground and rotation; once a minute is plenty.
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastAppStart < APP_START_INTERVAL_MS) return
+        lastAppStart = now
         if (mode(context) == Mode.UNIFIED_PUSH) {
             fetchVapidKey().getOrNull()?.let { key ->
                 runCatching {
@@ -157,6 +181,16 @@ object PushTransport {
     }
 
     // ── Talking to the server ────────────────────────────────────────────────
+
+    private const val APP_START_INTERVAL_MS = 60_000L
+    @Volatile private var lastAppStart = -APP_START_INTERVAL_MS
+
+    /**
+     * Syncs come from the app, the settings screen and push callbacks at once.
+     * One at a time, each reading the target inside the lock, so a stale
+     * target can't reach the server after a newer one.
+     */
+    private val syncLock = Mutex()
 
     /**
      * The push target to send to the server, or null if it can't be determined
@@ -192,19 +226,27 @@ object PushTransport {
      * must not wipe a token that still works. A turn-off that never reached
      * the server is retried here.
      */
-    suspend fun syncWithServer(context: Context, fcmToken: String? = null, allowEmpty: Boolean = false) {
+    suspend fun syncWithServer(context: Context, fcmToken: String? = null, allowEmpty: Boolean = false) = syncLock.withLock {
         val session = context.applicationContext
             .getSharedPreferences("courier_auth", Context.MODE_PRIVATE)
-            .getString("session_token", null) ?: return
+            .getString("session_token", null) ?: return@withLock
         val p = prefs(context)
         val sendEmpty = allowEmpty || p.getBoolean(KEY_SERVER_CLEAR_PENDING, false)
         val target = currentTarget(context, fcmToken)
-            ?: if (sendEmpty) DeviceTokenRequest("", PLATFORM_FCM) else return
-        if (target.deviceToken.isEmpty() && !sendEmpty) return
+            ?: if (sendEmpty) DeviceTokenRequest("", PLATFORM_FCM) else return@withLock
+        if (target.deviceToken.isEmpty() && !sendEmpty) return@withLock
         runCatching { ApiClient.api.updateDeviceToken("Bearer $session", target) }
             // Any successful PUT replaces the server's whole target, old endpoint included.
             .onSuccess { p.edit().remove(KEY_SERVER_CLEAR_PENDING).apply() }
-            .onFailure { Log.w(TAG, "Failed to update push target", it) }
+            .onFailure { e ->
+                Log.w(TAG, "Failed to update push target", e)
+                if (e is HttpException && e.code() == 400 && target.platform == PLATFORM_UNIFIED_PUSH) {
+                    // The server refused the endpoint (for example plain http or
+                    // a private address), so don't claim we're delivering.
+                    setError(context, "The Courier server refused your distributor's address. It must be reachable over https from the internet.")
+                }
+            }
+        Unit
     }
 
     /** Display name of a distributor app, falling back to its package name. */

@@ -7,7 +7,13 @@ import (
 )
 
 func TestPushTargetValidate(t *testing.T) {
-	keys := &push.WebPushKeys{P256dh: "BPkey", Auth: "authsecret"}
+	// A real P-256 public key and a 16-byte auth secret, base64url.
+	keys := &push.WebPushKeys{
+		P256dh: "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM",
+		Auth:   "tBHItJI5svbpez7KI4CCXg",
+	}
+	badKeys := &push.WebPushKeys{P256dh: "BPkey", Auth: "authsecret"}
+	shortAuth := &push.WebPushKeys{P256dh: keys.P256dh, Auth: "c2hvcnQ"}
 	on := (&Handlers{}).WithUnifiedPush("vapidpub")
 	off := &Handlers{}
 
@@ -25,6 +31,8 @@ func TestPushTargetValidate(t *testing.T) {
 		{"bad platform", on, pushTarget{DeviceToken: "x", Platform: "web"}, false, false},
 		{"up disabled on server", off, pushTarget{DeviceToken: "https://ntfy.sh/up1", Platform: "unifiedpush", PushKeys: keys}, false, false},
 		{"up ok", on, pushTarget{DeviceToken: "https://ntfy.sh/up1", Platform: "unifiedpush", PushKeys: keys}, false, true},
+		{"up keys not a P-256 point", on, pushTarget{DeviceToken: "https://ntfy.sh/up1", Platform: "unifiedpush", PushKeys: badKeys}, false, false},
+		{"up auth wrong length", on, pushTarget{DeviceToken: "https://ntfy.sh/up1", Platform: "unifiedpush", PushKeys: shortAuth}, false, false},
 		{"up without keys", on, pushTarget{DeviceToken: "https://ntfy.sh/up1", Platform: "unifiedpush"}, false, false},
 		{"up private endpoint", on, pushTarget{DeviceToken: "https://10.0.0.1/up", Platform: "unifiedpush", PushKeys: keys}, false, false},
 		{"up http endpoint", on, pushTarget{DeviceToken: "http://ntfy.sh/up1", Platform: "unifiedpush", PushKeys: keys}, false, false},
