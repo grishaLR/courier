@@ -38,20 +38,39 @@ func NewOAuthHandlers(sessions *oauth.SessionStore, baseURL string) *OAuthHandle
 	}
 }
 
-// GET /oauth-client-metadata.json
+// GET /oauth-client-metadata.json — the metadata this server's client
+// needs. Production's client ID is the static copy on courier.social
+// (web/public/oauth-client-metadata.json), which must match.
 func (h *OAuthHandlers) ClientMetadata(w http.ResponseWriter, r *http.Request) {
 	meta := map[string]interface{}{
-		"client_id":                  h.clientMetadataURL,
-		"client_name":                "Courier",
-		"client_uri":                 h.baseURL,
-		"redirect_uris":              []string{h.redirectURI, "social.courier:/auth/callback", "social.courier.app:/oauth-redirect"},
-		"scope":                      ClientScopes(),
-		"grant_types":                []string{"authorization_code", "refresh_token"},
-		"response_types":             []string{"code"},
-		"token_endpoint_auth_method": "none",
-		"dpop_bound_access_tokens":   true,
+		"client_id":                h.clientMetadataURL,
+		"client_name":              "Courier",
+		"client_uri":               h.baseURL,
+		"redirect_uris":            []string{h.redirectURI},
+		"scope":                    ClientScopes(),
+		"grant_types":              []string{"authorization_code", "refresh_token"},
+		"response_types":           []string{"code"},
+		"dpop_bound_access_tokens": true,
+	}
+	if oauth.Confidential() {
+		meta["application_type"] = "web"
+		meta["token_endpoint_auth_method"] = "private_key_jwt"
+		meta["token_endpoint_auth_signing_alg"] = "ES256"
+		meta["jwks_uri"] = PublicJWKSURL
+	} else {
+		meta["application_type"] = "native"
+		meta["token_endpoint_auth_method"] = "none"
 	}
 	jsonResp(w, http.StatusOK, meta)
+}
+
+// PublicJWKSURL is where the production client's public keys are published.
+const PublicJWKSURL = "https://api.courier.social/oauth/jwks.json"
+
+// GET /oauth/jwks.json — the client's public signing keys.
+func (h *OAuthHandlers) JWKS(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	jsonResp(w, http.StatusOK, oauth.ClientJWKS())
 }
 
 // POST /auth/oauth/start — starts the OAuth flow
