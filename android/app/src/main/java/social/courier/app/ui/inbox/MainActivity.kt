@@ -110,6 +110,54 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    /**
+     * The active account's handle; tapping it lists every signed-in account
+     * to switch to, and "Add account". Every account gets push notifications;
+     * the active one is what the inbox and preferences show.
+     */
+    @Composable
+    private fun AccountSwitcher() {
+        var open by remember { mutableStateOf(false) }
+        val accounts = remember(open) { authManager.accounts }
+        val active = authManager.did
+        Box {
+            Text(
+                "@${authManager.handle ?: active ?: ""} ▾",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.clickable { open = true },
+            )
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                accounts.forEach { account ->
+                    DropdownMenuItem(
+                        text = { Text("@${account.handle ?: account.did}") },
+                        trailingIcon = if (account.did == active) {
+                            { Icon(Icons.Default.Check, "Active") }
+                        } else null,
+                        onClick = {
+                            open = false
+                            // Recreating reloads the inbox and reconnects the
+                            // live stream with the new session.
+                            if (account.did != active && authManager.switchTo(account.did)) recreate()
+                        },
+                    )
+                }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("Add account") },
+                    leadingIcon = { Icon(Icons.Default.Add, null) },
+                    onClick = {
+                        open = false
+                        startActivity(
+                            Intent(this@MainActivity, OnboardingActivity::class.java)
+                                .putExtra(OnboardingActivity.EXTRA_ADD_ACCOUNT, true)
+                        )
+                    },
+                )
+            }
+        }
+    }
+
     /** Turns off Bluesky in the per-app preferences, keeping the others. */
     private suspend fun turnOffBluesky() {
         val token = authManager.sessionToken ?: return
@@ -221,7 +269,12 @@ class MainActivity : ComponentActivity() {
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text(if (currentTab == AppTab.Inbox) "Inbox" else "Preferences") },
+                    title = {
+                        Column {
+                            Text(if (currentTab == AppTab.Inbox) "Inbox" else "Preferences")
+                            AccountSwitcher()
+                        }
+                    },
                     navigationIcon = {
                         if (currentTab == AppTab.Inbox) {
                             IconButton(onClick = {
@@ -241,9 +294,14 @@ class MainActivity : ComponentActivity() {
                     actions = {
                         IconButton(onClick = {
                             scope.launch {
-                                authManager.signOut()
-                                startActivity(Intent(this@MainActivity, OnboardingActivity::class.java))
-                                finish()
+                                // Signs out the active account only; with
+                                // another one left, show that one's inbox.
+                                if (authManager.signOut()) {
+                                    recreate()
+                                } else {
+                                    startActivity(Intent(this@MainActivity, OnboardingActivity::class.java))
+                                    finish()
+                                }
                             }
                         }) {
                             Icon(Icons.Default.ExitToApp, "Sign out")

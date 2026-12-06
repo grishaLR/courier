@@ -45,12 +45,16 @@ class OnboardingActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        if (authManager.isAuthenticated) {
+        // Signed in already: go to the inbox, unless adding another account
+        // (asked for, or its sign-in redirect is arriving).
+        val adding = intent?.getBooleanExtra(EXTRA_ADD_ACCOUNT, false) == true ||
+            intent?.data?.let(::isSignInCallback) == true
+        if (authManager.isAuthenticated && !adding) {
             openMain(intent?.data)
             return
         }
         // A sign-out that couldn't reach the server: try again now.
-        lifecycleScope.launch { PushTransport.retryPendingRelease(applicationContext, signedIn = false) }
+        lifecycleScope.launch { PushTransport.retryPendingRelease(applicationContext) }
 
         intent?.data?.toString()?.takeIf { it.startsWith("social.courier:") }?.let {
             _oauthRedirect.value = it
@@ -61,7 +65,12 @@ class OnboardingActivity : ComponentActivity() {
                 OnboardingScreen(
                     oauthRedirect = _oauthRedirect.asStateFlow(),
                     onSignIn = {
-                        startActivity(Intent(this, MainActivity::class.java))
+                        // CLEAR_TOP recreates an inbox already open underneath
+                        // (adding an account), so it shows the new account.
+                        startActivity(
+                            Intent(this, MainActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        )
                         finish()
                     }
                 )
@@ -84,10 +93,19 @@ class OnboardingActivity : ComponentActivity() {
         finish()
     }
 
+    companion object {
+        /** Start the sign-in screen to add another account while signed in. */
+        const val EXTRA_ADD_ACCOUNT = "add_account"
+
+        fun isSignInCallback(uri: Uri): Boolean =
+            uri.scheme == "social.courier" && uri.path == "/auth/callback"
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (authManager.isAuthenticated) {
-            openMain(intent.data)
+        val data = intent.data
+        if (authManager.isAuthenticated && (data == null || !isSignInCallback(data))) {
+            openMain(data)
             return
         }
         intent.data?.toString()?.takeIf { it.startsWith("social.courier:") }?.let {

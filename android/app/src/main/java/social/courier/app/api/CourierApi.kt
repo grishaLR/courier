@@ -36,7 +36,8 @@ data class PushConfigResponse(val unifiedPush: Boolean, val vapidPublicKey: Stri
 data class RegisterResponse(val did: String, val status: String)
 data class StatusResponse(val status: String)
 
-data class ReleaseTokenRequest(val deviceToken: String)
+/** [did] releases the device for one account; without it, for every account on it. */
+data class ReleaseTokenRequest(val deviceToken: String, val did: String? = null)
 data class SuggestAppRequest(val collection: String, val appName: String, val appURL: String)
 data class BlogSub(
     val publicationUri: String,

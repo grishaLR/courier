@@ -38,7 +38,9 @@ object PushTransport {
     private const val KEY_UP_ERROR = "up_error"
     /** Set when the server may still hold an endpoint the user turned off. */
     private const val KEY_SERVER_CLEAR_PENDING = "server_clear_pending"
+    /** One token awaiting release, from before multi-account (no account named). */
     private const val KEY_PENDING_RELEASE = "pending_release"
+    private const val KEY_PENDING_RELEASES = "pending_releases"
 
     const val PLATFORM_FCM = "android"
     const val PLATFORM_UNIFIED_PUSH = "unifiedpush"
@@ -123,38 +125,79 @@ object PushTransport {
     // ── Sign-out ─────────────────────────────────────────────────────────────
 
     /**
-     * Ask the server to stop pushing to this device without a session: the
-     * fallback when DELETE /unregister failed at sign-out. If this fails too
-     * (offline), the token is kept and retried by [retryPendingRelease].
+     * Ask the server to stop pushing to this device for one signed-out
+     * account, without a session: the fallback when DELETE /unregister failed
+     * at sign-out. If this fails too (offline), it is kept and retried by
+     * [retryPendingRelease].
      */
-    suspend fun releaseAfterSignOut(context: Context) {
+    suspend fun releaseAfterSignOut(context: Context, did: String) {
         val token = currentTarget(context)?.deviceToken?.takeIf { it.isNotEmpty() } ?: return
-        release(context, token)
+        release(context, token, did)
     }
 
-    /** Retry a release that failed at sign-out, unless the user signed in again. */
-    suspend fun retryPendingRelease(context: Context, signedIn: Boolean) {
-        val p = prefs(context)
-        val token = p.getString(KEY_PENDING_RELEASE, null) ?: return
-        if (signedIn) {
-            p.edit().remove(KEY_PENDING_RELEASE).apply()
-            return
+    /**
+     * Retry releases that failed at sign-out, except for accounts signed in
+     * again since. A release saved before multi-account names no account; it
+     * only goes ahead if no account is signed in now.
+     */
+    suspend fun retryPendingRelease(context: Context) {
+        val signedIn = AuthManager.accounts(context).map { it.did }.toSet()
+        for ((token, did) in pendingReleases(context)) {
+            val stillSignedIn = if (did == null) signedIn.isNotEmpty() else did in signedIn
+            if (stillSignedIn) removePending(context, token, did) else release(context, token, did)
         }
-        release(context, token)
     }
 
-    /** Signing in again makes this device's token live again. */
-    fun cancelPendingRelease(context: Context) {
-        prefs(context).edit().remove(KEY_PENDING_RELEASE).apply()
+    /** Signing in to an account again makes this device's token live again for it. */
+    fun cancelPendingRelease(context: Context, did: String) {
+        for ((token, pendingDid) in pendingReleases(context)) {
+            if (pendingDid == did || pendingDid == null) removePending(context, token, pendingDid)
+        }
     }
 
-    private suspend fun release(context: Context, token: String) {
-        runCatching { ApiClient.api.releaseDeviceToken(ReleaseTokenRequest(token)) }
-            .onSuccess { prefs(context).edit().remove(KEY_PENDING_RELEASE).apply() }
+    private suspend fun release(context: Context, token: String, did: String?) {
+        runCatching { ApiClient.api.releaseDeviceToken(ReleaseTokenRequest(token, did)) }
+            .onSuccess { removePending(context, token, did) }
             .onFailure {
                 Log.w(TAG, "Releasing push token failed; will retry", it)
-                prefs(context).edit().putString(KEY_PENDING_RELEASE, token).apply()
+                addPending(context, token, did)
             }
+    }
+
+    // Pending releases are "did<TAB>token" entries, with an empty did for one
+    // from before multi-account (also still read from KEY_PENDING_RELEASE).
+    private fun pendingReleases(context: Context): List<Pair<String, String?>> {
+        val p = prefs(context)
+        val out = p.getStringSet(KEY_PENDING_RELEASES, emptySet()).orEmpty().mapNotNull { entry ->
+            val i = entry.indexOf(SEP)
+            if (i < 0) null else entry.substring(i + 1) to entry.substring(0, i).ifEmpty { null }
+        }.toMutableList()
+        p.getString(KEY_PENDING_RELEASE, null)?.let { legacy ->
+            if (out.none { it.first == legacy && it.second == null }) out += legacy to null
+        }
+        return out
+    }
+
+    private const val SEP = '\t'
+
+    private fun entry(token: String, did: String?) = "${did.orEmpty()}$SEP$token"
+
+    @Synchronized
+    private fun addPending(context: Context, token: String, did: String?) {
+        val p = prefs(context)
+        val set = p.getStringSet(KEY_PENDING_RELEASES, emptySet()).orEmpty().toMutableSet()
+        set += entry(token, did)
+        p.edit().putStringSet(KEY_PENDING_RELEASES, set).remove(KEY_PENDING_RELEASE).apply()
+    }
+
+    @Synchronized
+    private fun removePending(context: Context, token: String, did: String?) {
+        val p = prefs(context)
+        val set = p.getStringSet(KEY_PENDING_RELEASES, emptySet()).orEmpty().toMutableSet()
+        set -= entry(token, did)
+        val edit = p.edit().putStringSet(KEY_PENDING_RELEASES, set)
+        if (did == null && p.getString(KEY_PENDING_RELEASE, null) == token) edit.remove(KEY_PENDING_RELEASE)
+        edit.apply()
     }
 
     // ── Switching transports ─────────────────────────────────────────────────
@@ -216,6 +259,7 @@ object PushTransport {
             }
         }
         refreshStatus(context)
+        retryPendingRelease(context)
         syncWithServer(context)
     }
 
@@ -266,25 +310,30 @@ object PushTransport {
      * the server is retried here.
      */
     suspend fun syncWithServer(context: Context, fcmToken: String? = null, allowEmpty: Boolean = false) = syncLock.withLock {
-        val session = context.applicationContext
-            .getSharedPreferences("courier_auth", Context.MODE_PRIVATE)
-            .getString("session_token", null) ?: return@withLock
+        // Every signed-in account pushes to this device.
+        val accounts = AuthManager.accounts(context)
+        if (accounts.isEmpty()) return@withLock
         val p = prefs(context)
         val sendEmpty = allowEmpty || p.getBoolean(KEY_SERVER_CLEAR_PENDING, false)
         val target = currentTarget(context, fcmToken)
             ?: if (sendEmpty) DeviceTokenRequest("", PLATFORM_FCM) else return@withLock
         if (target.deviceToken.isEmpty() && !sendEmpty) return@withLock
-        runCatching { ApiClient.api.updateDeviceToken("Bearer $session", target) }
-            // Any successful PUT replaces the server's whole target, old endpoint included.
-            .onSuccess { p.edit().remove(KEY_SERVER_CLEAR_PENDING).apply() }
-            .onFailure { e ->
-                Log.w(TAG, "Failed to update push target", e)
-                if (e is HttpException && e.code() == 400 && target.platform == PLATFORM_UNIFIED_PUSH) {
-                    // The server refused the endpoint (for example plain http or
-                    // a private address), so don't claim we're delivering.
-                    setError(context, "The Courier server refused your distributor's address. It must be reachable over https from the internet.")
+        var allSent = true
+        for (account in accounts) {
+            runCatching { ApiClient.api.updateDeviceToken("Bearer ${account.sessionToken}", target) }
+                .onFailure { e ->
+                    allSent = false
+                    Log.w(TAG, "Failed to update push target for ${account.did}", e)
+                    if (e is HttpException && e.code() == 400 && target.platform == PLATFORM_UNIFIED_PUSH) {
+                        // The server refused the endpoint (for example plain http or
+                        // a private address), so don't claim we're delivering.
+                        setError(context, "The Courier server refused your distributor's address. It must be reachable over https from the internet.")
+                    }
                 }
-            }
+        }
+        // Any successful PUT replaces the server's whole target, old endpoint
+        // included; once every account has one, nothing is left to clear.
+        if (allSent) p.edit().remove(KEY_SERVER_CLEAR_PENDING).apply()
         Unit
     }
 

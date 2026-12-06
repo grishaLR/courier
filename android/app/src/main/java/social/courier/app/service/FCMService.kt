@@ -29,6 +29,7 @@ class FCMService : FirebaseMessagingService() {
             appFavicon = message.data["appFavicon"] ?: "",
             appName = message.data["appName"] ?: "",
             quiet = message.data["quiet"] == "1",
+            forHandle = message.data["forHandle"] ?: "",
         )
     }
 

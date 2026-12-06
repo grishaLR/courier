@@ -57,6 +57,7 @@ class UnifiedPushService : PushService() {
                 appFavicon = json.optString("appFavicon"),
                 appName = json.optString("appName"),
                 quiet = json.optString("quiet") == "1",
+                forHandle = json.optString("forHandle"),
             )
         }
     }
