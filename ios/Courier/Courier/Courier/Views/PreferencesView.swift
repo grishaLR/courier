@@ -1,4 +1,5 @@
 import SwiftUI
+import AuthenticationServices
 
 struct AppInfo: Codable, Identifiable {
     let collectionPrefix: String
@@ -68,6 +69,10 @@ struct PreferencesView: View {
     @State private var isSaving = false
     @State private var saved = false
     @State private var saveTask: Task<Void, Never>?
+    @State private var connectable: [APIClient.ConnectableApp] = []
+    @State private var connectedAppsExpanded = false
+    @State private var connectingApp: String?
+    @State private var connectError: String?
 
     var body: some View {
         NavigationStack {
@@ -119,6 +124,36 @@ struct PreferencesView: View {
                                 isExpanded: $notifTypesExpanded
                             )
                             .listRowBackground(Color("BackgroundColor"))
+                        }
+
+                        // Keep the section when loading failed, so the error (and,
+                        // once fixed, Disconnect) can still be reached.
+                        if !connectable.isEmpty || connectError != nil {
+                            Section {
+                                if connectedAppsExpanded {
+                                    Text("These apps keep their data private, so Courier can only show their notifications if you connect them. Courier gets permission to receive notifications only, not to read your messages.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .listRowBackground(Color("BackgroundColor"))
+                                    ForEach(connectable) { app in
+                                        connectableRow(app)
+                                            .listRowBackground(Color("BackgroundColor"))
+                                    }
+                                    if let connectError {
+                                        Text(connectError)
+                                            .font(.caption)
+                                            .foregroundStyle(.red)
+                                            .listRowBackground(Color("BackgroundColor"))
+                                    }
+                                }
+                            } header: {
+                                sectionHeader(
+                                    title: "Connected Apps",
+                                    count: connectable.filter(\.connected).count,
+                                    isExpanded: $connectedAppsExpanded
+                                )
+                                .listRowBackground(Color("BackgroundColor"))
+                            }
                         }
 
                         Section {
@@ -337,6 +372,99 @@ struct PreferencesView: View {
     }
 
     @ViewBuilder
+    private func connectableRow(_ app: APIClient.ConnectableApp) -> some View {
+        HStack(spacing: 10) {
+            Group {
+                if let icon = app.faviconUrl, let url = URL(string: icon) {
+                    AsyncImage(url: url) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        RoundedRectangle(cornerRadius: 6).fill(Color.gray.opacity(0.15))
+                    }
+                } else {
+                    RoundedRectangle(cornerRadius: 6).fill(Color.gray.opacity(0.15))
+                }
+            }
+            .frame(width: 28, height: 28)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(app.appName)
+                Text(app.connected ? "Connected" : "Not connected")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if connectingApp == app.app {
+                ProgressView()
+            } else if app.connected {
+                Button("Disconnect", role: .destructive) {
+                    Task { await disconnect(app) }
+                }
+                .buttonStyle(.borderless)
+            } else {
+                Button("Connect") {
+                    Task { await connect(app) }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    private func connect(_ app: APIClient.ConnectableApp) async {
+        connectingApp = app.app
+        connectError = nil
+        defer { connectingApp = nil }
+        do {
+            switch try await OAuthService.shared.connectApp(app.app) {
+            case .connected:
+                break
+            case .failed(let message):
+                connectError = message
+            }
+        } catch {
+            // Closing the sign-in sheet is not an error worth showing.
+            if (error as? ASWebAuthenticationSessionError)?.code != .canceledLogin {
+                connectError = Self.isUnauthorized(error) ? Self.sessionExpired : "Couldn't connect \(app.appName)."
+            }
+        }
+        await reloadConnections()
+    }
+
+    private func disconnect(_ app: APIClient.ConnectableApp) async {
+        connectingApp = app.app
+        connectError = nil
+        defer { connectingApp = nil }
+        do {
+            try await APIClient.shared.disconnect(app: app.app)
+        } catch {
+            connectError = Self.isUnauthorized(error) ? Self.sessionExpired : "Couldn't disconnect \(app.appName)."
+        }
+        await reloadConnections()
+    }
+
+    private static let sessionExpired = "Your session has expired. Sign out and sign in again."
+
+    private static func isUnauthorized(_ error: Error) -> Bool {
+        if case .httpError(401) = error as? APIError { return true }
+        return false
+    }
+
+    /// Reloads the connectable apps, keeping the current list if that fails.
+    private func reloadConnections() async {
+        do {
+            connectable = try await APIClient.shared.listConnections()
+        } catch {
+            if Self.isUnauthorized(error) {
+                connectError = Self.sessionExpired
+                connectedAppsExpanded = true
+            } else if connectable.isEmpty {
+                connectError = "Couldn't load connected apps."
+            }
+        }
+    }
+
     private func sectionLabel(_ title: String) -> some View {
         Text(title)
             .font(.subheadline.bold())
@@ -523,6 +651,9 @@ struct PreferencesView: View {
 
             // Expand your apps categories by default
             expandedCategories = Set(yourApps.map(\.category))
+
+            // Apps that push to Courier (e.g. Colibri)
+            await reloadConnections()
 
             // Load blog subscriptions
             blogSubs = (try? await APIClient.shared.getBlogSubs()) ?? []

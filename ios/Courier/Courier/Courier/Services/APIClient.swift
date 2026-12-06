@@ -174,6 +174,37 @@ actor APIClient {
         return try JSONDecoder().decode([BlogSub].self, from: data)
     }
 
+    // MARK: - Connected apps
+
+    /// An app that delivers notifications by pushing to Courier (e.g. Colibri),
+    /// because its data is private and not visible on the network.
+    struct ConnectableApp: Codable, Identifiable {
+        let app: String
+        let appName: String
+        let appUrl: String
+        let faviconUrl: String?
+        var connected: Bool
+
+        var id: String { app }
+    }
+
+    func listConnections() async throws -> [ConnectableApp] {
+        return try await get("/connect")
+    }
+
+    /// Starts the "connect" sign-in; returns the permission prompt URL.
+    func startConnect(app: String) async throws -> String {
+        struct StartResponse: Decodable { let authorizationURL: String }
+        let resp: StartResponse = try await post("/connect/\(app)/start", body: ["mobile": true])
+        return resp.authorizationURL
+    }
+
+    func disconnect(app: String) async throws {
+        let req = try makeRequest("/connect/\(app)", method: "DELETE")
+        let (_, response) = try await session.data(for: req)
+        try checkResponse(response)
+    }
+
     // MARK: - Networking
 
     func get<T: Decodable>(_ path: String) async throws -> T {

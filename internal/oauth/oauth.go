@@ -1,6 +1,8 @@
 package oauth
 
 import (
+	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -17,6 +19,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/grishalr/courier-social/internal/netguard"
 )
 
 // AuthServerMetadata from the PDS's .well-known/oauth-authorization-server
@@ -29,10 +33,11 @@ type AuthServerMetadata struct {
 
 // TokenResponse from the auth server's token endpoint
 type TokenResponse struct {
-	AccessToken string `json:"access_token"`
-	TokenType   string `json:"token_type"`
-	Sub         string `json:"sub"`
-	Scope       string `json:"scope"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	TokenType    string `json:"token_type"`
+	Sub          string `json:"sub"`
+	Scope        string `json:"scope"`
 }
 
 // PARResponse from the pushed authorization request
@@ -59,6 +64,10 @@ type OAuthState struct {
 	Mobile        bool               `json:"mobile,omitempty"`
 	RedirectURI   string             `json:"redirectUri,omitempty"`
 	ClientMetaURL string             `json:"clientMetaUrl,omitempty"`
+	// Set for a "connect an app" flow rather than a sign-in: the catalog
+	// collection prefix of the app being connected.
+	ConnectApp string `json:"connectApp,omitempty"`
+	PDS        string `json:"pds,omitempty"`
 }
 
 type DPoPState struct {
@@ -70,7 +79,7 @@ type DPoPState struct {
 // ResolveHandle resolves an AT Protocol handle to a DID.
 func ResolveHandle(handle string) (string, error) {
 	handle = strings.TrimPrefix(handle, "@")
-	resp, err := http.Get("https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=" + url.QueryEscape(handle))
+	resp, err := HTTPClient.Get("https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=" + url.QueryEscape(handle))
 	if err != nil {
 		return "", err
 	}
@@ -99,7 +108,7 @@ func ResolvePDS(did string) (string, error) {
 		docURL = "https://" + host + "/.well-known/did.json"
 	}
 
-	resp, err := http.Get(docURL)
+	resp, err := HTTPClient.Get(docURL)
 	if err != nil {
 		return "", err
 	}
@@ -112,7 +121,10 @@ func ResolvePDS(did string) (string, error) {
 
 	for _, svc := range doc.Service {
 		if svc.Type == "AtprotoPersonalDataServer" {
-			return svc.ServiceEndpoint, nil
+			if err := checkURL("PDS", svc.ServiceEndpoint); err != nil {
+				return "", err
+			}
+			return strings.TrimRight(svc.ServiceEndpoint, "/"), nil
 		}
 	}
 	return "", fmt.Errorf("no PDS found for %s", did)
@@ -123,7 +135,10 @@ func ResolvePDS(did string) (string, error) {
 // for bsky.social users that points to https://bsky.social, while for self-hosted
 // PDSes it typically points back at the PDS itself.
 func FetchAuthServerMetadata(pdsURL string) (*AuthServerMetadata, error) {
-	prResp, err := http.Get(pdsURL + "/.well-known/oauth-protected-resource")
+	if err := checkURL("PDS", pdsURL); err != nil {
+		return nil, err
+	}
+	prResp, err := HTTPClient.Get(pdsURL + "/.well-known/oauth-protected-resource")
 	if err != nil {
 		return nil, err
 	}
@@ -141,8 +156,11 @@ func FetchAuthServerMetadata(pdsURL string) (*AuthServerMetadata, error) {
 		return nil, fmt.Errorf("no authorization_servers advertised by PDS %s", pdsURL)
 	}
 	asURL := strings.TrimRight(pr.AuthorizationServers[0], "/")
+	if err := checkURL("authorization server", asURL); err != nil {
+		return nil, err
+	}
 
-	resp, err := http.Get(asURL + "/.well-known/oauth-authorization-server")
+	resp, err := HTTPClient.Get(asURL + "/.well-known/oauth-authorization-server")
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +169,10 @@ func FetchAuthServerMetadata(pdsURL string) (*AuthServerMetadata, error) {
 		return nil, fmt.Errorf("oauth-authorization-server returned %d", resp.StatusCode)
 	}
 	var meta AuthServerMetadata
-	if err := json.NewDecoder(resp.Body).Decode(&meta); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil {
+		return nil, err
+	}
+	if err := checkAuthServer(&meta); err != nil {
 		return nil, err
 	}
 	return &meta, nil
@@ -227,8 +248,14 @@ func JWKThumbprint(key *ecdsa.PrivateKey) string {
 	return base64URLEncode(h[:])
 }
 
-// CreateDPoPJWT creates a DPoP proof JWT.
+// CreateDPoPJWT creates a DPoP proof JWT for the authorization server.
 func CreateDPoPJWT(key *ecdsa.PrivateKey, method, targetURL string, nonce string) (string, error) {
+	return createDPoPJWT(key, method, targetURL, nonce, "")
+}
+
+// createDPoPJWT also binds the proof to an access token (RFC 9449 "ath")
+// when accessToken is set, as resource servers require.
+func createDPoPJWT(key *ecdsa.PrivateKey, method, targetURL, nonce, accessToken string) (string, error) {
 	jwk := JWK(key)
 	header := fmt.Sprintf(`{"alg":"ES256","typ":"dpop+jwt","jwk":{"kty":"%s","crv":"%s","x":"%s","y":"%s"}}`,
 		jwk["kty"], jwk["crv"], jwk["x"], jwk["y"])
@@ -237,6 +264,10 @@ func CreateDPoPJWT(key *ecdsa.PrivateKey, method, targetURL string, nonce string
 		uuid.New().String(), method, targetURL, time.Now().Unix())
 	if nonce != "" {
 		payload += fmt.Sprintf(`,"nonce":"%s"`, nonce)
+	}
+	if accessToken != "" {
+		ath := sha256.Sum256([]byte(accessToken))
+		payload += fmt.Sprintf(`,"ath":"%s"`, base64URLEncode(ath[:]))
 	}
 	payload += "}"
 
@@ -258,7 +289,8 @@ func CreateDPoPJWT(key *ecdsa.PrivateKey, method, targetURL string, nonce string
 }
 
 // PushAuthorizationRequest sends a PAR request and returns the request_uri and state.
-func PushAuthorizationRequest(authServer *AuthServerMetadata, clientMetadataURL, redirectURI, codeChallenge, loginHint string, dpopKey *ecdsa.PrivateKey) (requestURI string, state string, err error) {
+// scope is the space-separated scope list; it must start with "atproto".
+func PushAuthorizationRequest(authServer *AuthServerMetadata, clientMetadataURL, redirectURI, codeChallenge, loginHint, scope string, dpopKey *ecdsa.PrivateKey) (requestURI string, state string, err error) {
 	if authServer.PAREndpoint == "" {
 		return "", "", fmt.Errorf("authorization server doesn't support PAR")
 	}
@@ -275,7 +307,7 @@ func PushAuthorizationRequest(authServer *AuthServerMetadata, clientMetadataURL,
 		"client_id":             {clientMetadataURL},
 		"response_type":        {"code"},
 		"redirect_uri":         {redirectURI},
-		"scope":                {"atproto"},
+		"scope":                {scope},
 		"state":                {state},
 		"code_challenge":       {codeChallenge},
 		"code_challenge_method": {"S256"},
@@ -287,7 +319,7 @@ func PushAuthorizationRequest(authServer *AuthServerMetadata, clientMetadataURL,
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("DPoP", dpopJWT)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := HTTPClient.Do(req)
 	if err != nil {
 		return "", "", err
 	}
@@ -303,7 +335,7 @@ func PushAuthorizationRequest(authServer *AuthServerMetadata, clientMetadataURL,
 		req2, _ := http.NewRequest("POST", authServer.PAREndpoint, strings.NewReader(body.Encode()))
 		req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req2.Header.Set("DPoP", dpopJWT2)
-		resp2, err := http.DefaultClient.Do(req2)
+		resp2, err := HTTPClient.Do(req2)
 		if err != nil {
 			return "", "", err
 		}
@@ -365,7 +397,7 @@ func ExchangeCodeForToken(authServer *AuthServerMetadata, code, codeVerifier, cl
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("DPoP", dpopJWT)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := HTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -381,11 +413,15 @@ func ExchangeCodeForToken(authServer *AuthServerMetadata, code, codeVerifier, cl
 		req2, _ := http.NewRequest("POST", authServer.TokenEndpoint, strings.NewReader(body.Encode()))
 		req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req2.Header.Set("DPoP", dpopJWT2)
-		resp2, err := http.DefaultClient.Do(req2)
+		resp2, err := HTTPClient.Do(req2)
 		if err != nil {
 			return nil, err
 		}
 		defer resp2.Body.Close()
+		if resp2.StatusCode != 200 {
+			respBody, _ := io.ReadAll(io.LimitReader(resp2.Body, 4096))
+			return nil, fmt.Errorf("token exchange failed (%d): %s", resp2.StatusCode, string(respBody))
+		}
 		var token TokenResponse
 		if err := json.NewDecoder(resp2.Body).Decode(&token); err != nil {
 			return nil, err
@@ -403,6 +439,124 @@ func ExchangeCodeForToken(authServer *AuthServerMetadata, code, codeVerifier, cl
 		return nil, err
 	}
 	return &token, nil
+}
+
+// DPoPRequest calls a resource server (the user's PDS) with a DPoP-bound
+// access token, retrying once with the server's DPoP nonce if it asks.
+func DPoPRequest(ctx context.Context, key *ecdsa.PrivateKey, accessToken, method, targetURL string, header http.Header, body []byte) (int, []byte, error) {
+	htu := targetURL
+	if i := strings.IndexAny(htu, "?#"); i >= 0 {
+		htu = htu[:i]
+	}
+	nonce := ""
+	for attempt := 0; attempt < 2; attempt++ {
+		proof, err := createDPoPJWT(key, method, htu, nonce, accessToken)
+		if err != nil {
+			return 0, nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, method, targetURL, bytes.NewReader(body))
+		if err != nil {
+			return 0, nil, err
+		}
+		for k, v := range header {
+			req.Header[k] = v
+		}
+		req.Header.Set("Authorization", "DPoP "+accessToken)
+		req.Header.Set("DPoP", proof)
+		resp, err := HTTPClient.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized && nonce == "" && resp.Header.Get("DPoP-Nonce") != "" {
+			nonce = resp.Header.Get("DPoP-Nonce")
+			continue
+		}
+		return resp.StatusCode, respBody, nil
+	}
+	return 0, nil, fmt.Errorf("dpop nonce retry failed")
+}
+
+// RevokeToken asks the authorization server to revoke a token (RFC 7009).
+// Best effort: errors are returned for logging only.
+func RevokeToken(ctx context.Context, authServer *AuthServerMetadata, clientID, token string, key *ecdsa.PrivateKey) error {
+	if authServer.RevocationEndpoint == "" || token == "" {
+		return nil
+	}
+	form := url.Values{"token": {token}, "client_id": {clientID}}.Encode()
+	nonce := ""
+	for attempt := 0; attempt < 2; attempt++ {
+		proof, err := CreateDPoPJWT(key, "POST", authServer.RevocationEndpoint, nonce)
+		if err != nil {
+			return err
+		}
+		req, _ := http.NewRequestWithContext(ctx, "POST", authServer.RevocationEndpoint, strings.NewReader(form))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("DPoP", proof)
+		resp, err := HTTPClient.Do(req)
+		if err != nil {
+			return err
+		}
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+		resp.Body.Close()
+		if (resp.StatusCode == 400 || resp.StatusCode == 401) && nonce == "" && resp.Header.Get("DPoP-Nonce") != "" {
+			nonce = resp.Header.Get("DPoP-Nonce")
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("revocation returned %d", resp.StatusCode)
+		}
+		return nil
+	}
+	return fmt.Errorf("revocation nonce retry failed")
+}
+
+// HTTPClient makes every OAuth and PDS request. PDS, authorization server and
+// endpoint URLs come from DID documents and server metadata that anyone can
+// publish, so it refuses private and loopback addresses. Tests may replace it.
+var HTTPClient = netguard.NewClient(20 * time.Second)
+
+// RequireHTTPS rejects non-https PDS and authorization server URLs. Tests
+// that run against httptest servers turn it off.
+var RequireHTTPS = true
+
+// checkURL rejects URLs Courier shouldn't send requests to.
+func checkURL(kind, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("%s is not a valid URL", kind)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%s must not contain credentials", kind)
+	}
+	if RequireHTTPS && u.Scheme != "https" {
+		return fmt.Errorf("%s must use https", kind)
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return fmt.Errorf("%s must use https", kind)
+	}
+	return nil
+}
+
+// checkAuthServer validates every endpoint Courier will call on an
+// authorization server.
+func checkAuthServer(m *AuthServerMetadata) error {
+	for kind, u := range map[string]string{
+		"authorization endpoint": m.AuthorizationEndpoint,
+		"token endpoint":         m.TokenEndpoint,
+		"PAR endpoint":           m.PAREndpoint,
+	} {
+		if err := checkURL(kind, u); err != nil {
+			return err
+		}
+	}
+	if m.RevocationEndpoint != "" {
+		if err := checkURL("revocation endpoint", m.RevocationEndpoint); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func base64URLEncode(data []byte) string {

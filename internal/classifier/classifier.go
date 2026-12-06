@@ -171,6 +171,10 @@ func classifyPost(record json.RawMessage, watchedDID string, base *Notification)
 }
 
 // inferTypeFromCollection guesses the notification type from the collection name.
+// InferType maps a free-form kind or collection name ("mention", "reply",
+// "social.example.like", …) to a notification type by keyword.
+func InferType(kind string) NotificationType { return inferTypeFromCollection(kind) }
+
 func inferTypeFromCollection(collection string) NotificationType {
 	parts := strings.ToLower(collection)
 

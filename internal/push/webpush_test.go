@@ -15,6 +15,8 @@ import (
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
+
+	"github.com/grishalr/courier-social/internal/netguard"
 )
 
 func TestValidateWebPushEndpoint(t *testing.T) {
@@ -225,12 +227,12 @@ func TestIsPublicAddrSpecialRanges(t *testing.T) {
 		"2002:7f00:1::",            // 6to4 → 127.0.0.1
 		"2001:0:0:0:0:0:f5ff:fffe", // Teredo → 10.0.0.1
 	} {
-		if isPublicAddr(netip.MustParseAddr(a)) {
+		if netguard.IsPublicAddr(netip.MustParseAddr(a)) {
 			t.Errorf("%s should not be public", a)
 		}
 	}
 	for _, a := range []string{"1.1.1.1", "2606:4700:4700::1111", "64:ff9b::101:101", "2002:101:101::"} {
-		if !isPublicAddr(netip.MustParseAddr(a)) {
+		if !netguard.IsPublicAddr(netip.MustParseAddr(a)) {
 			t.Errorf("%s should be public", a)
 		}
 	}
@@ -272,5 +274,25 @@ func TestTokenPrefixEndpoint(t *testing.T) {
 	}
 	if got := TokenPrefix("abc"); got != "abc" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// Oversized app text must not push APNs/FCM payloads past 4 KB.
+func TestFitNativePayload(t *testing.T) {
+	big := strings.Repeat("é", 5000)
+	n := fitNativePayload(&Notification{
+		Title: big, Body: big,
+		Data: map[string]string{
+			"subjectText": big, "deepLink": "https://x/" + big, "uri": "at://did:plc:a/b/c",
+			"fromDid": "did:plc:" + big, "type": "mention",
+		},
+	})
+	b, _ := json.Marshal(map[string]any{"title": n.Title, "body": n.Body, "data": n.Data,
+		"notification": map[string]string{"title": n.Title, "body": n.Body}})
+	if len(b) > 4000 {
+		t.Fatalf("payload %d bytes", len(b))
+	}
+	if n.Data["deepLink"] != "" || n.Data["fromDid"] != "" || n.Data["uri"] == "" || n.Data["type"] != "mention" {
+		t.Fatalf("unexpected data: %v", n.Data)
 	}
 }

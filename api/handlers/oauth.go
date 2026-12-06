@@ -16,6 +16,7 @@ type OAuthHandlers struct {
 	clientMetadataURL string
 	redirectURI       string
 	baseURL           string
+	connect           *ConnectHandlers // set by NewConnectHandlers
 }
 
 func NewOAuthHandlers(sessions *oauth.SessionStore, baseURL string) *OAuthHandlers {
@@ -44,7 +45,7 @@ func (h *OAuthHandlers) ClientMetadata(w http.ResponseWriter, r *http.Request) {
 		"client_name":                 "Courier",
 		"client_uri":                  h.baseURL,
 		"redirect_uris":              []string{h.redirectURI, "social.courier:/auth/callback", "social.courier.app:/oauth-redirect"},
-		"scope":                       "atproto",
+		"scope":                       ClientScopes(),
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
 		"token_endpoint_auth_method": "none",
@@ -100,7 +101,7 @@ func (h *OAuthHandlers) Start(w http.ResponseWriter, r *http.Request) {
 	redirectURI := h.redirectURI
 
 	// PAR request
-	requestURI, state, err := oauth.PushAuthorizationRequest(authServer, clientMetaURL, redirectURI, challenge, req.Handle, dpopKey)
+	requestURI, state, err := oauth.PushAuthorizationRequest(authServer, clientMetaURL, redirectURI, challenge, req.Handle, "atproto", dpopKey)
 	if err != nil {
 		log.Printf("oauth: PAR failed: %v", err)
 		httpError(w, http.StatusBadGateway, "authorization request failed: "+err.Error())
@@ -134,6 +135,15 @@ func (h *OAuthHandlers) Start(w http.ResponseWriter, r *http.Request) {
 func (h *OAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
+	// The authorization server reports a denial or failure with ?error= and no
+	// code. For a connect flow, send the user back to the app with the result
+	// rather than leaving them on an error page in the browser.
+	if oauthErr := r.URL.Query().Get("error"); oauthErr != "" && code == "" && state != "" && h.connect != nil {
+		if st, err := h.sessions.GetOAuthState(r.Context(), state); err == nil && st.ConnectApp != "" {
+			h.connect.failConnect(w, r, st, oauthErr)
+			return
+		}
+	}
 	if code == "" || state == "" {
 		httpError(w, http.StatusBadRequest, "missing code or state")
 		return
@@ -142,6 +152,16 @@ func (h *OAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 	oauthState, err := h.sessions.GetOAuthState(r.Context(), state)
 	if err != nil {
 		httpError(w, http.StatusBadRequest, "invalid or expired state")
+		return
+	}
+
+	// The same redirect URI serves "connect an app" flows.
+	if oauthState.ConnectApp != "" {
+		if h.connect == nil {
+			httpError(w, http.StatusNotFound, "connecting apps is not enabled")
+			return
+		}
+		h.connect.completeConnect(w, r, oauthState, code)
 		return
 	}
 
@@ -199,6 +219,12 @@ func (h *OAuthHandlers) Exchange(w http.ResponseWriter, r *http.Request) {
 
 	oauthState, err := h.sessions.GetOAuthState(r.Context(), req.State)
 	if err != nil {
+		httpError(w, http.StatusBadRequest, "invalid or expired state")
+		return
+	}
+	if oauthState.ConnectApp != "" {
+		// Connect flows complete in the server callback, never here: this
+		// endpoint would hand out a sign-in session instead.
 		httpError(w, http.StatusBadRequest, "invalid or expired state")
 		return
 	}
