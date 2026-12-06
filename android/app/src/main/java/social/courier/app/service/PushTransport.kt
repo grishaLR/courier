@@ -1,0 +1,196 @@
+package social.courier.app.service
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.util.Log
+import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.tasks.await
+import org.unifiedpush.android.connector.UnifiedPush
+import social.courier.app.api.ApiClient
+import social.courier.app.api.DeviceTokenRequest
+import social.courier.app.api.PushKeys
+
+/**
+ * How this device receives push notifications: Firebase Cloud Messaging (the
+ * default) or UnifiedPush, for phones without Google Play services.
+ *
+ * The choice lives in its own preferences file, so it survives sign-out.
+ */
+object PushTransport {
+    private const val TAG = "PushTransport"
+    private const val PREFS = "courier_push"
+    private const val KEY_MODE = "mode"
+    private const val KEY_UP_ENDPOINT = "up_endpoint"
+    private const val KEY_UP_P256DH = "up_p256dh"
+    private const val KEY_UP_AUTH = "up_auth"
+    private const val KEY_UP_ERROR = "up_error"
+
+    const val PLATFORM_FCM = "android"
+    const val PLATFORM_UNIFIED_PUSH = "unifiedpush"
+
+    enum class Mode { FCM, UNIFIED_PUSH }
+
+    /** What the settings screen shows. */
+    data class Status(
+        val mode: Mode,
+        val endpointReady: Boolean,
+        val distributorPackage: String?,
+        val error: String?,
+    )
+
+    /** For callbacks (FCM, UnifiedPush) that have no lifecycle scope of their own. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _status = MutableStateFlow(Status(Mode.FCM, false, null, null))
+    val status: StateFlow<Status> = _status.asStateFlow()
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun mode(context: Context): Mode =
+        if (prefs(context).getString(KEY_MODE, null) == Mode.UNIFIED_PUSH.name) Mode.UNIFIED_PUSH else Mode.FCM
+
+    fun refreshStatus(context: Context) {
+        val p = prefs(context)
+        _status.value = Status(
+            mode = mode(context),
+            endpointReady = p.getString(KEY_UP_ENDPOINT, null) != null,
+            distributorPackage = runCatching { UnifiedPush.getAckDistributor(context) }.getOrNull(),
+            error = p.getString(KEY_UP_ERROR, null),
+        )
+    }
+
+    // ── UnifiedPush callbacks (see UnifiedPushService) ───────────────────────
+
+    fun saveEndpoint(context: Context, url: String, p256dh: String, auth: String) {
+        prefs(context).edit()
+            .putString(KEY_UP_ENDPOINT, url)
+            .putString(KEY_UP_P256DH, p256dh)
+            .putString(KEY_UP_AUTH, auth)
+            .remove(KEY_UP_ERROR)
+            .apply()
+        refreshStatus(context)
+    }
+
+    fun clearEndpoint(context: Context, error: String? = null) {
+        prefs(context).edit()
+            .remove(KEY_UP_ENDPOINT)
+            .remove(KEY_UP_P256DH)
+            .remove(KEY_UP_AUTH)
+            .apply {
+                if (error != null) putString(KEY_UP_ERROR, error) else remove(KEY_UP_ERROR)
+            }
+            .apply()
+        refreshStatus(context)
+    }
+
+    fun setError(context: Context, error: String) {
+        prefs(context).edit().putString(KEY_UP_ERROR, error).apply()
+        refreshStatus(context)
+    }
+
+    // ── Switching transports ─────────────────────────────────────────────────
+
+    /** Server support for UnifiedPush; null when the server could not be reached. */
+    suspend fun fetchVapidKey(): Result<String?> = runCatching {
+        val config = ApiClient.api.pushConfig()
+        config.vapidPublicKey?.takeIf { config.unifiedPush && it.isNotEmpty() }
+    }
+
+    /**
+     * Switch to UnifiedPush through the distributor already saved with
+     * UnifiedPush.saveDistributor or tryUseCurrentOrDefaultDistributor. The
+     * endpoint arrives later in UnifiedPushService.onNewEndpoint, which sends it
+     * to the server.
+     */
+    fun enableUnifiedPush(context: Context, vapidKey: String) {
+        prefs(context).edit().putString(KEY_MODE, Mode.UNIFIED_PUSH.name).remove(KEY_UP_ERROR).apply()
+        UnifiedPush.register(context, messageForDistributor = "Courier notifications", vapid = vapidKey)
+        refreshStatus(context)
+    }
+
+    /** Switch back to FCM and stop the server pushing to the old endpoint. */
+    suspend fun disableUnifiedPush(context: Context) {
+        runCatching { UnifiedPush.unregister(context) }
+        prefs(context).edit().putString(KEY_MODE, Mode.FCM.name).apply()
+        clearEndpoint(context)
+        // Send even an empty token: leaving the endpoint on the server would keep
+        // delivering through the distributor the user just turned off.
+        syncWithServer(context, allowEmpty = true)
+    }
+
+    /**
+     * On app start: renew the UnifiedPush registration (the distributor may have
+     * been removed, or the server key changed), then make sure the server has
+     * this device's current target.
+     */
+    suspend fun onAppStart(context: Context) {
+        if (mode(context) == Mode.UNIFIED_PUSH) {
+            fetchVapidKey().getOrNull()?.let { key ->
+                runCatching {
+                    UnifiedPush.register(context, messageForDistributor = "Courier notifications", vapid = key)
+                }.onFailure { Log.w(TAG, "UnifiedPush re-register failed", it) }
+            }
+        }
+        refreshStatus(context)
+        syncWithServer(context)
+    }
+
+    // ── Talking to the server ────────────────────────────────────────────────
+
+    /**
+     * The push target to send to the server, or null if it can't be determined
+     * right now (FCM token fetch failed). The token is "" when the device has no
+     * transport set up yet, e.g. UnifiedPush selected but no endpoint received.
+     */
+    suspend fun currentTarget(context: Context, fcmToken: String? = null): DeviceTokenRequest? {
+        val p = prefs(context)
+        return when (mode(context)) {
+            Mode.UNIFIED_PUSH -> {
+                val endpoint = p.getString(KEY_UP_ENDPOINT, null)
+                val p256dh = p.getString(KEY_UP_P256DH, null)
+                val auth = p.getString(KEY_UP_AUTH, null)
+                if (endpoint != null && p256dh != null && auth != null) {
+                    DeviceTokenRequest(endpoint, PLATFORM_UNIFIED_PUSH, PushKeys(p256dh, auth))
+                } else {
+                    DeviceTokenRequest("", PLATFORM_UNIFIED_PUSH)
+                }
+            }
+            Mode.FCM -> {
+                val token = fcmToken ?: runCatching { FirebaseMessaging.getInstance().token.await() }
+                    .onFailure { Log.i(TAG, "No FCM token (Google Play services missing?)", it) }
+                    .getOrNull()
+                token?.let { DeviceTokenRequest(it, PLATFORM_FCM) }
+            }
+        }
+    }
+
+    /**
+     * Send this device's push target to the server if signed in. Without
+     * [allowEmpty], a missing target leaves the server's copy alone, so a
+     * transient FCM failure doesn't wipe a working token.
+     */
+    suspend fun syncWithServer(context: Context, fcmToken: String? = null, allowEmpty: Boolean = false) {
+        val session = context.applicationContext
+            .getSharedPreferences("courier_auth", Context.MODE_PRIVATE)
+            .getString("session_token", null) ?: return
+        val target = currentTarget(context, fcmToken)
+            ?: if (allowEmpty) DeviceTokenRequest("", PLATFORM_FCM) else return
+        if (target.deviceToken.isEmpty() && !allowEmpty && mode(context) == Mode.FCM) return
+        runCatching { ApiClient.api.updateDeviceToken("Bearer $session", target) }
+            .onFailure { Log.w(TAG, "Failed to update push target", it) }
+    }
+
+    /** Display name of a distributor app, falling back to its package name. */
+    @Suppress("DEPRECATION") // the flags overload needs API 33
+    fun distributorLabel(context: Context, pkg: String): String = runCatching {
+        val pm = context.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+    }.getOrDefault(pkg)
+}

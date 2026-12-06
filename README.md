@@ -74,6 +74,8 @@ Push delivery is optional. Without APNs/FCM credentials the server still runs an
 | `APNS_BUNDLE_ID` | `social.courier.app` | iOS bundle ID |
 | `APNS_SANDBOX` | — | `true` for development builds (TestFlight/App Store use production) |
 | `FCM_CREDENTIALS_PATH` / `FCM_CREDENTIALS_JSON` | — | Firebase service-account credentials |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | — | Enables UnifiedPush (Web Push) delivery for Android devices without Google Play services. Generate with `go run ./cmd/vapidkeys`; keep stable |
+| `VAPID_SUBSCRIBER` | `https://courier.social` | Contact URL or e-mail in the VAPID token |
 
 ### iOS
 

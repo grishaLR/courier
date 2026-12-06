@@ -85,6 +85,9 @@ dependencies {
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-messaging-ktx")
 
+    // UnifiedPush: optional push delivery without Google Play services
+    implementation("org.unifiedpush.android:connector:3.3.6")
+
     // Image loading
     implementation("io.coil-kt:coil-compose:2.7.0")
 

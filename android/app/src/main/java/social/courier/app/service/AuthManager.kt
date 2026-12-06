@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import social.courier.app.api.ApiClient
+import social.courier.app.api.DeviceTokenRequest
 import social.courier.app.api.OAuthStartRequest
 import social.courier.app.api.RegisterRequest
 
@@ -30,7 +31,11 @@ class AuthManager(context: Context) {
         return response.authorizationURL
     }
 
-    suspend fun completeLogin(redirectUri: String, deviceToken: String?) {
+    /**
+     * [pushTarget] is this device's push target; null or an empty token still
+     * registers the account (so the inbox works) without push delivery.
+     */
+    suspend fun completeLogin(redirectUri: String, pushTarget: DeviceTokenRequest?) {
         val uri = Uri.parse(redirectUri)
         val oauthError = uri.getQueryParameter("error")
         if (oauthError != null) {
@@ -45,16 +50,15 @@ class AuthManager(context: Context) {
             .putString("session_token", sessionToken)
             .commit()
 
-        if (deviceToken != null) {
-            ApiClient.api.register(
-                "Bearer $sessionToken",
-                RegisterRequest(
-                    did = did,
-                    deviceToken = deviceToken,
-                    platform = "android",
-                )
+        ApiClient.api.register(
+            "Bearer $sessionToken",
+            RegisterRequest(
+                did = did,
+                deviceToken = pushTarget?.deviceToken.orEmpty(),
+                platform = pushTarget?.platform ?: PushTransport.PLATFORM_FCM,
+                pushKeys = pushTarget?.pushKeys,
             )
-        }
+        )
     }
 
     suspend fun signOut() {

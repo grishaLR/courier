@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"fmt"
 	"log"
+	"net/http"
 	"sync"
 
 	"firebase.google.com/go/v4/messaging"
@@ -17,8 +18,10 @@ type Notification struct {
 	Title    string
 	Body     string
 	Token    string
-	Platform string // "ios" or "android"
+	Platform string // "ios", "android" (FCM) or "unifiedpush" (Token is the endpoint URL)
 	Data     map[string]string
+	// WebPushKeys are required when Platform is "unifiedpush".
+	WebPushKeys *WebPushKeys
 	Category string // notification category for iOS / channel for Android
 }
 
@@ -39,9 +42,11 @@ type APNsConfig struct {
 }
 
 type Dispatcher struct {
-	apnsClient *apns2.Client
-	fcmClient  *messaging.Client
-	bundleID   string
+	apnsClient  *apns2.Client
+	fcmClient   *messaging.Client
+	webPush     *WebPushConfig
+	webPushHTTP *http.Client
+	bundleID    string
 	jobs       chan job
 	wg         sync.WaitGroup
 }
@@ -51,10 +56,14 @@ type job struct {
 	resultCh chan<- *Result
 }
 
-func NewDispatcher(apnsCfg *APNsConfig, fcmClient *messaging.Client, workers int) (*Dispatcher, error) {
+func NewDispatcher(apnsCfg *APNsConfig, fcmClient *messaging.Client, webPushCfg *WebPushConfig, workers int) (*Dispatcher, error) {
 	d := &Dispatcher{
 		fcmClient: fcmClient,
+		webPush:   webPushCfg,
 		jobs:      make(chan job, 1000),
+	}
+	if webPushCfg != nil {
+		d.webPushHTTP = newWebPushHTTPClient()
 	}
 
 	if apnsCfg != nil {
@@ -99,6 +108,8 @@ func (d *Dispatcher) worker() {
 			result = d.sendAPNs(j.notif)
 		case "android":
 			result = d.sendFCM(j.notif)
+		case PlatformUnifiedPush:
+			result = d.sendWebPush(j.notif)
 		default:
 			result = &Result{Token: j.notif.Token, Err: fmt.Errorf("unknown platform: %s", j.notif.Platform)}
 		}
@@ -116,6 +127,18 @@ func (d *Dispatcher) Send(notif *Notification) *Result {
 
 func (d *Dispatcher) SendAsync(notif *Notification, resultCh chan<- *Result) {
 	d.jobs <- job{notif: notif, resultCh: resultCh}
+}
+
+// UnifiedPushEnabled reports whether the server can deliver to UnifiedPush endpoints.
+func (d *Dispatcher) UnifiedPushEnabled() bool { return d != nil && d.webPush != nil }
+
+// VAPIDPublicKey returns the key clients pass to their distributor, or "" when
+// UnifiedPush is not configured.
+func (d *Dispatcher) VAPIDPublicKey() string {
+	if !d.UnifiedPushEnabled() {
+		return ""
+	}
+	return d.webPush.VAPIDPublicKey
 }
 
 func (d *Dispatcher) Close() {
@@ -156,7 +179,7 @@ func (d *Dispatcher) sendAPNs(notif *Notification) *Result {
 		badToken := resp.Reason == apns2.ReasonBadDeviceToken ||
 			resp.Reason == apns2.ReasonUnregistered ||
 			resp.Reason == apns2.ReasonExpiredToken
-		log.Printf("apns: token %s… status %d reason %s", notif.Token[:8], resp.StatusCode, resp.Reason)
+		log.Printf("apns: token %s… status %d reason %s", TokenPrefix(notif.Token), resp.StatusCode, resp.Reason)
 		return &Result{Token: notif.Token, BadToken: badToken, Err: fmt.Errorf("apns: %s", resp.Reason)}
 	}
 
@@ -213,10 +236,18 @@ func (d *Dispatcher) sendFCM(notif *Notification) *Result {
 	if err != nil {
 		badToken := messaging.IsUnregistered(err) || messaging.IsInvalidArgument(err)
 		if badToken {
-			log.Printf("fcm: bad token %s…: %v", notif.Token[:8], err)
+			log.Printf("fcm: bad token %s…: %v", TokenPrefix(notif.Token), err)
 		}
 		return &Result{Token: notif.Token, BadToken: badToken, Err: err}
 	}
 
 	return &Result{Token: notif.Token, Success: true}
+}
+
+// TokenPrefix returns a short, log-safe prefix of a device token or endpoint.
+func TokenPrefix(token string) string {
+	if len(token) <= 8 {
+		return token
+	}
+	return token[:8]
 }

@@ -7,13 +7,22 @@ import social.courier.app.model.UserAppsResponse
 
 data class ChallengeResponse(val challenge: String)
 data class VerifyResponse(val did: String, val verified: Boolean)
+data class PushKeys(val p256dh: String, val auth: String)
 data class RegisterRequest(
     val handle: String? = null,
     val did: String? = null,
     val deviceToken: String,
     val platform: String = "android",
+    val pushKeys: PushKeys? = null,
     val preferences: Preferences? = null
 )
+/** Where this device receives pushes. An empty [deviceToken] means "nowhere right now". */
+data class DeviceTokenRequest(
+    val deviceToken: String,
+    val platform: String,
+    val pushKeys: PushKeys? = null,
+)
+data class PushConfigResponse(val unifiedPush: Boolean, val vapidPublicKey: String?)
 data class RegisterResponse(val did: String, val status: String)
 data class StatusResponse(val status: String)
 data class SuggestAppRequest(val collection: String, val appName: String, val appURL: String)
@@ -62,8 +71,11 @@ interface CourierApi {
     @PUT("device-token")
     suspend fun updateDeviceToken(
         @Header("Authorization") bearer: String,
-        @Body body: Map<String, String>
+        @Body body: DeviceTokenRequest
     ): StatusResponse
+
+    @GET("push/config")
+    suspend fun pushConfig(): PushConfigResponse
 
     @DELETE("unregister")
     suspend fun unregister(@Header("Authorization") bearer: String): StatusResponse

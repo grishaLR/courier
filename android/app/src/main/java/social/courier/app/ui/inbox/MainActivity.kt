@@ -36,6 +36,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import social.courier.app.CourierApplication
 import social.courier.app.api.ApiClient
@@ -46,6 +47,8 @@ import social.courier.app.model.AppInfo
 import social.courier.app.model.CourierNotification
 import social.courier.app.model.NotificationType
 import social.courier.app.service.NotificationStream
+import social.courier.app.service.PushTransport
+import org.unifiedpush.android.connector.UnifiedPush
 import social.courier.app.ui.onboarding.OnboardingActivity
 import social.courier.app.ui.theme.AppTheme
 import social.courier.app.ui.theme.CourierTheme
@@ -78,6 +81,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         authManager.did?.let { stream.connect(it, authManager.sessionToken) }
+        val ctx = applicationContext
+        lifecycleScope.launch { PushTransport.onAppStart(ctx) }
     }
 
     override fun onStop() {
@@ -367,6 +372,152 @@ class MainActivity : ComponentActivity() {
 
     // ── Preferences ───────────────────────────────────────────────────────────
 
+    /**
+     * Lets people without Google Play services (GrapheneOS, LineageOS without
+     * GApps, …) receive notifications through a UnifiedPush distributor.
+     */
+    @Composable
+    fun PushDeliverySettings() {
+        val status by PushTransport.status.collectAsState()
+        val scope = rememberCoroutineScope()
+        var busy by remember { mutableStateOf(false) }
+        var notice by remember { mutableStateOf<String?>(null) }
+        var distributorChoices by remember { mutableStateOf<List<String>>(emptyList()) }
+        var pendingVapid by remember { mutableStateOf<String?>(null) }
+
+        LaunchedEffect(Unit) { PushTransport.refreshStatus(this@MainActivity) }
+
+        val useUnifiedPush = status.mode == PushTransport.Mode.UNIFIED_PUSH
+
+        fun finishEnable(vapid: String) {
+            PushTransport.enableUnifiedPush(this@MainActivity, vapid)
+            busy = false
+        }
+
+        fun startEnable() {
+            busy = true
+            notice = null
+            scope.launch {
+                val vapid = PushTransport.fetchVapidKey().getOrElse {
+                    notice = "Couldn't reach the Courier server. Try again."
+                    busy = false
+                    return@launch
+                }
+                if (vapid == null) {
+                    notice = "The Courier server doesn't support UnifiedPush yet."
+                    busy = false
+                    return@launch
+                }
+                val installed = UnifiedPush.getDistributors(this@MainActivity)
+                if (installed.isEmpty()) {
+                    notice = "No UnifiedPush distributor is installed. Install one, such as ntfy or Sunup, then try again."
+                    busy = false
+                    return@launch
+                }
+                // Use the system-wide default distributor if there is one.
+                UnifiedPush.tryUseCurrentOrDefaultDistributor(this@MainActivity) { ok ->
+                    when {
+                        ok -> finishEnable(vapid)
+                        installed.size == 1 -> {
+                            UnifiedPush.saveDistributor(this@MainActivity, installed.first())
+                            finishEnable(vapid)
+                        }
+                        else -> {
+                            pendingVapid = vapid
+                            distributorChoices = installed
+                        }
+                    }
+                }
+            }
+        }
+
+        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Use UnifiedPush", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "For phones without Google Play services, such as GrapheneOS. " +
+                            "Notifications go through a distributor app you choose instead of Google.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = useUnifiedPush,
+                    enabled = !busy,
+                    onCheckedChange = { on ->
+                        if (on) {
+                            startEnable()
+                        } else {
+                            busy = true
+                            notice = null
+                            scope.launch {
+                                PushTransport.disableUnifiedPush(this@MainActivity)
+                                busy = false
+                            }
+                        }
+                    },
+                )
+            }
+
+            val statusText = when {
+                busy -> "Working…"
+                !useUnifiedPush -> "Using Google Firebase Cloud Messaging."
+                status.error != null -> status.error
+                !status.endpointReady -> "Waiting for your distributor…"
+                else -> "Delivering through " +
+                    (status.distributorPackage?.let { PushTransport.distributorLabel(this@MainActivity, it) }
+                        ?: "your distributor") + "."
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                statusText ?: "",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (useUnifiedPush && status.error != null) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            notice?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+        }
+
+        if (distributorChoices.isNotEmpty()) {
+            AlertDialog(
+                onDismissRequest = {
+                    distributorChoices = emptyList()
+                    busy = false
+                },
+                title = { Text("Choose a distributor") },
+                text = {
+                    Column {
+                        distributorChoices.forEach { pkg ->
+                            Text(
+                                PushTransport.distributorLabel(this@MainActivity, pkg),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        UnifiedPush.saveDistributor(this@MainActivity, pkg)
+                                        distributorChoices = emptyList()
+                                        pendingVapid?.let { finishEnable(it) }
+                                    }
+                                    .padding(vertical = 12.dp),
+                            )
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = {
+                        distributorChoices = emptyList()
+                        busy = false
+                    }) { Text("Cancel") }
+                },
+            )
+        }
+    }
+
     @Composable
     fun PreferencesContent(padding: PaddingValues) {
         var yourApps by remember { mutableStateOf(listOf<AppGroup>()) }
@@ -382,6 +533,7 @@ class MainActivity : ComponentActivity() {
         var discoverAppsExpanded by remember { mutableStateOf(false) }
         var blogSubsExpanded by remember { mutableStateOf(false) }
         var selectedTheme by remember { mutableStateOf(themeManager.theme.value) }
+        var deliveryExpanded by remember { mutableStateOf(false) }
         var expandedCategories by remember { mutableStateOf(mutableSetOf<String>()) }
 
         val scope = rememberCoroutineScope()
@@ -459,6 +611,19 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+
+            // Push delivery (FCM by default, UnifiedPush optional)
+            item {
+                TopLevelSection(
+                    title = "Push Delivery",
+                    count = 0,
+                    expanded = deliveryExpanded,
+                    onToggle = { deliveryExpanded = !deliveryExpanded },
+                )
+            }
+            if (deliveryExpanded) {
+                item { PushDeliverySettings() }
             }
 
             // Blog Subscriptions

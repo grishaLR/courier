@@ -23,15 +23,14 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import social.courier.app.BuildConfig
+import social.courier.app.service.PushTransport
 import social.courier.app.R
 import coil.compose.AsyncImage
-import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import social.courier.app.CourierApplication
 import social.courier.app.service.ActorSearchResult
 import social.courier.app.service.searchActorsTypeahead
@@ -105,10 +104,8 @@ class OnboardingActivity : ComponentActivity() {
             isLoading = true
             errorMessage = null
             try {
-                val fcmToken = runCatching {
-                    FirebaseMessaging.getInstance().token.await()
-                }.getOrNull()
-                authManager.completeLogin(uri, deviceToken = fcmToken)
+                val pushTarget = PushTransport.currentTarget(applicationContext)
+                authManager.completeLogin(uri, pushTarget = pushTarget)
                 onSignIn()
             } catch (e: Exception) {
                 errorMessage = e.message ?: "Sign in failed"
