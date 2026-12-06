@@ -611,6 +611,9 @@ func (r *Resolver) fetchRecord(ctx context.Context, parsed *ATURI) map[string]in
 	return result.Value
 }
 
+// PDS returns the PDS endpoint for a DID, or "" when it can't be resolved.
+func (r *Resolver) PDS(ctx context.Context, did string) string { return r.resolvePDS(ctx, did) }
+
 // resolvePDS finds the PDS endpoint for a DID.
 func (r *Resolver) resolvePDS(ctx context.Context, did string) string {
 	r.pdsMu.RLock()

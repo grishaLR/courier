@@ -7,6 +7,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/grishalr/courier-social/internal/blocks"
 	"github.com/grishalr/courier-social/internal/push"
 	"github.com/redis/go-redis/v9"
 )
@@ -221,6 +222,7 @@ func (r *Registry) Unregister(ctx context.Context, did string) error {
 		userKey(did), notifKey(did), appPrefsKey(did), preferredAppsKey(did),
 		pinnedAppsKey(did), userCatalogKey(did),
 	}
+	keys = append(keys, blocks.Keys(did)...)
 	return unregisterScript.Run(ctx, r.rdb, keys, did).Err()
 }
 

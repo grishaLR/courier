@@ -25,11 +25,13 @@ import (
 
 	"github.com/grishalr/courier-social/api/handlers"
 	"github.com/grishalr/courier-social/internal/auth"
+	"github.com/grishalr/courier-social/internal/blocks"
 	"github.com/grishalr/courier-social/internal/classifier"
 	"github.com/grishalr/courier-social/internal/hydrator"
 	"github.com/grishalr/courier-social/internal/inbound"
 	"github.com/grishalr/courier-social/internal/jetstream"
 	"github.com/grishalr/courier-social/internal/moderation"
+	"github.com/grishalr/courier-social/internal/netguard"
 	"github.com/grishalr/courier-social/internal/oauth"
 	"github.com/grishalr/courier-social/internal/push"
 	"github.com/grishalr/courier-social/internal/registry"
@@ -65,6 +67,9 @@ func main() {
 	reg := registry.New(rdb)
 	hyd := hydrator.New(rdb, bskyAPIURL)
 	linkResolver := resolver.New(rdb)
+	// Accounts each user blocked on Bluesky: their notifications are dropped
+	// on every app.
+	blockStore := blocks.New(rdb, linkResolver.PDS, netguard.NewClient(15*time.Second))
 
 	// Load app catalog into resolver for deep link fallback
 	catalogMap := registry.CatalogByCollection()
@@ -216,6 +221,10 @@ func main() {
 			log.Printf("🔍 mod: blocked %s from %s", notif.Type, notif.FromDID)
 			return
 		}
+		if blockStore.Blocked(context.Background(), did, notif.FromDID) {
+			log.Printf("🔍 block: %s blocked %s", did, notif.FromDID)
+			return
+		}
 
 		user, err := reg.GetUser(context.Background(), did)
 		if err != nil {
@@ -258,6 +267,9 @@ func main() {
 		}
 
 		if !mod.Check(context.Background(), notif.FromDID) {
+			return
+		}
+		if blockStore.Blocked(context.Background(), did, notif.FromDID) {
 			return
 		}
 
@@ -395,6 +407,21 @@ func main() {
 
 	// Jetstream event handler (legacy/fallback)
 	onJetstreamEvent := func(event *jetstream.Event) {
+		// A Courier user blocked or unblocked someone.
+		if event.Commit != nil && event.Commit.Collection == blocks.Collection {
+			didMu.RLock()
+			watched := didSet[event.Did]
+			didMu.RUnlock()
+			if watched {
+				switch event.Commit.Operation {
+				case "create":
+					blockStore.Created(context.Background(), event.Did, event.Commit.RKey, event.Commit.Record)
+				case "delete":
+					blockStore.Deleted(context.Background(), event.Did, event.Commit.RKey)
+				}
+			}
+			return
+		}
 		// In hybrid mode Jetstream only needs to handle non-bsky events.
 		// wantedDIDs filters server-side so only events FROM watched users/authors arrive.
 		if useSpacedust && event.Commit != nil && strings.HasPrefix(event.Commit.Collection, "app.bsky.") {
@@ -481,7 +508,7 @@ func main() {
 		if cursor > 0 {
 			jsOpts = append(jsOpts, jetstream.WithCursor(cursor))
 		}
-		jsCols := subscriptions.JetstreamCollections(registry.NonBskyNotificationCollections())
+		jsCols := append(subscriptions.JetstreamCollections(registry.NonBskyNotificationCollections()), blocks.Collection)
 		jsOpts = append(jsOpts, jetstream.WithCollections(jsCols))
 		log.Printf("jetstream: subscribing to %d blog/subscription collections (no DID filter)", len(jsCols))
 		jsClient = jetstream.NewClient(jetstreamURL, nil, onJetstreamEvent, jsOpts...)
@@ -502,6 +529,7 @@ func main() {
 		didMu.Lock()
 		didSet[did] = true
 		didMu.Unlock()
+		blockStore.LoadAsync(did)
 		if sdClient != nil {
 			sdClient.AddDID(did)
 			sdClient.Reconnect() // Spacedust needs reconnect to update DIDs
@@ -556,6 +584,9 @@ func main() {
 		}
 		if n.AuthorDID != "" && !mod.Check(ctx, n.AuthorDID) {
 			log.Printf("🔍 mod: blocked inbound %s from %s", n.Kind, n.AuthorDID)
+			return
+		}
+		if n.AuthorDID != "" && blockStore.Blocked(ctx, did, n.AuthorDID) {
 			return
 		}
 		user, err := reg.GetUser(ctx, did)
