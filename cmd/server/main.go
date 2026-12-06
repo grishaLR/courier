@@ -34,6 +34,7 @@ import (
 	"github.com/grishalr/courier-social/internal/netguard"
 	"github.com/grishalr/courier-social/internal/oauth"
 	"github.com/grishalr/courier-social/internal/push"
+	"github.com/grishalr/courier-social/internal/pushlimit"
 	"github.com/grishalr/courier-social/internal/registry"
 	"github.com/grishalr/courier-social/internal/resolver"
 	"github.com/grishalr/courier-social/internal/spacedust"
@@ -154,6 +155,49 @@ func main() {
 
 	// sendPush delivers an enriched notification to the user's device, if they
 	// have a push target. Shared by the firehose, blog and inbound paths.
+	// dispatch sends one push and queues the device token for cleanup if
+	// the push service says it's dead.
+	dispatch := func(user *registry.User, pushNotif *push.Notification) {
+		go func(token string) {
+			result := dispatcher.Send(pushNotif)
+			if result.Err != nil {
+				log.Printf("⚠️ push: send failed for %s: %v", push.TokenPrefix(token), result.Err)
+			} else {
+				log.Printf("✅ push: sent to %s…", push.TokenPrefix(token))
+			}
+			if result.BadToken {
+				select {
+				case badTokens <- token:
+				default:
+				}
+			}
+		}(user.DeviceToken)
+	}
+
+	// A burst (a post going viral) gets a few pushes a minute; the rest wait
+	// in the inbox, and one quiet push says how many.
+	pushLimit := pushlimit.New(rdb, func(did string, held int) {
+		user, err := reg.GetUser(context.Background(), did)
+		if dispatcher == nil || err != nil || user.DeviceToken == "" {
+			return
+		}
+		body := fmt.Sprintf("%d more notifications", held)
+		if held == 1 {
+			body = "1 more notification"
+		}
+		log.Printf("📲 push: summary of %d held for %s", held, did)
+		dispatch(user, &push.Notification{
+			Title: "Courier", Body: body + " in your inbox",
+			Token: user.DeviceToken, Platform: user.Platform, WebPushKeys: webPushKeys(user),
+			Category: string(classifier.Generic),
+			Data: map[string]string{
+				"type":          string(classifier.Generic),
+				push.DataThread: did + "|summary",
+				push.DataQuiet:  "1",
+			},
+		})
+	})
+
 	sendPush := func(user *registry.User, enriched *EnrichedNotification) {
 		if dispatcher == nil {
 			log.Printf("⚠️ push: no dispatcher configured")
@@ -161,6 +205,10 @@ func main() {
 		}
 		if user.DeviceToken == "" {
 			log.Printf("⚠️ push: no device token for %s", user.DID)
+			return
+		}
+		if !pushLimit.Allow(context.Background(), user.DID) {
+			log.Printf("🔍 push: holding %s for %s (burst)", enriched.Type, user.DID)
 			return
 		}
 		title, body := formatPush(enriched)
@@ -189,20 +237,7 @@ func main() {
 			pushNotif.Data[push.DataQuiet] = "1"
 		}
 		log.Printf("📲 push: sending %s to %s (%s token %s…)", enriched.Type, user.DID, user.Platform, push.TokenPrefix(user.DeviceToken))
-		go func(token string) {
-			result := dispatcher.Send(pushNotif)
-			if result.Err != nil {
-				log.Printf("⚠️ push: send failed for %s: %v", push.TokenPrefix(token), result.Err)
-			} else {
-				log.Printf("✅ push: sent to %s…", push.TokenPrefix(token))
-			}
-			if result.BadToken {
-				select {
-				case badTokens <- token:
-				default:
-				}
-			}
-		}(user.DeviceToken)
+		dispatch(user, pushNotif)
 	}
 
 	// Shared notification processing — used by both Spacedust and Jetstream
