@@ -585,6 +585,7 @@ func main() {
 	ah := handlers.NewAuthHandlers(authService, oauthSessions)
 	oauthBaseURL := env("BASE_URL", "https://courier.social")
 	oh := handlers.NewOAuthHandlers(oauthSessions, oauthBaseURL)
+	connectH := handlers.NewConnectHandlers(oh, inboundStore, inboundH)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestLogger(redactingLogFormatter{&middleware.DefaultLogFormatter{Logger: log.New(os.Stdout, "", log.LstdFlags)}}))
@@ -653,6 +654,11 @@ func main() {
 		// App suggestions
 		appH := handlers.NewAppHandlers(reg)
 		r.Post("/apps/suggest", appH.SuggestApp)
+
+		// Apps that push to Courier
+		r.Get("/connect", connectH.List)
+		r.Post("/connect/{app}/start", connectH.Start)
+		r.Delete("/connect/{app}", connectH.Disconnect)
 
 		// Blog subscriptions
 		r.Get("/subscriptions/blogs", blogH.GetBlogSubs)

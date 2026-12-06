@@ -45,8 +45,7 @@ class OnboardingActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         if (authManager.isAuthenticated) {
-            startActivity(Intent(this, MainActivity::class.java))
-            finish()
+            openMain(intent?.data)
             return
         }
 
@@ -67,8 +66,27 @@ class OnboardingActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Signed-in users go straight to the main screen. A "connect an app"
+     * result (social.courier:/connect/callback) is passed along, since this
+     * activity owns the social.courier scheme.
+     */
+    private fun openMain(data: Uri?) {
+        val main = Intent(this, MainActivity::class.java)
+        if (data != null && MainActivity.isConnectCallback(data)) {
+            main.data = data
+            main.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        startActivity(main)
+        finish()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (authManager.isAuthenticated) {
+            openMain(intent.data)
+            return
+        }
         intent.data?.toString()?.takeIf { it.startsWith("social.courier:") }?.let {
             _oauthRedirect.value = it
         }

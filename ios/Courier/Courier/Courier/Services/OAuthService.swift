@@ -71,6 +71,28 @@ final class OAuthService: ObservableObject {
         return AuthResult(did: result.did, sessionToken: result.sessionToken)
     }
 
+    enum ConnectOutcome {
+        case connected
+        case failed(String)
+    }
+
+    /// Connects an app that pushes to Courier (e.g. Colibri). The user grants
+    /// Courier permission to receive the app's notifications; the server
+    /// registers for them and redirects to social.courier:/connect/callback.
+    func connectApp(_ app: String) async throws -> ConnectOutcome {
+        let authURL = try await APIClient.shared.startConnect(app: app)
+        let callbackURL = try await openAuthorizationBrowser(url: authURL)
+        guard let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
+              components.path == "/connect/callback" else {
+            return .failed("Unexpected response. Try again.")
+        }
+        let items = components.queryItems ?? []
+        if items.first(where: { $0.name == "status" })?.value == "connected" {
+            return .connected
+        }
+        return .failed(items.first(where: { $0.name == "message" })?.value ?? "Couldn't connect.")
+    }
+
     // MARK: - Private
 
     private struct StartResponse {

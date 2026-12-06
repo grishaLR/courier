@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -42,6 +43,7 @@ import social.courier.app.CourierApplication
 import social.courier.app.api.ApiClient
 import social.courier.app.api.BlogPrefRequest
 import social.courier.app.api.BlogSub
+import social.courier.app.api.ConnectableApp
 import social.courier.app.model.AppGroup
 import social.courier.app.model.AppInfo
 import social.courier.app.model.CourierNotification
@@ -60,6 +62,42 @@ class MainActivity : ComponentActivity() {
     private val themeManager get() = (application as CourierApplication).themeManager
     private val stream = NotificationStream()
 
+    /** Result of the last "connect an app" sign-in, delivered by deep link. */
+    data class ConnectResult(val app: String, val connected: Boolean, val message: String?)
+    private val connectResult = kotlinx.coroutines.flow.MutableStateFlow<ConnectResult?>(null)
+    /** Bumped on resume, so screens can refresh after a sign-in tab closes. */
+    private val resumes = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    override fun onResume() {
+        super.onResume()
+        resumes.value++
+    }
+
+    companion object {
+        fun isConnectCallback(uri: Uri): Boolean =
+            uri.scheme == "social.courier" && uri.path == "/connect/callback"
+    }
+
+    private fun handleConnectCallback(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (!isConnectCallback(uri)) return
+        val app = uri.getQueryParameter("app") ?: return
+        val ok = uri.getQueryParameter("status") == "connected"
+        val message = uri.getQueryParameter("message")
+        connectResult.value = ConnectResult(app, ok, message)
+        Toast.makeText(
+            this,
+            if (ok) "Connected" else (message ?: "Couldn't connect"),
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleConnectCallback(intent)
+    }
+
     private val requestNotificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* no-op */ }
 
@@ -71,6 +109,7 @@ class MainActivity : ComponentActivity() {
                 requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+        handleConnectCallback(intent)
         setContent {
             CourierTheme(themeManager) {
                 AppShell()
@@ -373,6 +412,108 @@ class MainActivity : ComponentActivity() {
     // ── Preferences ───────────────────────────────────────────────────────────
 
     /**
+     * Some apps keep their data private, so Courier can't see their activity
+     * on the network. Connecting one lets it send its notifications to Courier
+     * instead. Courier only gets permission to receive them, not to read the
+     * account's data.
+     */
+    @Composable
+    fun ConnectedAppsSettings() {
+        var apps by remember { mutableStateOf<List<ConnectableApp>?>(null) }
+        var busy by remember { mutableStateOf<String?>(null) }
+        var error by remember { mutableStateOf<String?>(null) }
+        val result by connectResult.collectAsState()
+        val resumed by resumes.collectAsState()
+        val scope = rememberCoroutineScope()
+        val bearer = "Bearer ${authManager.sessionToken}"
+
+        suspend fun reload() {
+            runCatching { ApiClient.api.listConnections(bearer) }
+                .onSuccess { apps = it; error = null }
+                .onFailure { if (apps == null) error = "Couldn't load apps." }
+        }
+        // Reload on open, when a connect sign-in comes back, and when the
+        // screen returns after the sign-in tab was closed without finishing.
+        LaunchedEffect(result, resumed) {
+            reload()
+            busy = null
+        }
+
+        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)) {
+            Text(
+                "These apps keep their data private, so Courier can only show their " +
+                    "notifications if you connect them. Courier gets permission to receive " +
+                    "notifications only, not to read your messages.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            error?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            val list = apps
+            if (list == null && error == null) {
+                CircularProgressIndicator(Modifier.size(20.dp).padding(2.dp), strokeWidth = 2.dp)
+            }
+            list?.forEach { app ->
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AsyncImage(
+                        model = app.faviconUrl,
+                        contentDescription = null,
+                        modifier = Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)),
+                        contentScale = ContentScale.Crop,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(app.appName, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            if (app.connected) "Connected" else "Not connected",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (busy == app.app) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else if (app.connected) {
+                        TextButton(onClick = {
+                            busy = app.app
+                            scope.launch {
+                                runCatching { ApiClient.api.disconnect(bearer, app.app) }
+                                    .onFailure { error = "Couldn't disconnect ${app.appName}." }
+                                reload()
+                                busy = null
+                            }
+                        }) { Text("Disconnect") }
+                    } else {
+                        Button(onClick = {
+                            busy = app.app
+                            error = null
+                            scope.launch {
+                                runCatching { ApiClient.api.startConnect(bearer, app.app) }
+                                    .onSuccess { res ->
+                                        // The result returns via social.courier:/connect/callback.
+                                        CustomTabsIntent.Builder().build()
+                                            .launchUrl(this@MainActivity, Uri.parse(res.authorizationURL))
+                                    }
+                                    .onFailure {
+                                        error = "Couldn't start connecting ${app.appName}."
+                                        busy = null
+                                    }
+                            }
+                        }) { Text("Connect") }
+                    }
+                }
+            }
+            result?.takeIf { !it.connected }?.message?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+
+    /**
      * Lets people without Google Play services (GrapheneOS, LineageOS without
      * GApps, …) receive notifications through a UnifiedPush distributor.
      */
@@ -535,6 +676,7 @@ class MainActivity : ComponentActivity() {
         var blogSubsExpanded by remember { mutableStateOf(false) }
         var selectedTheme by remember { mutableStateOf(themeManager.theme.value) }
         var deliveryExpanded by remember { mutableStateOf(false) }
+        var connectedExpanded by remember { mutableStateOf(false) }
         var expandedCategories by remember { mutableStateOf(mutableSetOf<String>()) }
 
         val scope = rememberCoroutineScope()
@@ -625,6 +767,19 @@ class MainActivity : ComponentActivity() {
             }
             if (deliveryExpanded) {
                 item { PushDeliverySettings() }
+            }
+
+            // Apps whose notifications reach Courier by push (e.g. Colibri)
+            item {
+                TopLevelSection(
+                    title = "Connected Apps",
+                    count = 0,
+                    expanded = connectedExpanded,
+                    onToggle = { connectedExpanded = !connectedExpanded },
+                )
+            }
+            if (connectedExpanded) {
+                item { ConnectedAppsSettings() }
             }
 
             // Blog Subscriptions

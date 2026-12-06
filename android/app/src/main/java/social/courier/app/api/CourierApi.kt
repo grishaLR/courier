@@ -22,6 +22,16 @@ data class DeviceTokenRequest(
     val platform: String,
     val pushKeys: PushKeys? = null,
 )
+/** An app that delivers notifications by pushing to Courier (e.g. Colibri). */
+data class ConnectableApp(
+    val app: String,
+    val appName: String,
+    val appUrl: String,
+    val faviconUrl: String?,
+    val connected: Boolean,
+)
+data class ConnectStartRequest(val mobile: Boolean = true)
+data class ConnectStartResponse(val authorizationURL: String)
 data class PushConfigResponse(val unifiedPush: Boolean, val vapidPublicKey: String?)
 data class RegisterResponse(val did: String, val status: String)
 data class StatusResponse(val status: String)
@@ -106,6 +116,23 @@ interface CourierApi {
     // App registry
     @POST("apps/suggest")
     suspend fun suggestApp(@Body request: SuggestAppRequest): StatusResponse
+
+    // Apps that push to Courier
+    @GET("connect")
+    suspend fun listConnections(@Header("Authorization") bearer: String): List<ConnectableApp>
+
+    @POST("connect/{app}/start")
+    suspend fun startConnect(
+        @Header("Authorization") bearer: String,
+        @Path("app") app: String,
+        @Body body: ConnectStartRequest = ConnectStartRequest(),
+    ): ConnectStartResponse
+
+    @DELETE("connect/{app}")
+    suspend fun disconnect(
+        @Header("Authorization") bearer: String,
+        @Path("app") app: String,
+    ): StatusResponse
 
     // Blog subscriptions
     @GET("subscriptions/blogs")

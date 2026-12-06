@@ -1,6 +1,8 @@
 package oauth
 
 import (
+	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -29,10 +31,11 @@ type AuthServerMetadata struct {
 
 // TokenResponse from the auth server's token endpoint
 type TokenResponse struct {
-	AccessToken string `json:"access_token"`
-	TokenType   string `json:"token_type"`
-	Sub         string `json:"sub"`
-	Scope       string `json:"scope"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	TokenType    string `json:"token_type"`
+	Sub          string `json:"sub"`
+	Scope        string `json:"scope"`
 }
 
 // PARResponse from the pushed authorization request
@@ -59,6 +62,10 @@ type OAuthState struct {
 	Mobile        bool               `json:"mobile,omitempty"`
 	RedirectURI   string             `json:"redirectUri,omitempty"`
 	ClientMetaURL string             `json:"clientMetaUrl,omitempty"`
+	// Set for a "connect an app" flow rather than a sign-in: the catalog
+	// collection prefix of the app being connected.
+	ConnectApp string `json:"connectApp,omitempty"`
+	PDS        string `json:"pds,omitempty"`
 }
 
 type DPoPState struct {
@@ -227,8 +234,14 @@ func JWKThumbprint(key *ecdsa.PrivateKey) string {
 	return base64URLEncode(h[:])
 }
 
-// CreateDPoPJWT creates a DPoP proof JWT.
+// CreateDPoPJWT creates a DPoP proof JWT for the authorization server.
 func CreateDPoPJWT(key *ecdsa.PrivateKey, method, targetURL string, nonce string) (string, error) {
+	return createDPoPJWT(key, method, targetURL, nonce, "")
+}
+
+// createDPoPJWT also binds the proof to an access token (RFC 9449 "ath")
+// when accessToken is set, as resource servers require.
+func createDPoPJWT(key *ecdsa.PrivateKey, method, targetURL, nonce, accessToken string) (string, error) {
 	jwk := JWK(key)
 	header := fmt.Sprintf(`{"alg":"ES256","typ":"dpop+jwt","jwk":{"kty":"%s","crv":"%s","x":"%s","y":"%s"}}`,
 		jwk["kty"], jwk["crv"], jwk["x"], jwk["y"])
@@ -237,6 +250,10 @@ func CreateDPoPJWT(key *ecdsa.PrivateKey, method, targetURL string, nonce string
 		uuid.New().String(), method, targetURL, time.Now().Unix())
 	if nonce != "" {
 		payload += fmt.Sprintf(`,"nonce":"%s"`, nonce)
+	}
+	if accessToken != "" {
+		ath := sha256.Sum256([]byte(accessToken))
+		payload += fmt.Sprintf(`,"ath":"%s"`, base64URLEncode(ath[:]))
 	}
 	payload += "}"
 
@@ -258,7 +275,8 @@ func CreateDPoPJWT(key *ecdsa.PrivateKey, method, targetURL string, nonce string
 }
 
 // PushAuthorizationRequest sends a PAR request and returns the request_uri and state.
-func PushAuthorizationRequest(authServer *AuthServerMetadata, clientMetadataURL, redirectURI, codeChallenge, loginHint string, dpopKey *ecdsa.PrivateKey) (requestURI string, state string, err error) {
+// scope is the space-separated scope list; it must start with "atproto".
+func PushAuthorizationRequest(authServer *AuthServerMetadata, clientMetadataURL, redirectURI, codeChallenge, loginHint, scope string, dpopKey *ecdsa.PrivateKey) (requestURI string, state string, err error) {
 	if authServer.PAREndpoint == "" {
 		return "", "", fmt.Errorf("authorization server doesn't support PAR")
 	}
@@ -275,7 +293,7 @@ func PushAuthorizationRequest(authServer *AuthServerMetadata, clientMetadataURL,
 		"client_id":             {clientMetadataURL},
 		"response_type":        {"code"},
 		"redirect_uri":         {redirectURI},
-		"scope":                {"atproto"},
+		"scope":                {scope},
 		"state":                {state},
 		"code_challenge":       {codeChallenge},
 		"code_challenge_method": {"S256"},
@@ -404,6 +422,79 @@ func ExchangeCodeForToken(authServer *AuthServerMetadata, code, codeVerifier, cl
 	}
 	return &token, nil
 }
+
+// DPoPRequest calls a resource server (the user's PDS) with a DPoP-bound
+// access token, retrying once with the server's DPoP nonce if it asks.
+func DPoPRequest(ctx context.Context, key *ecdsa.PrivateKey, accessToken, method, targetURL string, header http.Header, body []byte) (int, []byte, error) {
+	htu := targetURL
+	if i := strings.IndexAny(htu, "?#"); i >= 0 {
+		htu = htu[:i]
+	}
+	nonce := ""
+	for attempt := 0; attempt < 2; attempt++ {
+		proof, err := createDPoPJWT(key, method, htu, nonce, accessToken)
+		if err != nil {
+			return 0, nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, method, targetURL, bytes.NewReader(body))
+		if err != nil {
+			return 0, nil, err
+		}
+		for k, v := range header {
+			req.Header[k] = v
+		}
+		req.Header.Set("Authorization", "DPoP "+accessToken)
+		req.Header.Set("DPoP", proof)
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized && nonce == "" && resp.Header.Get("DPoP-Nonce") != "" {
+			nonce = resp.Header.Get("DPoP-Nonce")
+			continue
+		}
+		return resp.StatusCode, respBody, nil
+	}
+	return 0, nil, fmt.Errorf("dpop nonce retry failed")
+}
+
+// RevokeToken asks the authorization server to revoke a token (RFC 7009).
+// Best effort: errors are returned for logging only.
+func RevokeToken(ctx context.Context, authServer *AuthServerMetadata, clientID, token string, key *ecdsa.PrivateKey) error {
+	if authServer.RevocationEndpoint == "" || token == "" {
+		return nil
+	}
+	form := url.Values{"token": {token}, "client_id": {clientID}}.Encode()
+	nonce := ""
+	for attempt := 0; attempt < 2; attempt++ {
+		proof, err := CreateDPoPJWT(key, "POST", authServer.RevocationEndpoint, nonce)
+		if err != nil {
+			return err
+		}
+		req, _ := http.NewRequestWithContext(ctx, "POST", authServer.RevocationEndpoint, strings.NewReader(form))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("DPoP", proof)
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+		resp.Body.Close()
+		if (resp.StatusCode == 400 || resp.StatusCode == 401) && nonce == "" && resp.Header.Get("DPoP-Nonce") != "" {
+			nonce = resp.Header.Get("DPoP-Nonce")
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("revocation returned %d", resp.StatusCode)
+		}
+		return nil
+	}
+	return fmt.Errorf("revocation nonce retry failed")
+}
+
+var httpClient = &http.Client{Timeout: 20 * time.Second}
 
 func base64URLEncode(data []byte) string {
 	return base64.RawURLEncoding.EncodeToString(data)
