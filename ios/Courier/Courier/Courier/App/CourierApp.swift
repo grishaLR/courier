@@ -71,6 +71,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
             if settings.authorizationStatus == .authorized {
                 application.registerForRemoteNotifications()
             }
+            await PushManager.shared.retryPendingRelease()
         }
         return true
     }

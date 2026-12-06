@@ -29,6 +29,12 @@ class UnifiedPushService : PushService() {
     }
 
     override fun onMessage(message: PushMessage, instance: String) {
+        // Signed out: the server may not have heard yet (offline at sign-out).
+        val signedIn = getSharedPreferences("courier_auth", MODE_PRIVATE).getString("did", null) != null
+        if (!signedIn) {
+            Log.i(TAG, "Dropping push: signed out")
+            return
+        }
         if (!message.decrypted) {
             Log.w(TAG, "Dropping push message that could not be decrypted")
             return

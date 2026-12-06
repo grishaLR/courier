@@ -30,6 +30,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import social.courier.app.CourierApplication
 import social.courier.app.service.ActorSearchResult
@@ -48,6 +49,8 @@ class OnboardingActivity : ComponentActivity() {
             openMain(intent?.data)
             return
         }
+        // A sign-out that couldn't reach the server: try again now.
+        lifecycleScope.launch { PushTransport.retryPendingRelease(applicationContext, signedIn = false) }
 
         intent?.data?.toString()?.takeIf { it.startsWith("social.courier:") }?.let {
             _oauthRedirect.value = it

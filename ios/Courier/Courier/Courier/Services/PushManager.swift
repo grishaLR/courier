@@ -41,4 +41,35 @@ final class PushManager: NSObject, ObservableObject {
 
     func didFailToRegisterForRemoteNotifications(error: Error) {
     }
+
+    // MARK: - Sign-out
+
+    private let pendingReleaseKey = "courier.pendingTokenRelease"
+
+    /// Asks the server to stop pushing to `token`. If that fails too (offline),
+    /// remembers the token and tries again on the next launch.
+    func releaseToken(_ token: String) async {
+        do {
+            try await APIClient.shared.releaseDeviceToken(token)
+            UserDefaults.standard.removeObject(forKey: pendingReleaseKey)
+        } catch {
+            UserDefaults.standard.set(token, forKey: pendingReleaseKey)
+        }
+    }
+
+    /// Retries a release that failed at sign-out. Skipped once the user has
+    /// signed in again: the token is theirs again and must keep working.
+    func retryPendingRelease() async {
+        guard let token = UserDefaults.standard.string(forKey: pendingReleaseKey) else { return }
+        guard UserDefaults.standard.string(forKey: "courier.did") == nil else {
+            UserDefaults.standard.removeObject(forKey: pendingReleaseKey)
+            return
+        }
+        await releaseToken(token)
+    }
+
+    /// Signing in again cancels any release still pending for this device.
+    func cancelPendingRelease() {
+        UserDefaults.standard.removeObject(forKey: pendingReleaseKey)
+    }
 }

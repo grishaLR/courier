@@ -10,7 +10,10 @@ import (
 
 type contextKey string
 
-const authedDIDKey contextKey = "authedDID"
+const (
+	authedDIDKey   contextKey = "authedDID"
+	authedTokenKey contextKey = "authedToken"
+)
 
 // RequireAuth middleware verifies the caller has a valid session.
 // Accepts either:
@@ -27,6 +30,7 @@ func RequireAuth(sessions *oauth.SessionStore) func(http.Handler) http.Handler {
 				session, err := sessions.GetSession(r.Context(), token)
 				if err == nil && session.DID != "" {
 					ctx := context.WithValue(r.Context(), authedDIDKey, session.DID)
+					ctx = context.WithValue(ctx, authedTokenKey, token)
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return
 				}
@@ -37,6 +41,7 @@ func RequireAuth(sessions *oauth.SessionStore) func(http.Handler) http.Handler {
 				session, err := sessions.GetSession(r.Context(), cookie.Value)
 				if err == nil && session.DID != "" {
 					ctx := context.WithValue(r.Context(), authedDIDKey, session.DID)
+					ctx = context.WithValue(ctx, authedTokenKey, cookie.Value)
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return
 				}
@@ -51,4 +56,10 @@ func RequireAuth(sessions *oauth.SessionStore) func(http.Handler) http.Handler {
 func AuthedDID(r *http.Request) string {
 	did, _ := r.Context().Value(authedDIDKey).(string)
 	return did
+}
+
+// authedToken returns the session token that authenticated the request.
+func authedToken(r *http.Request) string {
+	t, _ := r.Context().Value(authedTokenKey).(string)
+	return t
 }

@@ -213,14 +213,32 @@ func (r *Registry) Register(ctx context.Context, u *User) error {
 	return err
 }
 
+// Unregister deletes everything stored for did: its registration, device
+// token index, notification history and app preferences. The privacy policy
+// promises that signing out removes the user's data.
 func (r *Registry) Unregister(ctx context.Context, did string) error {
-	pipe := r.rdb.Pipeline()
-	pipe.Del(ctx, userKey(did))
-	pipe.SRem(ctx, "watched_dids", did)
-	// Keep notifications — user may log back in
-	_, err := pipe.Exec(ctx)
-	return err
+	keys := []string{
+		userKey(did), notifKey(did), appPrefsKey(did), preferredAppsKey(did),
+		pinnedAppsKey(did), userCatalogKey(did),
+	}
+	return unregisterScript.Run(ctx, r.rdb, keys, did).Err()
 }
+
+// KEYS: user, then every other key to delete. ARGV: did.
+// The token index goes only if it still names did: another account may have
+// registered the same device since.
+var unregisterScript = redis.NewScript(`
+local token = redis.call('HGET', KEYS[1], 'deviceToken')
+if token and token ~= '' then
+	local tk = 'token:' .. token
+	if redis.call('GET', tk) == ARGV[1] then
+		redis.call('DEL', tk)
+	end
+end
+redis.call('DEL', unpack(KEYS))
+redis.call('SREM', 'watched_dids', ARGV[1])
+return 0
+`)
 
 func (r *Registry) GetUser(ctx context.Context, did string) (*User, error) {
 	vals, err := r.rdb.HGetAll(ctx, userKey(did)).Result()

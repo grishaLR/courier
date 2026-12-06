@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +21,15 @@ type Handlers struct {
 	onRemove   func(did string) // callback to remove DID from watcher
 
 	vapidPublicKey string // non-empty when the server can deliver UnifiedPush
+	// endSession deletes a session; Unregister ends the one it was called with.
+	endSession func(ctx context.Context, token string) error
+}
+
+// WithSessionEnd lets Unregister (sign-out) end the caller's session, so the
+// token stops working at once instead of when it goes unused.
+func (h *Handlers) WithSessionEnd(f func(ctx context.Context, token string) error) *Handlers {
+	h.endSession = f
+	return h
 }
 
 // WithUnifiedPush enables registration of UnifiedPush endpoints. vapidPublicKey
@@ -184,6 +194,26 @@ func (h *Handlers) UpdatePreferences(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusOK, map[string]string{"status": "updated"})
 }
 
+// POST /device-token/release — stop pushes to a device token, without a
+// session. Apps call it when signing out if DELETE /unregister failed (most
+// often because the session had already expired), so a signed-out phone
+// doesn't keep getting notifications. Only the device and Courier know the
+// token, and releasing one can only stop that device's pushes.
+func (h *Handlers) ReleaseDeviceToken(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DeviceToken string `json:"deviceToken"`
+	}
+	if err := decodeBody(r, &req); err != nil || req.DeviceToken == "" || len(req.DeviceToken) > 2048 {
+		httpError(w, http.StatusBadRequest, "deviceToken is required")
+		return
+	}
+	if err := h.reg.RemoveByToken(r.Context(), req.DeviceToken); err != nil {
+		httpError(w, http.StatusInternalServerError, "failed to release token")
+		return
+	}
+	jsonResp(w, http.StatusOK, map[string]string{"status": "released"})
+}
+
 func (h *Handlers) UpdateDeviceToken(w http.ResponseWriter, r *http.Request) {
 	did := AuthedDID(r)
 	if did == "" {
@@ -242,6 +272,13 @@ func (h *Handlers) Unregister(w http.ResponseWriter, r *http.Request) {
 
 	if h.onRemove != nil {
 		h.onRemove(did)
+	}
+	if h.endSession != nil {
+		if token := authedToken(r); token != "" {
+			if err := h.endSession(r.Context(), token); err != nil {
+				log.Printf("unregister: end session for %s: %v", did, err)
+			}
+		}
 	}
 
 	jsonResp(w, http.StatusOK, map[string]string{"status": "unregistered"})
