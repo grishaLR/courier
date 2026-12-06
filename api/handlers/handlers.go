@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/grishalr/courier-social/internal/push"
 	"github.com/grishalr/courier-social/internal/registry"
 )
 
@@ -17,6 +18,77 @@ type Handlers struct {
 	resolveDID func(handle string) (string, error)
 	onRegister func(did string) // callback to add DID to watcher
 	onRemove   func(did string) // callback to remove DID from watcher
+
+	vapidPublicKey string // non-empty when the server can deliver UnifiedPush
+}
+
+// WithUnifiedPush enables registration of UnifiedPush endpoints. vapidPublicKey
+// is handed to clients via GET /push/config.
+func (h *Handlers) WithUnifiedPush(vapidPublicKey string) *Handlers {
+	h.vapidPublicKey = vapidPublicKey
+	return h
+}
+
+// PushConfig tells clients which push transports the server supports.
+func (h *Handlers) PushConfig(w http.ResponseWriter, r *http.Request) {
+	jsonResp(w, http.StatusOK, map[string]interface{}{
+		"unifiedPush":    h.vapidPublicKey != "",
+		"vapidPublicKey": h.vapidPublicKey,
+	})
+}
+
+// pushTarget is where a device wants its notifications delivered.
+type pushTarget struct {
+	DeviceToken string            `json:"deviceToken"`
+	Platform    string            `json:"platform"`
+	PushKeys    *push.WebPushKeys `json:"pushKeys,omitempty"` // required for "unifiedpush"
+}
+
+// validate checks the target. An empty token is allowed when allowEmptyToken
+// is set: the device is signed in but has no push transport yet (for example
+// a phone without Google Play services that has not set up UnifiedPush).
+func (h *Handlers) validate(t *pushTarget, allowEmptyToken bool) error {
+	switch t.Platform {
+	case "ios", "android":
+		t.PushKeys = nil
+	case push.PlatformUnifiedPush:
+		if t.DeviceToken == "" {
+			// No endpoint yet: nothing to deliver to, so accept it even when
+			// UnifiedPush is off here. Refusing would block sign-in for a
+			// device that kept UnifiedPush mode across sign-out.
+			t.PushKeys = nil
+			break
+		}
+		if h.vapidPublicKey == "" {
+			return fmt.Errorf("UnifiedPush is not enabled on this server")
+		}
+		if err := push.ValidateWebPushEndpoint(t.DeviceToken); err != nil {
+			return err
+		}
+		if t.PushKeys == nil || t.PushKeys.P256dh == "" || t.PushKeys.Auth == "" ||
+			len(t.PushKeys.P256dh) > 128 || len(t.PushKeys.Auth) > 64 {
+			return fmt.Errorf("pushKeys.p256dh and pushKeys.auth are required for unifiedpush")
+		}
+		if err := push.ValidateWebPushKeys(t.PushKeys.P256dh, t.PushKeys.Auth); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("platform must be 'ios', 'android' or 'unifiedpush'")
+	}
+	if t.DeviceToken == "" && !allowEmptyToken {
+		return fmt.Errorf("deviceToken is required")
+	}
+	if len(t.DeviceToken) > 4096 {
+		return fmt.Errorf("deviceToken too long")
+	}
+	return nil
+}
+
+func (t *pushTarget) keys() (p256dh, auth string) {
+	if t.PushKeys == nil {
+		return "", ""
+	}
+	return t.PushKeys.P256dh, t.PushKeys.Auth
 }
 
 func New(reg *registry.Registry, resolveDID func(string) (string, error), onRegister, onRemove func(string)) *Handlers {
@@ -31,9 +103,8 @@ func New(reg *registry.Registry, resolveDID func(string) (string, error), onRegi
 type RegisterRequest struct {
 	Handle      string                `json:"handle"`
 	DID         string                `json:"did"`
-	DeviceToken string                `json:"deviceToken"`
-	Platform    string                `json:"platform"`
 	Preferences *registry.Preferences `json:"preferences,omitempty"`
+	pushTarget
 }
 
 func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
@@ -43,15 +114,11 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.DeviceToken == "" || req.Platform == "" {
-		httpError(w, http.StatusBadRequest, "deviceToken and platform are required")
+	if err := h.validate(&req.pushTarget, true); err != nil {
+		httpError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	log.Printf("register: did=%s token=%s… platform=%s", AuthedDID(r), req.DeviceToken[:8], req.Platform)
-	if req.Platform != "ios" && req.Platform != "android" {
-		httpError(w, http.StatusBadRequest, "platform must be 'ios' or 'android'")
-		return
-	}
+	log.Printf("register: did=%s token=%s… platform=%s", AuthedDID(r), push.TokenPrefix(req.DeviceToken), req.Platform)
 
 	// Register only the caller's own DID — never one asserted in the body
 	did := AuthedDID(r)
@@ -73,11 +140,14 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 		prefs = *req.Preferences
 	}
 
+	p256dh, auth := req.keys()
 	user := &registry.User{
 		DID:         did,
 		Handle:      handle,
 		DeviceToken: req.DeviceToken,
 		Platform:    req.Platform,
+		PushP256dh:  p256dh,
+		PushAuth:    auth,
 		Preferences: prefs,
 	}
 
@@ -120,18 +190,41 @@ func (h *Handlers) UpdateDeviceToken(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
-	var req struct {
-		DeviceToken string `json:"deviceToken"`
-	}
-	if err := decodeBody(r, &req); err != nil || req.DeviceToken == "" {
-		httpError(w, http.StatusBadRequest, "deviceToken is required")
+	var req pushTarget
+	if err := decodeBody(r, &req); err != nil {
+		httpError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	if err := h.reg.UpdateDeviceToken(r.Context(), did, req.DeviceToken); err != nil {
+	var err error
+	if req.Platform == "" {
+		// Older clients send only a rotated token for their existing platform.
+		if req.DeviceToken == "" {
+			httpError(w, http.StatusBadRequest, "deviceToken is required")
+			return
+		}
+		// The token is an APNs or FCM token. Storing it under a UnifiedPush
+		// target would make the next send reject it as a bad endpoint and
+		// clear it, so refuse; the client must name its platform.
+		if u, gerr := h.reg.GetUser(r.Context(), did); gerr == nil && u != nil && u.Platform == push.PlatformUnifiedPush {
+			httpError(w, http.StatusConflict, "this account delivers through UnifiedPush; send platform with the token")
+			return
+		}
+		err = h.reg.UpdateDeviceToken(r.Context(), did, req.DeviceToken)
+	} else {
+		// Switching transport (FCM ↔ UnifiedPush) or a new UnifiedPush endpoint.
+		// An empty token means "this device has no push transport right now".
+		if verr := h.validate(&req, true); verr != nil {
+			httpError(w, http.StatusBadRequest, verr.Error())
+			return
+		}
+		p256dh, auth := req.keys()
+		err = h.reg.UpdatePushTarget(r.Context(), did, req.DeviceToken, req.Platform, p256dh, auth)
+	}
+	if err != nil {
 		httpError(w, http.StatusInternalServerError, "failed to update token")
 		return
 	}
-	log.Printf("token refresh: %s → %s…", did, req.DeviceToken[:8])
+	log.Printf("token refresh: %s → %s… (%s)", did, push.TokenPrefix(req.DeviceToken), req.Platform)
 	jsonResp(w, http.StatusOK, map[string]string{"status": "updated"})
 }
 

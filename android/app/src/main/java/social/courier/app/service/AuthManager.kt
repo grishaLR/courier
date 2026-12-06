@@ -3,7 +3,9 @@ package social.courier.app.service
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import retrofit2.HttpException
 import social.courier.app.api.ApiClient
+import social.courier.app.api.DeviceTokenRequest
 import social.courier.app.api.OAuthStartRequest
 import social.courier.app.api.RegisterRequest
 
@@ -30,7 +32,11 @@ class AuthManager(context: Context) {
         return response.authorizationURL
     }
 
-    suspend fun completeLogin(redirectUri: String, deviceToken: String?) {
+    /**
+     * [pushTarget] is this device's push target; null or an empty token still
+     * registers the account (so the inbox works) without push delivery.
+     */
+    suspend fun completeLogin(redirectUri: String, pushTarget: DeviceTokenRequest?) {
         val uri = Uri.parse(redirectUri)
         val oauthError = uri.getQueryParameter("error")
         if (oauthError != null) {
@@ -40,21 +46,32 @@ class AuthManager(context: Context) {
         val sessionToken = uri.getQueryParameter("session") ?: error("No session in redirect")
         val did = uri.getQueryParameter("did") ?: error("No did in redirect")
 
+        val request = RegisterRequest(
+            did = did,
+            deviceToken = pushTarget?.deviceToken.orEmpty(),
+            platform = pushTarget?.platform ?: PushTransport.PLATFORM_FCM,
+            pushKeys = pushTarget?.pushKeys,
+        )
+        try {
+            ApiClient.api.register("Bearer $sessionToken", request)
+        } catch (e: HttpException) {
+            // The server refused this push target (for example UnifiedPush is
+            // off there, or the endpoint is on a private network). Register
+            // without push so sign-in still works; the target is retried on
+            // app open.
+            if (e.code() != 400 || request.deviceToken.isEmpty()) throw e
+            ApiClient.api.register(
+                "Bearer $sessionToken",
+                request.copy(deviceToken = "", platform = PushTransport.PLATFORM_FCM, pushKeys = null),
+            )
+        }
+
+        // Save the session only once the server has registered the account, so
+        // a failed sign-in doesn't leave a half-signed-in app.
         prefs.edit()
             .putString("did", did)
             .putString("session_token", sessionToken)
             .commit()
-
-        if (deviceToken != null) {
-            ApiClient.api.register(
-                "Bearer $sessionToken",
-                RegisterRequest(
-                    did = did,
-                    deviceToken = deviceToken,
-                    platform = "android",
-                )
-            )
-        }
     }
 
     suspend fun signOut() {

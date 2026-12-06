@@ -7,6 +7,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/grishalr/courier-social/internal/push"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -14,7 +15,11 @@ type User struct {
 	DID         string      `json:"did"`
 	Handle      string      `json:"handle"`
 	DeviceToken string      `json:"deviceToken"`
-	Platform    string      `json:"platform"` // "ios" or "android"
+	Platform    string      `json:"platform"` // "ios", "android" (FCM) or "unifiedpush"
+	// Web Push subscription keys, set only when Platform is "unifiedpush"
+	// (DeviceToken then holds the endpoint URL).
+	PushP256dh  string      `json:"-"`
+	PushAuth    string      `json:"-"`
 	Preferences Preferences `json:"preferences"`
 }
 
@@ -196,6 +201,8 @@ func (r *Registry) Register(ctx context.Context, u *User) error {
 		"handle":      u.Handle,
 		"deviceToken": u.DeviceToken,
 		"platform":    u.Platform,
+		"pushP256dh":  u.PushP256dh,
+		"pushAuth":    u.PushAuth,
 		"preferences": string(prefs),
 	})
 	pipe.SAdd(ctx, "watched_dids", u.DID)
@@ -229,6 +236,8 @@ func (r *Registry) GetUser(ctx context.Context, did string) (*User, error) {
 		Handle:      vals["handle"],
 		DeviceToken: vals["deviceToken"],
 		Platform:    vals["platform"],
+		PushP256dh:  vals["pushP256dh"],
+		PushAuth:    vals["pushAuth"],
 	}
 	if p, ok := vals["preferences"]; ok {
 		json.Unmarshal([]byte(p), &u.Preferences)
@@ -246,6 +255,24 @@ func (r *Registry) UpdateDeviceToken(ctx context.Context, did string, token stri
 		r.rdb.Set(ctx, tokenKey(token), did, tokenTTL)
 	}
 	return r.rdb.HSet(ctx, userKey(did), "deviceToken", token).Err()
+}
+
+// UpdatePushTarget replaces the user's whole delivery target: token or endpoint,
+// platform, and Web Push keys (empty unless platform is "unifiedpush"). Used
+// when an Android user switches between FCM and UnifiedPush.
+func (r *Registry) UpdatePushTarget(ctx context.Context, did, token, platform, p256dh, auth string) error {
+	pipe := r.rdb.Pipeline()
+	if token != "" {
+		pipe.Set(ctx, tokenKey(token), did, tokenTTL)
+	}
+	pipe.HSet(ctx, userKey(did), map[string]interface{}{
+		"deviceToken": token,
+		"platform":    platform,
+		"pushP256dh":  p256dh,
+		"pushAuth":    auth,
+	})
+	_, err := pipe.Exec(ctx)
+	return err
 }
 
 func (r *Registry) GetWatchedDIDs(ctx context.Context) ([]string, error) {
@@ -270,13 +297,21 @@ func (r *Registry) RemoveByToken(ctx context.Context, token string) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("cleared bad token for %s (%s…)", did, token[:8])
-	pipe := r.rdb.Pipeline()
-	pipe.HSet(ctx, userKey(did), "deviceToken", "")
-	pipe.Del(ctx, tokenKey(token))
-	_, err = pipe.Exec(ctx)
-	return err
+	log.Printf("cleared bad token for %s (%s…)", did, tokenPrefix(token))
+	// Only clear if it is still the user's current token: they may have
+	// re-registered or switched transports since the failed send was queued.
+	// The check and the clear run as one script so a fresh registration can't
+	// land between them.
+	return removeTokenScript.Run(ctx, r.rdb, []string{userKey(did), tokenKey(token)}, token).Err()
 }
+
+var removeTokenScript = redis.NewScript(`
+if redis.call('HGET', KEYS[1], 'deviceToken') == ARGV[1] then
+	redis.call('HSET', KEYS[1], 'deviceToken', '', 'pushP256dh', '', 'pushAuth', '')
+end
+redis.call('DEL', KEYS[2])
+return 0
+`)
 
 // StoreNotification appends a notification to the user's history, capped at 50.
 func (r *Registry) StoreNotification(ctx context.Context, did string, notif interface{}) error {
@@ -344,3 +379,5 @@ func (r *Registry) GetCursor(ctx context.Context) (int64, error) {
 	}
 	return val, err
 }
+
+func tokenPrefix(token string) string { return push.TokenPrefix(token) }

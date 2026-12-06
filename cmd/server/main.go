@@ -129,7 +129,7 @@ func main() {
 			if err := reg.RemoveByToken(context.Background(), token); err != nil {
 				log.Printf("bad token cleanup error: %v", err)
 			} else {
-				log.Printf("removed user with bad token %s…", token[:8])
+				log.Printf("removed user with bad token %s…", push.TokenPrefix(token))
 			}
 		}
 	}()
@@ -194,11 +194,12 @@ func main() {
 		if dispatcher != nil && user.DeviceToken != "" {
 			title, body := formatPush(enriched)
 			pushNotif := &push.Notification{
-				Title:    title,
-				Body:     body,
-				Token:    user.DeviceToken,
-				Platform: user.Platform,
-				Category: string(notif.Type),
+				Title:       title,
+				Body:        body,
+				Token:       user.DeviceToken,
+				Platform:    user.Platform,
+				WebPushKeys: webPushKeys(user),
+				Category:    string(notif.Type),
 				Data: map[string]string{
 					"type":        string(notif.Type),
 					"uri":         notif.URI,
@@ -209,13 +210,13 @@ func main() {
 					"subjectText": enriched.SubjectText,
 				},
 			}
-			log.Printf("📲 push: sending %s to %s (%s token %s…)", notif.Type, did, user.Platform, user.DeviceToken[:8])
+			log.Printf("📲 push: sending %s to %s (%s token %s…)", notif.Type, did, user.Platform, push.TokenPrefix(user.DeviceToken))
 			go func(token string) {
 				result := dispatcher.Send(pushNotif)
 				if result.Err != nil {
-					log.Printf("⚠️ push: send failed for %s: %v", token[:8], result.Err)
+					log.Printf("⚠️ push: send failed for %s: %v", push.TokenPrefix(token), result.Err)
 				} else {
-					log.Printf("✅ push: sent to %s…", token[:8])
+					log.Printf("✅ push: sent to %s…", push.TokenPrefix(token))
 				}
 				if result.BadToken {
 					select {
@@ -275,11 +276,12 @@ func main() {
 			title, body := formatPush(enriched)
 			log.Printf("📤 blog push: %s → %s: %s", did, title, body)
 			pushNotif := &push.Notification{
-				Title:    title,
-				Body:     body,
-				Token:    user.DeviceToken,
-				Platform: user.Platform,
-				Category: string(notif.Type),
+				Title:       title,
+				Body:        body,
+				Token:       user.DeviceToken,
+				Platform:    user.Platform,
+				WebPushKeys: webPushKeys(user),
+				Category:    string(notif.Type),
 				Data: map[string]string{
 					"type":        string(notif.Type),
 					"uri":         notif.URI,
@@ -549,7 +551,8 @@ func main() {
 		}
 	}
 
-	h := handlers.New(reg, handlers.ResolveDID(bskyAPIURL), addDID, removeDID)
+	h := handlers.New(reg, handlers.ResolveDID(bskyAPIURL), addDID, removeDID).
+		WithUnifiedPush(dispatcher.VAPIDPublicKey())
 	blogH := handlers.NewBlogHandlers(subMgr)
 	oauthSessions := oauth.NewSessionStore(rdb)
 	notifHub = handlers.NewNotifHub(oauthSessions)
@@ -593,6 +596,9 @@ func main() {
 		appH := handlers.NewAppHandlers(reg)
 		r.Get("/apps", appH.ListApps)
 		r.Get("/apps/lookup", appH.LookupApp)
+
+		// Push transports the server supports (UnifiedPush VAPID key)
+		r.Get("/push/config", h.PushConfig)
 	})
 
 	// ── Protected API (requires authenticated session) ───
@@ -708,12 +714,34 @@ func initPushDispatcher() *push.Dispatcher {
 		log.Printf("fcm: init error: %v (continuing without FCM)", fcmErr)
 	}
 
-	if apnsCfg == nil && fcmClient == nil {
+	// UnifiedPush (Web Push) needs only a VAPID key pair; generate one with
+	// `go run ./cmd/vapidkeys`.
+	var webPushCfg *push.WebPushConfig
+	pub, priv := strings.TrimSpace(os.Getenv("VAPID_PUBLIC_KEY")), strings.TrimSpace(os.Getenv("VAPID_PRIVATE_KEY"))
+	switch {
+	case pub == "" && priv == "":
+		// UnifiedPush not configured.
+	case pub == "" || priv == "":
+		log.Println("unifiedpush: only one of VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY is set (continuing without UnifiedPush)")
+	default:
+		if pub, priv, err := push.NormalizeVAPIDKeys(pub, priv); err != nil {
+			log.Printf("unifiedpush: %v (continuing without UnifiedPush)", err)
+		} else {
+			webPushCfg = &push.WebPushConfig{
+				VAPIDPublicKey:  pub,
+				VAPIDPrivateKey: priv,
+				Subscriber:      env("VAPID_SUBSCRIBER", "https://courier.social"),
+			}
+			log.Println("unifiedpush: configured")
+		}
+	}
+
+	if apnsCfg == nil && fcmClient == nil && webPushCfg == nil {
 		log.Println("push: no credentials configured, running without push dispatch")
 		return nil
 	}
 
-	d, err := push.NewDispatcher(apnsCfg, fcmClient, 10)
+	d, err := push.NewDispatcher(apnsCfg, fcmClient, webPushCfg, 10)
 	if err != nil {
 		log.Printf("push: dispatcher error: %v (continuing without push)", err)
 		return nil
@@ -996,4 +1024,13 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// webPushKeys returns the user's Web Push keys when they receive notifications
+// through UnifiedPush, nil otherwise.
+func webPushKeys(u *registry.User) *push.WebPushKeys {
+	if u.Platform != push.PlatformUnifiedPush {
+		return nil
+	}
+	return &push.WebPushKeys{P256dh: u.PushP256dh, Auth: u.PushAuth}
 }
