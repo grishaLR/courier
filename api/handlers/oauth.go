@@ -158,8 +158,9 @@ func (h *OAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if token.Sub == "" {
-		httpError(w, http.StatusBadGateway, "no DID in token response")
+	if err := verifySubject(token, oauthState); err != nil {
+		log.Printf("oauth: callback rejected: %v", err)
+		httpError(w, http.StatusForbidden, err.Error())
 		return
 	}
 
@@ -223,8 +224,9 @@ func (h *OAuthHandlers) Exchange(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadGateway, "token exchange failed")
 		return
 	}
-	if token.Sub == "" {
-		httpError(w, http.StatusBadGateway, "no DID in token response")
+	if err := verifySubject(token, oauthState); err != nil {
+		log.Printf("oauth: exchange rejected: %v", err)
+		httpError(w, http.StatusForbidden, err.Error())
 		return
 	}
 
@@ -238,6 +240,22 @@ func (h *OAuthHandlers) Exchange(w http.ResponseWriter, r *http.Request) {
 		"sessionToken": sessionToken,
 		"did":          token.Sub,
 	})
+}
+
+// verifySubject checks that the token is for the account the flow started
+// with. Start resolved that account's DID to its PDS and used the PDS's
+// authorization server, so only a matching sub proves the authoritative
+// server vouched for it. Without this, a malicious authorization server could
+// name any DID as sub and get a Courier session for it (ATProto OAuth spec:
+// clients must verify sub).
+func verifySubject(token *oauth.TokenResponse, state *oauth.OAuthState) error {
+	if token.Sub == "" {
+		return fmt.Errorf("no DID in token response")
+	}
+	if state.DID == "" || token.Sub != state.DID {
+		return fmt.Errorf("signed in as a different account than requested")
+	}
+	return nil
 }
 
 // GET /auth/session — check current session
