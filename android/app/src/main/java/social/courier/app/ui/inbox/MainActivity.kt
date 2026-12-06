@@ -81,6 +81,51 @@ class MainActivity : ComponentActivity() {
         private const val SESSION_EXPIRED = "Your session has expired. Sign out and sign in again."
 
         private fun Throwable.isUnauthorized() = this is retrofit2.HttpException && code() == 401
+
+        private const val ONBOARDING_PREFS = "courier_onboarding"
+        private const val KEY_BLUESKY_NOTICE_SHOWN = "bluesky_notice_shown"
+        /** Bluesky's catalog entry in Courier's per-app preferences. */
+        private const val BLUESKY_APP = "app.bsky"
+    }
+
+    @Composable
+    private fun BlueskyNoticeDialog(onDone: (turnOffBluesky: Boolean) -> Unit) {
+        AlertDialog(
+            onDismissRequest = { onDone(false) },
+            title = { Text("Already using the Bluesky app?") },
+            text = {
+                Text(
+                    "Bluesky sends its own notifications for likes, replies and follows, " +
+                        "so you may get each one twice. Turn Bluesky off in Courier, or keep " +
+                        "both and turn off notifications in the Bluesky app's settings instead. " +
+                        "You can change this later in Preferences."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { onDone(true) }) { Text("Turn off Bluesky in Courier") }
+            },
+            dismissButton = {
+                TextButton(onClick = { onDone(false) }) { Text("Keep both") }
+            },
+        )
+    }
+
+    /** Turns off Bluesky in the per-app preferences, keeping the others. */
+    private suspend fun turnOffBluesky() {
+        val token = authManager.sessionToken ?: return
+        val bearer = "Bearer $token"
+        val result = runCatching {
+            // The server replaces the whole map, so start from the saved one.
+            val prefs = ApiClient.api.getAppPrefs(bearer).toMutableMap()
+            prefs[BLUESKY_APP] = false
+            ApiClient.api.setAppPrefs(bearer, prefs)
+        }
+        Toast.makeText(
+            this,
+            if (result.isSuccess) "Bluesky turned off in Courier"
+            else "Couldn't turn off Bluesky. Try again in Preferences.",
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
     private fun handleConnectCallback(intent: Intent?) {
@@ -157,6 +202,20 @@ class MainActivity : ComponentActivity() {
             stream.notifications.collect { notif ->
                 notifications = listOf(notif) + notifications.take(99)
             }
+        }
+
+        // Shown once, after the first sign-in: Bluesky's own app already
+        // notifies, so each Bluesky notification could arrive twice.
+        val onboardingPrefs = remember { getSharedPreferences(ONBOARDING_PREFS, MODE_PRIVATE) }
+        var showBlueskyNotice by remember {
+            mutableStateOf(!onboardingPrefs.getBoolean(KEY_BLUESKY_NOTICE_SHOWN, false))
+        }
+        if (showBlueskyNotice) {
+            BlueskyNoticeDialog(onDone = { turnOff ->
+                showBlueskyNotice = false
+                onboardingPrefs.edit().putBoolean(KEY_BLUESKY_NOTICE_SHOWN, true).apply()
+                if (turnOff) scope.launch { turnOffBluesky() }
+            })
         }
 
         Scaffold(

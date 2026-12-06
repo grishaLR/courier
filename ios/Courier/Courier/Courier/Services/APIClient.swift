@@ -129,6 +129,19 @@ actor APIClient {
         let _: SuggestResponse = try await post("/apps/suggest", body: body)
     }
 
+    // MARK: - Per-app Preferences
+
+    /// Turns one app's notifications on or off, keeping the others. The
+    /// server replaces the whole map, so this starts from the saved one.
+    func setAppEnabled(_ collectionPrefix: String, enabled: Bool) async throws {
+        var prefs: [String: Bool] = try await get("/catalog/user/prefs")
+        prefs[collectionPrefix] = enabled
+        var req = try makeRequest("/catalog/user/prefs", method: "PUT")
+        req.httpBody = try JSONEncoder().encode(prefs)
+        let (_, response) = try await session.data(for: req)
+        try checkResponse(response)
+    }
+
     // MARK: - Preferred Apps
 
     func getAlternatives(prefix: String) async throws -> [AppInfo] {
