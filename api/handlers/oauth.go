@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -17,6 +18,29 @@ type OAuthHandlers struct {
 	redirectURI       string
 	baseURL           string
 	connect           *ConnectHandlers // set by NewConnectHandlers
+	// signInScope is asked for at sign-in besides "atproto", and onSignIn
+	// receives the tokens (see WithSignInGrant).
+	signInScope string
+	onSignIn    func(ctx context.Context, st *oauth.OAuthState, tok *oauth.TokenResponse) error
+}
+
+// WithSignInGrant asks for scope at sign-in and hands the token response to
+// save, which may keep it (Courier reads Bluesky notifications with it).
+// A server that refuses the scope still gets a plain sign-in.
+func (h *OAuthHandlers) WithSignInGrant(scope string, save func(ctx context.Context, st *oauth.OAuthState, tok *oauth.TokenResponse) error) *OAuthHandlers {
+	h.signInScope, h.onSignIn = scope, save
+	return h
+}
+
+// keepGrant passes a sign-in's tokens to onSignIn. Failing to keep them
+// doesn't fail the sign-in: notifications then come from the firehose.
+func (h *OAuthHandlers) keepGrant(ctx context.Context, st *oauth.OAuthState, tok *oauth.TokenResponse) {
+	if h.onSignIn == nil {
+		return
+	}
+	if err := h.onSignIn(ctx, st, tok); err != nil {
+		log.Printf("oauth: keep grant for %s: %v", tok.Sub, err)
+	}
 }
 
 func NewOAuthHandlers(sessions *oauth.SessionStore, baseURL string) *OAuthHandlers {
@@ -120,7 +144,17 @@ func (h *OAuthHandlers) Start(w http.ResponseWriter, r *http.Request) {
 	redirectURI := h.redirectURI
 
 	// PAR request
-	requestURI, state, err := oauth.PushAuthorizationRequest(authServer, clientMetaURL, redirectURI, challenge, req.Handle, "atproto", dpopKey)
+	scope := "atproto"
+	if h.signInScope != "" && !strings.HasPrefix(clientMetaURL, "http://") {
+		scope += " " + h.signInScope
+	}
+	requestURI, state, err := oauth.PushAuthorizationRequest(authServer, clientMetaURL, redirectURI, challenge, req.Handle, scope, dpopKey)
+	if err != nil && scope != "atproto" {
+		// A PDS that doesn't know the permission (an older or other
+		// implementation) can still sign the user in.
+		log.Printf("oauth: PAR with %q failed, retrying without it: %v", h.signInScope, err)
+		requestURI, state, err = oauth.PushAuthorizationRequest(authServer, clientMetaURL, redirectURI, challenge, req.Handle, "atproto", dpopKey)
+	}
 	if err != nil {
 		log.Printf("oauth: PAR failed: %v", err)
 		httpError(w, http.StatusBadGateway, "authorization request failed: "+err.Error())
@@ -136,6 +170,7 @@ func (h *OAuthHandlers) Start(w http.ResponseWriter, r *http.Request) {
 		Mobile:        req.Mobile,
 		RedirectURI:   redirectURI,
 		ClientMetaURL: clientMetaURL,
+		PDS:           pdsURL,
 	}
 	if err := h.sessions.SaveOAuthState(r.Context(), state, oauthState); err != nil {
 		httpError(w, http.StatusInternalServerError, "failed to save state")
@@ -202,6 +237,7 @@ func (h *OAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, err.Error())
 		return
 	}
+	h.keepGrant(r.Context(), oauthState, token)
 
 	// Create session
 	sessionToken, err := h.sessions.CreateSession(r.Context(), token.Sub, "")
@@ -273,6 +309,9 @@ func (h *OAuthHandlers) Exchange(w http.ResponseWriter, r *http.Request) {
 		log.Printf("oauth: exchange rejected: %v", err)
 		httpError(w, http.StatusForbidden, err.Error())
 		return
+	}
+	if oauthState.ClientMetaURL == clientMetaURL {
+		h.keepGrant(r.Context(), oauthState, token)
 	}
 
 	sessionToken, err := h.sessions.CreateSession(r.Context(), token.Sub, "")

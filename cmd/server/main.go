@@ -26,6 +26,7 @@ import (
 	"github.com/grishalr/courier-social/api/handlers"
 	"github.com/grishalr/courier-social/internal/auth"
 	"github.com/grishalr/courier-social/internal/blocks"
+	"github.com/grishalr/courier-social/internal/bskynotif"
 	"github.com/grishalr/courier-social/internal/classifier"
 	"github.com/grishalr/courier-social/internal/hydrator"
 	"github.com/grishalr/courier-social/internal/inbound"
@@ -205,9 +206,61 @@ func main() {
 		}(user.DeviceToken)
 	}
 
+	// Bluesky notifications read from Bluesky itself, for users who granted
+	// it at sign-in (see internal/bskynotif). Needs GRANT_KEY, which
+	// encrypts the stored grants.
+	var bskyGrants *bskynotif.Grants
+	var bskyFetcher *bskynotif.Fetcher
+	if key := os.Getenv("GRANT_KEY"); key != "" {
+		g, err := bskynotif.NewGrants(rdb, key)
+		if err != nil {
+			log.Fatalf("bskynotif: %v", err)
+		}
+		bskyGrants = g
+		bskyFetcher = bskynotif.NewFetcher(g, func(ctx context.Context, it *bskynotif.Item) {
+			notif := it.Notif
+			did := notif.ForDID
+			// Overlapping fetches on two machines can both see an item.
+			if !rdb.SetNX(ctx, fmt.Sprintf("bsky_dedup:%s:%s:%s", did, notif.Type, notif.URI), "1", 24*time.Hour).Val() {
+				return
+			}
+			if !mod.Check(ctx, notif.FromDID) {
+				return
+			}
+			user, err := reg.GetUser(ctx, did)
+			if err != nil {
+				return
+			}
+			if !wantsNotification(user.Preferences, notif.Type) || !reg.IsAppEnabled(ctx, did, notif.Collection) {
+				return
+			}
+			profile := &hydrator.ActorProfile{DisplayName: it.AuthorName, Handle: it.AuthorAlias, Avatar: it.AuthorPic}
+			enriched := enrichNotification(notif, profile, linkResolver, reg)
+			if it.Text != "" {
+				// The reply, mention or quote itself, rather than your post.
+				enriched.SubjectText = it.Text
+			}
+			reg.StoreNotification(ctx, did, enriched)
+			log.Printf("📬 bsky %s from %s → %s", notif.Type, notif.FromDID, did)
+			notifHub.Broadcast(did, enriched)
+			if time.Since(it.IndexedAt) > staleAfter {
+				return
+			}
+			sendPush(user, enriched)
+		})
+		log.Println("bskynotif: reading Bluesky notifications for users who granted it")
+	}
+
 	// Shared notification processing — used by both Spacedust and Jetstream
 	processNotification := func(notif *classifier.Notification) {
 		did := notif.ForDID
+
+		// Bluesky events for a user with a grant: ask Bluesky what's new,
+		// so their mutes and filters apply.
+		if strings.HasPrefix(notif.Collection, "app.bsky.") && bskyFetcher.Handles(context.Background(), did) {
+			bskyFetcher.Trigger(did)
+			return
+		}
 
 		// Dedup — only one machine should process each notification
 		dedupKey := fmt.Sprintf("dedup:%s:%s", did, notif.URI)
@@ -624,6 +677,9 @@ func main() {
 	// (Unregister itself deletes the rest of the user's data and session.)
 	onUnregister := func(did string) {
 		removeDID(did)
+		if bskyGrants != nil {
+			bskyGrants.Revoke(context.Background(), did)
+		}
 		if err := inboundStore.DeleteAllForUser(context.Background(), did); err != nil {
 			log.Printf("inbound: cleanup for %s: %v", did, err)
 		}
@@ -650,6 +706,9 @@ func main() {
 		log.Println("⚠️ oauth: OAUTH_CLIENT_KEY not set; sign-in will fail against the published client metadata")
 	}
 	oh := handlers.NewOAuthHandlers(oauthSessions, oauthBaseURL)
+	if bskyGrants != nil && oauth.Confidential() {
+		oh.WithSignInGrant(bskynotif.Scope, bskyGrants.SaveFromSignIn)
+	}
 	connectH := handlers.NewConnectHandlers(oh, inboundStore, inboundH).
 		WithAppEnabler(func(ctx context.Context, did, app string) error {
 			prefs, err := reg.GetAppPreferences(ctx, did)
