@@ -7,11 +7,11 @@ import Base from '../layouts/Base.astro';
     <a href="/" style="color: #666; font-size: 0.875rem;">&larr; Back to Courier</a>
 
     <h1 style="margin-top: 1.5rem; font-size: 2rem;">Privacy Policy</h1>
-    <p style="color: #666; margin-bottom: 2rem;">Last updated: April 2, 2026</p>
+    <p style="color: #666; margin-bottom: 2rem;">Last updated: December 6, 2026</p>
 
     <section style="margin-bottom: 2rem;">
       <h2 style="font-size: 1.25rem; margin-bottom: 0.5rem;">What Courier Does</h2>
-      <p>Courier is a push notification service for the AT Protocol ecosystem. We listen to the public AT Protocol firehose and deliver notifications to your device when someone interacts with your content across ATProto apps.</p>
+      <p>Courier is a push notification service for the AT Protocol ecosystem. We listen to the public AT Protocol firehose and deliver notifications to your device when someone interacts with your content across ATProto apps. If you choose to connect an app that sends its own notifications to Courier, such as Colibri, we also pass those notifications on to your device.</p>
     </section>
 
     <section style="margin-bottom: 2rem;">
@@ -19,9 +19,10 @@ import Base from '../layouts/Base.astro';
       <p>When you sign in and register for notifications, we store:</p>
       <ul style="margin: 0.5rem 0 0.5rem 1.5rem;">
         <li><strong>Your DID and handle</strong> — your public AT Protocol identity, used to identify which notifications are yours.</li>
-        <li><strong>Device push token</strong> — provided by Apple (APNs) or Google (FCM), used solely to deliver push notifications to your device.</li>
+        <li><strong>Device push address</strong> — a push token from Apple (APNs) or Google (FCM), or, if you use UnifiedPush, the endpoint and encryption keys from the distributor app you chose. Used solely to deliver push notifications to your device.</li>
         <li><strong>Notification preferences</strong> — which notification types and apps you want to receive alerts from.</li>
-        <li><strong>Recent notifications</strong> — the last 50 notifications delivered to you, stored temporarily for display in the app inbox.</li>
+        <li><strong>Recent notifications</strong> — the last 50 notifications delivered to you, kept for up to 30 days for display in the app inbox.</li>
+        <li><strong>Connected apps</strong> — if you connect an app such as Colibri, a push subscription for that app (an address and encryption keys Courier generates), so the app can send your notifications to Courier.</li>
       </ul>
     </section>
 
@@ -29,7 +30,7 @@ import Base from '../layouts/Base.astro';
       <h2 style="font-size: 1.25rem; margin-bottom: 0.5rem;">Data We Do Not Collect</h2>
       <ul style="margin: 0.5rem 0 0.5rem 1.5rem;">
         <li>Passwords or authentication credentials</li>
-        <li>Post content or media</li>
+        <li>Your posts, media or messages, other than the short previews included in notifications</li>
         <li>Location data</li>
         <li>Email addresses or phone numbers</li>
         <li>Analytics or tracking data</li>
@@ -39,24 +40,27 @@ import Base from '../layouts/Base.astro';
 
     <section style="margin-bottom: 2rem;">
       <h2 style="font-size: 1.25rem; margin-bottom: 0.5rem;">Public Data</h2>
-      <p>All notification data processed by Courier originates from the public AT Protocol firehose. This means the interactions we notify you about (likes, replies, follows, etc.) are already publicly visible on the AT Protocol network. Courier aggregates and delivers this public data — we do not access any private or direct messages.</p>
+      <p>All notification data processed by Courier originates from the public AT Protocol firehose. This means the interactions we notify you about (likes, replies, follows, etc.) are already publicly visible on the AT Protocol network. Courier aggregates and delivers this public data.</p>
+      <p style="margin-top: 0.5rem;">Notifications from apps you connect may come from content that isn't public, such as a mention in a Colibri space you belong to. Those apps send Courier only the notification itself (for example who mentioned you and a short preview); Courier can't read anything else in the app. Courier passes the notification on to your device and keeps it in your recent notifications like any other.</p>
     </section>
 
     <section style="margin-bottom: 2rem;">
       <h2 style="font-size: 1.25rem; margin-bottom: 0.5rem;">Authentication</h2>
-      <p>Courier uses AT Protocol OAuth to verify your identity. When you sign in, you prove ownership of your DID through the standard ATProto OAuth flow. We do not store your OAuth tokens beyond the session — sessions expire after 7 days.</p>
+      <p>Courier uses AT Protocol OAuth to verify your identity. When you sign in, you prove ownership of your DID through the standard ATProto OAuth flow. Courier does not keep your OAuth tokens: after sign-in it creates its own Courier session, which ends after 7 days without use and after 90 days at most. When you connect an app, Courier uses a one-time permission to register for that app's notifications, then revokes it.</p>
     </section>
 
     <section style="margin-bottom: 2rem;">
       <h2 style="font-size: 1.25rem; margin-bottom: 0.5rem;">Data Retention</h2>
-      <p>Your registration data (DID, device token, preferences) is stored as long as you have an active account. Notification history is capped at 50 entries and can be cleared at any time from the app. When you unregister or delete your account, your data is removed from our servers.</p>
+      <p>Your registration data (DID, handle, push address, preferences) is stored while you're signed in. Notification history is capped at 50 entries, is deleted automatically after 30 days, and can be cleared at any time from the app. When you sign out, your registration data is deleted from our servers right away; your notification history is deleted within 30 days. A connected app stays connected until you disconnect it in the app's Preferences, which deletes its push subscription.</p>
     </section>
 
     <section style="margin-bottom: 2rem;">
       <h2 style="font-size: 1.25rem; margin-bottom: 0.5rem;">Third-Party Services</h2>
       <ul style="margin: 0.5rem 0 0.5rem 1.5rem;">
         <li><strong>Apple Push Notification Service (APNs)</strong> — delivers push notifications to iOS devices.</li>
-        <li><strong>Firebase Cloud Messaging (FCM)</strong> — delivers push notifications to Android devices.</li>
+        <li><strong>Firebase Cloud Messaging (FCM)</strong> — delivers push notifications to Android devices with Google Play services.</li>
+        <li><strong>Your UnifiedPush distributor</strong> — if you turn on UnifiedPush, notifications are delivered through the distributor you chose (for example ntfy) instead of FCM. Notifications are end-to-end encrypted to your device, so the distributor can't read them.</li>
+        <li><strong>Apps you connect</strong> — for example Colibri, which sends your notifications from that app to Courier.</li>
         <li><strong>Fly.io</strong> — hosts our server infrastructure.</li>
         <li><strong>Bluesky Public API</strong> — used to resolve handles and fetch public profile information.</li>
       </ul>
@@ -70,7 +74,8 @@ import Base from '../layouts/Base.astro';
         <li>View and modify your notification preferences</li>
         <li>Clear your notification history</li>
         <li>Unregister your device to stop receiving notifications</li>
-        <li>Delete your account entirely by signing out, which removes your data from our servers</li>
+        <li>Disconnect any connected app</li>
+        <li>Sign out, which deletes your registration data from our servers (notification history follows within 30 days, or right away if you clear it first)</li>
       </ul>
     </section>
 
