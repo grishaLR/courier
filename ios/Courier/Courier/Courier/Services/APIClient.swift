@@ -86,6 +86,15 @@ actor APIClient {
         try checkResponse(response)
     }
 
+    /// Stops pushes to a device token without a session: the sign-out
+    /// fallback for when DELETE /unregister fails.
+    func releaseDeviceToken(_ token: String) async throws {
+        var req = try makeRequest("/device-token/release", method: "POST")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["deviceToken": token])
+        let (_, response) = try await session.data(for: req)
+        try checkResponse(response)
+    }
+
     // MARK: - Notifications
 
     func getNotifications(did: String) async throws -> [CourierNotification] {

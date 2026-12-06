@@ -10,6 +10,7 @@ import social.courier.app.api.OAuthStartRequest
 import social.courier.app.api.RegisterRequest
 
 class AuthManager(context: Context) {
+    private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
         context.getSharedPreferences("courier_auth", Context.MODE_PRIVATE)
 
@@ -66,6 +67,8 @@ class AuthManager(context: Context) {
             )
         }
 
+        PushTransport.cancelPendingRelease(appContext)
+
         // Save the session only once the server has registered the account, so
         // a failed sign-in doesn't leave a half-signed-in app.
         prefs.edit()
@@ -75,9 +78,13 @@ class AuthManager(context: Context) {
     }
 
     suspend fun signOut() {
-        sessionToken?.let {
-            try { ApiClient.api.unregister("Bearer $it") } catch (_: Exception) {}
-        }
+        // Unregister deletes this account's data and stops its pushes. If it
+        // fails (expired session, no network), release the push token so a
+        // signed-out phone doesn't keep getting notifications.
+        val unregistered = sessionToken?.let {
+            runCatching { ApiClient.api.unregister("Bearer $it") }.isSuccess
+        } ?: false
         prefs.edit().clear().apply()
+        if (!unregistered) PushTransport.releaseAfterSignOut(appContext)
     }
 }

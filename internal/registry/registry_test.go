@@ -51,3 +51,51 @@ func TestRemoveByTokenKeepsNewerToken(t *testing.T) {
 		t.Fatalf("newer target was cleared: %+v", u)
 	}
 }
+
+func TestUnregisterDeletesAllUserData(t *testing.T) {
+	ctx := context.Background()
+	r := testRegistry(t)
+	did := "did:plc:gone"
+	if err := r.Register(ctx, &User{DID: did, DeviceToken: "tok-1", Platform: "ios"}); err != nil {
+		t.Fatal(err)
+	}
+	r.rdb.RPush(ctx, notifKey(did), "{}")
+	r.rdb.HSet(ctx, appPrefsKey(did), "app.bsky", "1")
+	r.rdb.Set(ctx, preferredAppsKey(did), "[]", 0)
+	r.rdb.SAdd(ctx, pinnedAppsKey(did), "app.bsky")
+	r.rdb.Set(ctx, userCatalogKey(did), "[]", 0)
+	// Another account's data must survive.
+	if err := r.Register(ctx, &User{DID: "did:plc:other", DeviceToken: "tok-2", Platform: "ios"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.Unregister(ctx, did); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{userKey(did), notifKey(did), appPrefsKey(did), preferredAppsKey(did),
+		pinnedAppsKey(did), userCatalogKey(did), tokenKey("tok-1")} {
+		if n, _ := r.rdb.Exists(ctx, k).Result(); n != 0 {
+			t.Errorf("%s survived unregister", k)
+		}
+	}
+	if ok, _ := r.rdb.SIsMember(ctx, "watched_dids", did).Result(); ok {
+		t.Error("still watched")
+	}
+	if n, _ := r.rdb.Exists(ctx, userKey("did:plc:other"), tokenKey("tok-2")).Result(); n != 2 {
+		t.Error("other account's data was deleted")
+	}
+}
+
+func TestUnregisterKeepsTokenNowOwnedByAnotherAccount(t *testing.T) {
+	ctx := context.Background()
+	r := testRegistry(t)
+	r.Register(ctx, &User{DID: "did:plc:a", DeviceToken: "shared", Platform: "ios"})
+	// The device signed into another account, which re-pointed the token.
+	r.Register(ctx, &User{DID: "did:plc:b", DeviceToken: "shared", Platform: "ios"})
+	if err := r.Unregister(ctx, "did:plc:a"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.rdb.Get(ctx, tokenKey("shared")).Result(); got != "did:plc:b" {
+		t.Fatalf("token index = %q, want did:plc:b", got)
+	}
+}

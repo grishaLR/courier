@@ -44,6 +44,7 @@ final class AuthManager: ObservableObject {
         KeychainHelper.save(result.sessionToken, forKey: tokenKeychainKey)
 
         await APIClient.shared.setSessionToken(result.sessionToken)
+        PushManager.shared.cancelPendingRelease()
 
         // Register device token with backend (now authenticated)
         if let token = PushManager.shared.deviceToken {
@@ -56,8 +57,15 @@ final class AuthManager: ObservableObject {
     }
 
     func signOut() async {
+        // Unregister deletes this account's data and stops its pushes. If it
+        // fails (expired session, no network), release the device token so a
+        // signed-out phone doesn't keep getting notifications.
+        var unregistered = false
         if let did {
-            try? await APIClient.shared.unregister(did: did)
+            unregistered = (try? await APIClient.shared.unregister(did: did)) != nil
+        }
+        if !unregistered, let token = PushManager.shared.deviceToken {
+            await PushManager.shared.releaseToken(token)
         }
         self.did = nil
         self.handle = nil

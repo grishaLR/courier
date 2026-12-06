@@ -18,6 +18,7 @@ import retrofit2.HttpException
 import kotlinx.coroutines.tasks.await
 import org.unifiedpush.android.connector.UnifiedPush
 import social.courier.app.api.ApiClient
+import social.courier.app.api.ReleaseTokenRequest
 import social.courier.app.api.DeviceTokenRequest
 import social.courier.app.api.PushKeys
 
@@ -37,6 +38,7 @@ object PushTransport {
     private const val KEY_UP_ERROR = "up_error"
     /** Set when the server may still hold an endpoint the user turned off. */
     private const val KEY_SERVER_CLEAR_PENDING = "server_clear_pending"
+    private const val KEY_PENDING_RELEASE = "pending_release"
 
     const val PLATFORM_FCM = "android"
     const val PLATFORM_UNIFIED_PUSH = "unifiedpush"
@@ -116,6 +118,43 @@ object PushTransport {
     fun setError(context: Context, error: String) {
         prefs(context).edit().putString(KEY_UP_ERROR, error).apply()
         refreshStatus(context)
+    }
+
+    // ── Sign-out ─────────────────────────────────────────────────────────────
+
+    /**
+     * Ask the server to stop pushing to this device without a session: the
+     * fallback when DELETE /unregister failed at sign-out. If this fails too
+     * (offline), the token is kept and retried by [retryPendingRelease].
+     */
+    suspend fun releaseAfterSignOut(context: Context) {
+        val token = currentTarget(context)?.deviceToken?.takeIf { it.isNotEmpty() } ?: return
+        release(context, token)
+    }
+
+    /** Retry a release that failed at sign-out, unless the user signed in again. */
+    suspend fun retryPendingRelease(context: Context, signedIn: Boolean) {
+        val p = prefs(context)
+        val token = p.getString(KEY_PENDING_RELEASE, null) ?: return
+        if (signedIn) {
+            p.edit().remove(KEY_PENDING_RELEASE).apply()
+            return
+        }
+        release(context, token)
+    }
+
+    /** Signing in again makes this device's token live again. */
+    fun cancelPendingRelease(context: Context) {
+        prefs(context).edit().remove(KEY_PENDING_RELEASE).apply()
+    }
+
+    private suspend fun release(context: Context, token: String) {
+        runCatching { ApiClient.api.releaseDeviceToken(ReleaseTokenRequest(token)) }
+            .onSuccess { prefs(context).edit().remove(KEY_PENDING_RELEASE).apply() }
+            .onFailure {
+                Log.w(TAG, "Releasing push token failed; will retry", it)
+                prefs(context).edit().putString(KEY_PENDING_RELEASE, token).apply()
+            }
     }
 
     // ── Switching transports ─────────────────────────────────────────────────

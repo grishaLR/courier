@@ -35,6 +35,8 @@ data class ConnectStartResponse(val authorizationURL: String)
 data class PushConfigResponse(val unifiedPush: Boolean, val vapidPublicKey: String?)
 data class RegisterResponse(val did: String, val status: String)
 data class StatusResponse(val status: String)
+
+data class ReleaseTokenRequest(val deviceToken: String)
 data class SuggestAppRequest(val collection: String, val appName: String, val appURL: String)
 data class BlogSub(
     val publicationUri: String,
@@ -89,6 +91,10 @@ interface CourierApi {
 
     @DELETE("unregister")
     suspend fun unregister(@Header("Authorization") bearer: String): StatusResponse
+
+    /** Stops pushes to a device token without a session (sign-out fallback). */
+    @POST("device-token/release")
+    suspend fun releaseDeviceToken(@Body body: ReleaseTokenRequest): StatusResponse
 
     // Notifications
     @GET("notifications/{did}")

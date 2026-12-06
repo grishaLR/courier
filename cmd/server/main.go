@@ -574,6 +574,7 @@ func main() {
 	inboundH := inbound.NewHandler(inboundStore, env("PUBLIC_API_URL", "https://api.courier.social"), deliverInbound)
 
 	// Signing out also disconnects pushing apps; their next push gets 410 Gone.
+	// (Unregister itself deletes the rest of the user's data and session.)
 	onUnregister := func(did string) {
 		removeDID(did)
 		if err := inboundStore.DeleteAllForUser(context.Background(), did); err != nil {
@@ -581,10 +582,11 @@ func main() {
 		}
 	}
 
-	h := handlers.New(reg, handlers.ResolveDID(bskyAPIURL), addDID, onUnregister).
-		WithUnifiedPush(dispatcher.VAPIDPublicKey())
-	blogH := handlers.NewBlogHandlers(subMgr)
 	oauthSessions := oauth.NewSessionStore(rdb)
+	h := handlers.New(reg, handlers.ResolveDID(bskyAPIURL), addDID, onUnregister).
+		WithUnifiedPush(dispatcher.VAPIDPublicKey()).
+		WithSessionEnd(oauthSessions.DeleteSession)
+	blogH := handlers.NewBlogHandlers(subMgr)
 	notifHub = handlers.NewNotifHub(oauthSessions)
 	authService := auth.NewService(rdb)
 	ah := handlers.NewAuthHandlers(authService, oauthSessions)
@@ -640,6 +642,9 @@ func main() {
 		r.Get("/auth/callback", oh.Callback)
 		r.Get("/auth/session", oh.GetSession)
 		r.Post("/auth/logout", oh.Logout)
+
+		// Sign-out fallback when the session has expired (see ReleaseDeviceToken)
+		r.Post("/device-token/release", h.ReleaseDeviceToken)
 
 		// App catalog (read-only)
 		catalogH := handlers.NewCatalogHandlers(reg)
