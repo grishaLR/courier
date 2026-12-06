@@ -8,6 +8,12 @@ on:
   push:
     tags: ['android/v*']
   workflow_dispatch:
+    inputs:
+      play_status:
+        description: Play release status (draft until the app's first release is published)
+        type: choice
+        options: [draft, completed]
+        default: draft
 
 concurrency:
   group: release-android
@@ -24,9 +30,6 @@ jobs:
       run:
         working-directory: android
     env:
-      KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
       HAS_PLAY: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
     steps:
       - uses: actions/checkout@v6
@@ -36,38 +39,57 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
 
       - name: Write signing key and Firebase config
         # runner.temp is not available in job-level env, so the path goes via GITHUB_ENV.
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           echo "KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-          echo "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" | base64 --decode > app/google-services.json
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          printf '%s' "$GOOGLE_SERVICES_BASE64" | base64 --decode > app/google-services.json
 
       - name: Compute version
         id: version
         working-directory: .
         run: |
           # versionCode must only go up. Play was at 9 before CI.
-          echo "code=$(( 100 + ${{ github.run_number }} ))" >> "$GITHUB_OUTPUT"
+          echo "code=$(( 100 + GITHUB_RUN_NUMBER ))" >> "$GITHUB_OUTPUT"
           if [[ "$GITHUB_REF" == refs/tags/android/v* ]]; then
-            echo "name=${GITHUB_REF#refs/tags/android/v}" >> "$GITHUB_OUTPUT"
+            name="${GITHUB_REF#refs/tags/android/v}"
+            # The name ends up in shell commands and file names.
+            if [[ ! "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Tag must look like android/v1.2.3"
+              exit 1
+            fi
+            echo "name=$name" >> "$GITHUB_OUTPUT"
           else
             echo "name=0.0.0-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build signed APK and AAB
+        # Signing secrets are scoped to this step, not the whole job, so the
+        # third-party actions don't see them.
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
         run: >-
           ./gradlew assembleRelease bundleRelease
-          -PversionCode=${{ steps.version.outputs.code }}
-          -PversionName=${{ steps.version.outputs.name }}
+          -PversionCode="$VERSION_CODE"
+          -PversionName="$VERSION_NAME"
 
       - name: Rename outputs
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.name }}
         run: |
           mkdir -p "$RUNNER_TEMP/out"
-          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/out/courier-${{ steps.version.outputs.name }}.apk"
-          cp app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/out/courier-${{ steps.version.outputs.name }}.aab"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/out/courier-$VERSION_NAME.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/out/courier-$VERSION_NAME.aab"
 
       - uses: actions/upload-artifact@v5
         with:
@@ -79,21 +101,25 @@ jobs:
         working-directory: .
         run: >-
           gh release create "$GITHUB_REF_NAME"
-          "$RUNNER_TEMP/out/courier-${{ steps.version.outputs.name }}.apk"
-          --title "Android ${{ steps.version.outputs.name }}"
+          "$RUNNER_TEMP/out/courier-$VERSION_NAME.apk"
+          --title "Android $VERSION_NAME"
           --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
 
       - name: Upload to Play (internal track)
         if: env.HAS_PLAY == 'true'
-        uses: r0adkll/upload-google-play@v1
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: social.courier.app
           releaseFiles: ${{ runner.temp }}/out/*.aab
           track: internal
-          status: completed
+          # Play accepts only drafts until the app's first release is
+          # published (and the very first AAB must be uploaded by hand in
+          # Play Console). Tag releases stay drafts until this is changed.
+          status: ${{ inputs.play_status || 'draft' }}
 
       - name: Clean up secrets
         if: always()

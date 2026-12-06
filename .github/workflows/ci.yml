@@ -16,14 +16,19 @@ permissions:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    # Path filtering only on PRs. On main every job runs: GitHub keeps only the
+    # newest pending run per concurrency group, so a filtered run could skip a
+    # change whose own run was replaced, leaving it untested and undeployed.
     outputs:
-      server: ${{ steps.filter.outputs.server }}
-      web: ${{ steps.filter.outputs.web }}
-      ios: ${{ steps.filter.outputs.ios }}
-      android: ${{ steps.filter.outputs.android }}
+      server: ${{ github.event_name == 'push' || steps.filter.outputs.server == 'true' }}
+      web: ${{ github.event_name == 'push' || steps.filter.outputs.web == 'true' }}
+      ios: ${{ github.event_name == 'push' || steps.filter.outputs.ios == 'true' }}
+      android: ${{ github.event_name == 'push' || steps.filter.outputs.android == 'true' }}
     steps:
       - uses: actions/checkout@v6
-      - uses: dorny/paths-filter@v4
+        if: github.event_name == 'pull_request'
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        if: github.event_name == 'pull_request'
         id: filter
         with:
           filters: |
@@ -128,7 +133,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
 
       - name: Placeholder google-services.json
         # The real file is gitignored. A placeholder with the right package
@@ -149,7 +154,7 @@ jobs:
 
   deploy-server:
     needs: [changes, server]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.server == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-server
@@ -160,7 +165,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: superfly/flyctl-actions/setup-flyctl@master
+      # Pinned to a commit: this job holds the Fly deploy token.
+      - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200 # master, 2026-10-30
 
       - name: Deploy to Fly.io
         run: flyctl deploy --remote-only
@@ -168,15 +174,10 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
   deploy-web:
-    # After the server, so the site never points at an API that isn't live yet.
-    # Runs when the server deploy succeeded or was skipped.
+    # After the server, so the site never points at an API that isn't live
+    # yet: if the server tests or deploy fail or are cancelled, this is skipped.
     needs: [changes, web, deploy-server]
-    if: >-
-      always() &&
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.changes.outputs.web == 'true' &&
-      needs.web.result == 'success' &&
-      needs.deploy-server.result != 'failure' && needs.deploy-server.result != 'cancelled'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-web
@@ -190,6 +191,7 @@ jobs:
     env:
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
     steps:
       - uses: actions/checkout@v6
 
@@ -201,9 +203,9 @@ jobs:
         run: npm install -g vercel
 
       - name: Pull Vercel environment
-        run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+        run: vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
 
       - name: Build and deploy
         run: |
-          vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}
-          vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }}
+          vercel build --prod --token="$VERCEL_TOKEN"
+          vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN"

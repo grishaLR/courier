@@ -15,12 +15,12 @@ val localProps = Properties().apply {
 
 android {
     namespace = "social.courier.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "social.courier.app"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         // CI passes -PversionCode / -PversionName; local builds use the defaults.
         versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 9
         versionName = project.findProperty("versionName") as String? ?: "1.0"
