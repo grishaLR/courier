@@ -251,18 +251,15 @@ func (d *Dispatcher) sendFCM(notif *Notification) *Result {
 	data["title"] = notif.Title
 	data["body"] = notif.Body
 
-	channelID := androidChannelID(notif.Category)
+	data["channel"] = androidChannelID(notif.Category)
+	// Data-only: the app always builds the notification itself, with the
+	// sender's avatar. A notification block would be shown by the system
+	// instead, as plain text, whenever the app isn't in the foreground.
 	msg := &messaging.Message{
 		Token: notif.Token,
 		Data:  data,
 		Android: &messaging.AndroidConfig{
 			Priority: "high",
-			Notification: &messaging.AndroidNotification{
-				Title:     notif.Title,
-				Body:      notif.Body,
-				ChannelID: channelID,
-				Sound:     "default",
-			},
 		},
 	}
 

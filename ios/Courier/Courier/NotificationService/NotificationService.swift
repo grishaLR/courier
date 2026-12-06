@@ -1,6 +1,11 @@
-import UserNotifications
+import Intents
 import UIKit
+import UserNotifications
 
+/// Turns each push into a Communication Notification: the sender's avatar,
+/// with the source app's icon badged onto it, in place of Courier's icon.
+/// iOS adds Courier's own icon as the second badge. If anything is missing
+/// or fails, the notification is shown as it arrived.
 class NotificationService: UNNotificationServiceExtension {
     var contentHandler: ((UNNotificationContent) -> Void)?
     var bestAttemptContent: UNMutableNotificationContent?
@@ -14,74 +19,168 @@ class NotificationService: UNNotificationServiceExtension {
             return
         }
 
-        // Prefer app favicon (shows nicely on long-press), fall back to avatar
-        let imageURL = faviconURL(from: content.userInfo) ?? avatarURL(from: content.userInfo)
+        let info = content.userInfo
+        let avatarURL = Self.url(info["fromAvatar"])
+        let faviconURL = Self.url(info["appFavicon"])
 
-        if let imageURL {
-            downloadImage(url: imageURL) { attachment in
-                if let attachment {
-                    content.attachments = [attachment]
-                }
-                contentHandler(content)
+        var avatar: UIImage?
+        var favicon: UIImage?
+        let group = DispatchGroup()
+        if let avatarURL {
+            group.enter()
+            Self.downloadImage(url: avatarURL) { avatar = $0; group.leave() }
+        }
+        if let faviconURL {
+            group.enter()
+            Self.downloadImage(url: faviconURL) { favicon = $0; group.leave() }
+        }
+
+        group.notify(queue: .main) { [weak self] in
+            guard let self, self.contentHandler != nil else { return }
+            if let image = Self.senderImage(avatar: avatar, badge: favicon),
+               let updated = self.communicationContent(content, image: image) {
+                self.deliver(updated)
+                return
             }
-        } else {
-            contentHandler(content)
+            // Fallback: the old look, the app's icon as a thumbnail.
+            if let attachment = Self.attachment(for: favicon ?? avatar) {
+                content.attachments = [attachment]
+            }
+            self.deliver(content)
         }
     }
 
     override func serviceExtensionTimeWillExpire() {
-        if let contentHandler, let content = bestAttemptContent {
-            contentHandler(content)
+        if let content = bestAttemptContent {
+            deliver(content)
         }
     }
 
-    private func avatarURL(from userInfo: [AnyHashable: Any]) -> URL? {
-        guard let urlString = userInfo["fromAvatar"] as? String, !urlString.isEmpty else { return nil }
-        return URL(string: urlString)
+    /// Calls the content handler once.
+    private func deliver(_ content: UNNotificationContent) {
+        guard let handler = contentHandler else { return }
+        contentHandler = nil
+        handler(content)
     }
 
-    private func faviconURL(from userInfo: [AnyHashable: Any]) -> URL? {
-        guard let urlString = userInfo["appFavicon"] as? String, !urlString.isEmpty else { return nil }
-        return URL(string: urlString)
+    // MARK: - Communication notification
+
+    private func communicationContent(_ original: UNMutableNotificationContent, image: UIImage) -> UNNotificationContent? {
+        guard let png = image.pngData(),
+              let content = original.mutableCopy() as? UNMutableNotificationContent else { return nil }
+        let info = content.userInfo
+        let fromDID = info["fromDid"] as? String ?? ""
+        let fromHandle = info["fromHandle"] as? String ?? ""
+        let appName = info["appName"] as? String ?? ""
+
+        // The server's body is "<who> <did what>" then, optionally, a preview
+        // of the post. The first line becomes the title, next to the avatar.
+        let lines = content.body.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let headline = lines.first.map(String.init), !headline.isEmpty else { return nil }
+        let preview = lines.count > 1 ? String(lines[1]) : ""
+
+        let source = [appName, fromHandle.isEmpty ? "" : "@\(fromHandle)"]
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        content.title = headline
+        content.body = preview.isEmpty ? source : preview
+
+        let inImage = INImage(imageData: png)
+        let sender = INPerson(
+            personHandle: INPersonHandle(value: fromDID.isEmpty ? fromHandle : fromDID, type: .unknown),
+            nameComponents: nil,
+            displayName: headline, // iOS shows the sender's name as the title
+            image: inImage,
+            contactIdentifier: nil,
+            customIdentifier: fromDID.isEmpty ? nil : fromDID
+        )
+        let intent = INSendMessageIntent(
+            recipients: nil,
+            outgoingMessageType: .outgoingMessageText,
+            content: content.body,
+            speakableGroupName: nil,
+            conversationIdentifier: fromDID.isEmpty ? nil : fromDID,
+            serviceName: appName.isEmpty ? nil : appName,
+            sender: sender,
+            attachments: nil
+        )
+        intent.setImage(inImage, forParameterNamed: \.sender)
+
+        let interaction = INInteraction(intent: intent, response: nil)
+        interaction.direction = .incoming
+        interaction.donate(completion: nil)
+
+        return try? content.updating(from: intent)
+    }
+
+    // MARK: - Images
+
+    /// The avatar with the app's icon in a white disc at its lower left (iOS
+    /// puts Courier's icon at the lower right). Either image alone is used
+    /// as is.
+    static func senderImage(avatar: UIImage?, badge: UIImage?) -> UIImage? {
+        guard let avatar else { return badge }
+        let size: CGFloat = 256
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format).image { _ in
+            avatar.draw(in: aspectFill(avatar.size, in: CGRect(x: 0, y: 0, width: size, height: size)))
+            guard let badge else { return }
+
+            // iOS crops the image to a circle: keep the badge inside it.
+            let radius = size * 0.17
+            let offset = (size / 2 - radius) * 0.7071
+            let center = CGPoint(x: size / 2 - offset, y: size / 2 + offset)
+            let disc = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+            UIColor.white.setFill()
+            UIBezierPath(ovalIn: disc).fill()
+
+            let inner = disc.insetBy(dx: radius * 0.22, dy: radius * 0.22)
+            UIBezierPath(roundedRect: inner, cornerRadius: inner.width * 0.22).addClip()
+            badge.draw(in: aspectFill(badge.size, in: inner))
+        }
+    }
+
+    private static func aspectFill(_ imageSize: CGSize, in rect: CGRect) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0 else { return rect }
+        let scale = max(rect.width / imageSize.width, rect.height / imageSize.height)
+        let w = imageSize.width * scale, h = imageSize.height * scale
+        return CGRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h)
+    }
+
+    private static func url(_ value: Any?) -> URL? {
+        guard let s = value as? String, !s.isEmpty else { return nil }
+        return URL(string: s)
     }
 
     private static let urlSession: URLSession = {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 10
-        config.timeoutIntervalForResource = 15
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 12
         return URLSession(configuration: config)
     }()
 
-    private func downloadImage(url: URL, completion: @escaping (UNNotificationAttachment?) -> Void) {
-        Self.urlSession.downloadTask(with: url) { localURL, response, error in
-            guard let localURL, error == nil else {
+    private static func downloadImage(url: URL, completion: @escaping (UIImage?) -> Void) {
+        urlSession.dataTask(with: url) { data, _, error in
+            guard let data, error == nil else {
                 completion(nil)
                 return
             }
-
-            let tmpDir = FileManager.default.temporaryDirectory
-
-            do {
-                // Load image data and convert to JPEG (iOS notifications don't support WebP)
-                let data = try Data(contentsOf: localURL)
-                let jpegURL = tmpDir.appendingPathComponent(UUID().uuidString + ".jpg")
-
-                if let image = UIImage(data: data),
-                   let jpegData = image.jpegData(compressionQuality: 0.8) {
-                    try jpegData.write(to: jpegURL)
-                    let attachment = try UNNotificationAttachment(
-                        identifier: "media",
-                        url: jpegURL,
-                        options: nil
-                    )
-                    completion(attachment)
-                } else {
-                    completion(nil)
-                }
-            } catch {
-                completion(nil)
-            }
+            completion(UIImage(data: data))
         }.resume()
     }
 
+    /// A JPEG copy of the image as an attachment (notifications don't
+    /// support WebP, which many avatars are).
+    private static func attachment(for image: UIImage?) -> UNNotificationAttachment? {
+        guard let image, let jpeg = image.jpegData(compressionQuality: 0.8) else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        do {
+            try jpeg.write(to: url)
+            return try UNNotificationAttachment(identifier: "media", url: url, options: nil)
+        } catch {
+            return nil
+        }
+    }
 }

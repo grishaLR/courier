@@ -15,11 +15,20 @@ class FCMService : FirebaseMessagingService() {
         val uri = message.data["uri"] ?: ""
         val deepLink = message.data["deepLink"] ?: ""
 
-        // When the app is backgrounded/killed, the system already shows the notification
-        // via the AndroidNotification field. Only show manually when in the foreground.
-        if (isAppInForeground()) {
-            NotificationPoster.show(this, title, body, type, uri, deepLink)
-        }
+        // An older server sent a notification block, which the system shows
+        // by itself while the app is in the background.
+        if (message.notification != null && !isAppInForeground()) return
+        // Signed out: the server may not have heard yet (offline at sign-out).
+        val signedIn = getSharedPreferences("courier_auth", MODE_PRIVATE).getString("did", null) != null
+        if (!signedIn) return
+
+        // Runs on a background thread, so the avatar can download here.
+        NotificationPoster.show(
+            this, title, body, type, uri, deepLink,
+            fromAvatar = message.data["fromAvatar"] ?: "",
+            appFavicon = message.data["appFavicon"] ?: "",
+            appName = message.data["appName"] ?: "",
+        )
     }
 
     private fun isAppInForeground(): Boolean {
