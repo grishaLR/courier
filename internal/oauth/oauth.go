@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -25,6 +24,7 @@ import (
 
 // AuthServerMetadata from the PDS's .well-known/oauth-authorization-server
 type AuthServerMetadata struct {
+	Issuer                string `json:"issuer"`
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
 	PAREndpoint           string `json:"pushed_authorization_request_endpoint,omitempty"`
@@ -38,6 +38,7 @@ type TokenResponse struct {
 	TokenType    string `json:"token_type"`
 	Sub          string `json:"sub"`
 	Scope        string `json:"scope"`
+	ExpiresIn    int    `json:"expires_in,omitempty"`
 }
 
 // PARResponse from the pushed authorization request
@@ -174,6 +175,11 @@ func FetchAuthServerMetadata(pdsURL string) (*AuthServerMetadata, error) {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil {
 		return nil, err
 	}
+	// RFC 8414: the issuer must be the server we asked. Client assertions
+	// are addressed to it.
+	if strings.TrimRight(meta.Issuer, "/") != asURL {
+		return nil, fmt.Errorf("authorization server issuer %q doesn't match %q", meta.Issuer, asURL)
+	}
 	if err := checkAuthServer(&meta); err != nil {
 		return nil, err
 	}
@@ -236,8 +242,10 @@ func JWK(key *ecdsa.PrivateKey) map[string]string {
 	return map[string]string{
 		"kty": "EC",
 		"crv": "P-256",
-		"x":   base64URLEncode(key.PublicKey.X.Bytes()),
-		"y":   base64URLEncode(key.PublicKey.Y.Bytes()),
+		// RFC 7518: coordinates are always the full 32 bytes. big.Int.Bytes
+		// drops leading zeros, which made about 1 in 128 keys invalid.
+		"x": base64URLEncode(key.PublicKey.X.FillBytes(make([]byte, 32))),
+		"y": base64URLEncode(key.PublicKey.Y.FillBytes(make([]byte, 32))),
 	}
 }
 
@@ -296,16 +304,8 @@ func PushAuthorizationRequest(authServer *AuthServerMetadata, clientMetadataURL,
 	if authServer.PAREndpoint == "" {
 		return "", "", fmt.Errorf("authorization server doesn't support PAR")
 	}
-
-	dpopJWT, err := CreateDPoPJWT(dpopKey, "POST", authServer.PAREndpoint, "")
-	if err != nil {
-		return "", "", err
-	}
-
-	thumbprint := JWKThumbprint(dpopKey)
 	state = uuid.New().String()
-
-	body := url.Values{
+	form := url.Values{
 		"client_id":             {clientMetadataURL},
 		"response_type":         {"code"},
 		"redirect_uri":          {redirectURI},
@@ -314,59 +314,21 @@ func PushAuthorizationRequest(authServer *AuthServerMetadata, clientMetadataURL,
 		"code_challenge":        {codeChallenge},
 		"code_challenge_method": {"S256"},
 		"login_hint":            {loginHint},
-		"dpop_jkt":              {thumbprint},
+		"dpop_jkt":              {JWKThumbprint(dpopKey)},
 	}
-
-	req, _ := http.NewRequest("POST", authServer.PAREndpoint, strings.NewReader(body.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("DPoP", dpopJWT)
-
-	resp, err := HTTPClient.Do(req)
+	status, body, err := postAuthServer(context.Background(), authServer, authServer.PAREndpoint, clientMetadataURL, form, dpopKey)
 	if err != nil {
 		return "", "", err
 	}
-	defer resp.Body.Close()
-
-	// Handle DPoP nonce retry
-	if (resp.StatusCode == 400 || resp.StatusCode == 401) && resp.Header.Get("DPoP-Nonce") != "" {
-		nonce := resp.Header.Get("DPoP-Nonce")
-		dpopJWT2, err := CreateDPoPJWT(dpopKey, "POST", authServer.PAREndpoint, nonce)
-		if err != nil {
-			return "", "", err
-		}
-		req2, _ := http.NewRequest("POST", authServer.PAREndpoint, strings.NewReader(body.Encode()))
-		req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req2.Header.Set("DPoP", dpopJWT2)
-		resp2, err := HTTPClient.Do(req2)
-		if err != nil {
-			return "", "", err
-		}
-		defer resp2.Body.Close()
-		respBody2, _ := io.ReadAll(resp2.Body)
-		log.Printf("oauth: PAR nonce retry response (%d): %s", resp2.StatusCode, string(respBody2))
-		var par PARResponse
-		if err := json.Unmarshal(respBody2, &par); err != nil {
-			return "", "", fmt.Errorf("PAR retry parse error: %v (body: %s)", err, string(respBody2))
-		}
-		if par.RequestURI == "" {
-			return "", "", fmt.Errorf("PAR retry returned empty request_uri (body: %s)", string(respBody2))
-		}
-		return par.RequestURI, state, nil
+	if status != 200 && status != 201 {
+		return "", "", fmt.Errorf("PAR failed (%d): %.500s", status, body)
 	}
-
-	if resp.StatusCode != 200 && resp.StatusCode != 201 {
-		respBody, _ := io.ReadAll(resp.Body)
-		return "", "", fmt.Errorf("PAR failed (%d): %s", resp.StatusCode, string(respBody))
-	}
-
-	respBody, _ := io.ReadAll(resp.Body)
-	log.Printf("oauth: PAR response (%d): %s", resp.StatusCode, string(respBody))
 	var par PARResponse
-	if err := json.Unmarshal(respBody, &par); err != nil {
-		return "", "", fmt.Errorf("PAR response parse error: %v (body: %s)", err, string(respBody))
+	if err := json.Unmarshal(body, &par); err != nil {
+		return "", "", fmt.Errorf("PAR response parse error: %v (body: %.500s)", err, body)
 	}
 	if par.RequestURI == "" {
-		return "", "", fmt.Errorf("PAR returned empty request_uri (body: %s)", string(respBody))
+		return "", "", fmt.Errorf("PAR returned empty request_uri (body: %.500s)", body)
 	}
 	return par.RequestURI, state, nil
 }
@@ -382,62 +344,50 @@ func BuildAuthorizationURL(authServer *AuthServerMetadata, clientMetadataURL, re
 
 // ExchangeCodeForToken exchanges an authorization code for tokens.
 func ExchangeCodeForToken(authServer *AuthServerMetadata, code, codeVerifier, clientMetadataURL, redirectURI string, dpopKey *ecdsa.PrivateKey) (*TokenResponse, error) {
-	dpopJWT, err := CreateDPoPJWT(dpopKey, "POST", authServer.TokenEndpoint, "")
-	if err != nil {
-		return nil, err
-	}
-
-	body := url.Values{
+	return tokenRequest(context.Background(), authServer, clientMetadataURL, url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
 		"redirect_uri":  {redirectURI},
 		"client_id":     {clientMetadataURL},
 		"code_verifier": {codeVerifier},
-	}
+	}, dpopKey)
+}
 
-	req, _ := http.NewRequest("POST", authServer.TokenEndpoint, strings.NewReader(body.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("DPoP", dpopJWT)
+// RefreshToken trades a refresh token for new tokens. Refresh tokens are
+// single-use: the response carries the one to use next time.
+func RefreshToken(ctx context.Context, authServer *AuthServerMetadata, clientID, refreshToken string, dpopKey *ecdsa.PrivateKey) (*TokenResponse, error) {
+	return tokenRequest(ctx, authServer, clientID, url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {refreshToken},
+		"client_id":     {clientID},
+	}, dpopKey)
+}
 
-	resp, err := HTTPClient.Do(req)
+// TokenError is an error response from a token endpoint.
+type TokenError struct {
+	Status int
+	Code   string // the OAuth error code, e.g. "invalid_grant"
+	Body   string
+}
+
+func (e *TokenError) Error() string {
+	return fmt.Sprintf("token request failed (%d): %.500s", e.Status, e.Body)
+}
+
+func tokenRequest(ctx context.Context, authServer *AuthServerMetadata, clientID string, form url.Values, dpopKey *ecdsa.PrivateKey) (*TokenResponse, error) {
+	status, body, err := postAuthServer(ctx, authServer, authServer.TokenEndpoint, clientID, form, dpopKey)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	// Handle DPoP nonce retry
-	if (resp.StatusCode == 400 || resp.StatusCode == 401) && resp.Header.Get("DPoP-Nonce") != "" {
-		nonce := resp.Header.Get("DPoP-Nonce")
-		dpopJWT2, err := CreateDPoPJWT(dpopKey, "POST", authServer.TokenEndpoint, nonce)
-		if err != nil {
-			return nil, err
+	if status != 200 {
+		var e struct {
+			Error string `json:"error"`
 		}
-		req2, _ := http.NewRequest("POST", authServer.TokenEndpoint, strings.NewReader(body.Encode()))
-		req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req2.Header.Set("DPoP", dpopJWT2)
-		resp2, err := HTTPClient.Do(req2)
-		if err != nil {
-			return nil, err
-		}
-		defer resp2.Body.Close()
-		if resp2.StatusCode != 200 {
-			respBody, _ := io.ReadAll(io.LimitReader(resp2.Body, 4096))
-			return nil, fmt.Errorf("token exchange failed (%d): %s", resp2.StatusCode, string(respBody))
-		}
-		var token TokenResponse
-		if err := json.NewDecoder(resp2.Body).Decode(&token); err != nil {
-			return nil, err
-		}
-		return &token, nil
+		json.Unmarshal(body, &e)
+		return nil, &TokenError{Status: status, Code: e.Error, Body: string(body)}
 	}
-
-	if resp.StatusCode != 200 {
-		respBody, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("token exchange failed (%d): %s", resp.StatusCode, string(respBody))
-	}
-
 	var token TokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&token); err != nil {
+	if err := json.Unmarshal(body, &token); err != nil {
 		return nil, err
 	}
 	return &token, nil
@@ -486,32 +436,15 @@ func RevokeToken(ctx context.Context, authServer *AuthServerMetadata, clientID, 
 	if authServer.RevocationEndpoint == "" || token == "" {
 		return nil
 	}
-	form := url.Values{"token": {token}, "client_id": {clientID}}.Encode()
-	nonce := ""
-	for attempt := 0; attempt < 2; attempt++ {
-		proof, err := CreateDPoPJWT(key, "POST", authServer.RevocationEndpoint, nonce)
-		if err != nil {
-			return err
-		}
-		req, _ := http.NewRequestWithContext(ctx, "POST", authServer.RevocationEndpoint, strings.NewReader(form))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("DPoP", proof)
-		resp, err := HTTPClient.Do(req)
-		if err != nil {
-			return err
-		}
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
-		resp.Body.Close()
-		if (resp.StatusCode == 400 || resp.StatusCode == 401) && nonce == "" && resp.Header.Get("DPoP-Nonce") != "" {
-			nonce = resp.Header.Get("DPoP-Nonce")
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("revocation returned %d", resp.StatusCode)
-		}
-		return nil
+	status, _, err := postAuthServer(ctx, authServer, authServer.RevocationEndpoint, clientID,
+		url.Values{"token": {token}, "client_id": {clientID}}, key)
+	if err != nil {
+		return err
 	}
-	return fmt.Errorf("revocation nonce retry failed")
+	if status != http.StatusOK {
+		return fmt.Errorf("revocation returned %d", status)
+	}
+	return nil
 }
 
 // HTTPClient makes every OAuth and PDS request. PDS, authorization server and

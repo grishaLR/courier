@@ -2,11 +2,20 @@
   "client_id": "https://courier.social/oauth-client-metadata.json",
   "client_name": "Courier",
   "client_uri": "https://courier.social",
-  "redirect_uris": ["social.courier:/auth/callback", "https://api.courier.social/auth/callback"],
+  "redirect_uris": [
+    "https://api.courier.social/auth/callback"
+  ],
   "scope": "atproto include:social.colibri.beta.permissionPush?aud=did:web:api.colibri.social%23colibri_notifs",
-  "grant_types": ["authorization_code", "refresh_token"],
-  "response_types": ["code"],
-  "token_endpoint_auth_method": "none",
-  "application_type": "native",
-  "dpop_bound_access_tokens": true
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "token_endpoint_auth_method": "private_key_jwt",
+  "application_type": "web",
+  "dpop_bound_access_tokens": true,
+  "token_endpoint_auth_signing_alg": "ES256",
+  "jwks_uri": "https://api.courier.social/oauth/jwks.json"
 }

@@ -638,6 +638,17 @@ func main() {
 	authService := auth.NewService(rdb)
 	ah := handlers.NewAuthHandlers(authService, oauthSessions)
 	oauthBaseURL := env("BASE_URL", "https://courier.social")
+	// The client key makes Courier a confidential OAuth client (see
+	// internal/oauth/client_auth.go). Production needs it: the published
+	// client metadata says private_key_jwt.
+	if key := os.Getenv("OAUTH_CLIENT_KEY"); key != "" {
+		if err := oauth.SetClientKey(key, os.Getenv("OAUTH_CLIENT_KEY_ID")); err != nil {
+			log.Fatalf("oauth: %v", err)
+		}
+		log.Println("oauth: confidential client")
+	} else if !strings.HasPrefix(oauthBaseURL, "http://localhost") {
+		log.Println("⚠️ oauth: OAUTH_CLIENT_KEY not set; sign-in will fail against the published client metadata")
+	}
 	oh := handlers.NewOAuthHandlers(oauthSessions, oauthBaseURL)
 	connectH := handlers.NewConnectHandlers(oh, inboundStore, inboundH).
 		WithAppEnabler(func(ctx context.Context, did, app string) error {
@@ -684,6 +695,7 @@ func main() {
 
 		// OAuth flow
 		r.Get("/oauth-client-metadata.json", oh.ClientMetadata)
+		r.Get("/oauth/jwks.json", oh.JWKS)
 		r.Post("/auth/oauth/start", oh.Start)
 		r.Post("/auth/oauth/exchange", oh.Exchange)
 		r.Get("/auth/callback", oh.Callback)

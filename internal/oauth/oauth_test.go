@@ -65,3 +65,18 @@ func TestSessionRenewsOnUseAndCapsAge(t *testing.T) {
 		t.Fatal("session past max age accepted")
 	}
 }
+
+func TestJWKCoordinatesAreFullLength(t *testing.T) {
+	for i := 0; i < 1000; i++ {
+		key, err := GenerateDPoPKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		jwk := JWK(key)
+		for _, c := range []string{"x", "y"} {
+			if b, _ := base64URLDecode(jwk[c]); len(b) != 32 {
+				t.Fatalf("%s is %d bytes", c, len(b))
+			}
+		}
+	}
+}
