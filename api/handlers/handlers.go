@@ -14,7 +14,7 @@ import (
 )
 
 type Handlers struct {
-	reg       *registry.Registry
+	reg        *registry.Registry
 	resolveDID func(handle string) (string, error)
 	onRegister func(did string) // callback to add DID to watcher
 	onRemove   func(did string) // callback to remove DID from watcher

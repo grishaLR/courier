@@ -12,10 +12,10 @@ import (
 )
 
 type User struct {
-	DID         string      `json:"did"`
-	Handle      string      `json:"handle"`
-	DeviceToken string      `json:"deviceToken"`
-	Platform    string      `json:"platform"` // "ios", "android" (FCM) or "unifiedpush"
+	DID         string `json:"did"`
+	Handle      string `json:"handle"`
+	DeviceToken string `json:"deviceToken"`
+	Platform    string `json:"platform"` // "ios", "android" (FCM) or "unifiedpush"
 	// Web Push subscription keys, set only when Platform is "unifiedpush"
 	// (DeviceToken then holds the endpoint URL).
 	PushP256dh  string      `json:"-"`
@@ -190,8 +190,8 @@ func New(rdb *redis.Client) *Registry {
 	return &Registry{rdb: rdb}
 }
 
-func userKey(did string) string         { return "user:" + did }
-func notifKey(did string) string        { return "notifications:" + did }
+func userKey(did string) string  { return "user:" + did }
+func notifKey(did string) string { return "notifications:" + did }
 
 func (r *Registry) Register(ctx context.Context, u *User) error {
 	prefs, _ := json.Marshal(u.Preferences)

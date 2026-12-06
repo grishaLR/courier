@@ -53,10 +53,10 @@ type CatalogApp struct {
 	FaviconURL       string      `json:"faviconUrl,omitempty"`
 	// AlternativeFor marks this app as an alternative client for another collection prefix.
 	// e.g., Graysky is an alternative for "app.bsky"
-	AlternativeFor   string      `json:"alternativeFor,omitempty"`
+	AlternativeFor string `json:"alternativeFor,omitempty"`
 	// SpacedustSources lists the "collection:field" pairs Spacedust needs to deliver
 	// notifications for this app. Omit for apps with no interactive notification model.
-	SpacedustSources []string    `json:"spacedustSources,omitempty"`
+	SpacedustSources []string `json:"spacedustSources,omitempty"`
 	// PushConnector is set for apps whose notifications can't be read from the
 	// firehose (e.g. private data in permissioned spaces) but which deliver Web
 	// Push to an endpoint the user registers. Courier registers its own
@@ -88,9 +88,9 @@ type PushConnector struct {
 }
 
 type PushFieldMap struct {
-	Kind         string `json:"kind"`         // mapped to a notification type by keyword ("mention", "reply", …)
-	Body         string `json:"body"`         // message text
-	ID           string `json:"id"`           // stable identifier, used for dedup and as the notification URI
+	Kind         string `json:"kind"` // mapped to a notification type by keyword ("mention", "reply", …)
+	Body         string `json:"body"` // message text
+	ID           string `json:"id"`   // stable identifier, used for dedup and as the notification URI
 	AuthorDID    string `json:"authorDid"`
 	AuthorName   string `json:"authorName"`
 	AuthorAvatar string `json:"authorAvatar"`

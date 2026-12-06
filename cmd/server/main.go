@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"strings"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -25,11 +25,11 @@ import (
 	"github.com/grishalr/courier-social/api/handlers"
 	"github.com/grishalr/courier-social/internal/auth"
 	"github.com/grishalr/courier-social/internal/classifier"
-	"github.com/grishalr/courier-social/internal/oauth"
 	"github.com/grishalr/courier-social/internal/hydrator"
 	"github.com/grishalr/courier-social/internal/inbound"
 	"github.com/grishalr/courier-social/internal/jetstream"
 	"github.com/grishalr/courier-social/internal/moderation"
+	"github.com/grishalr/courier-social/internal/oauth"
 	"github.com/grishalr/courier-social/internal/push"
 	"github.com/grishalr/courier-social/internal/registry"
 	"github.com/grishalr/courier-social/internal/resolver"
@@ -818,8 +818,8 @@ func initPushDispatcher() *push.Dispatcher {
 
 func appNameFromCollection(collection string) string {
 	prefixes := map[string]string{
-		"sh.tangled":                  "Tangled",
-		"community.lexicon.calendar":  "Atmo",
+		"sh.tangled":                 "Tangled",
+		"community.lexicon.calendar": "Atmo",
 		"com.whtwnd.blog":            "WhiteWind",
 		"fyi.unravel.frontpage":      "Frontpage",
 		"blue.pico":                  "Picosky",
@@ -935,16 +935,16 @@ func wantsNotification(prefs registry.Preferences, t classifier.NotificationType
 }
 
 type EnrichedNotification struct {
-	Type       classifier.NotificationType `json:"type"`
-	FromDID    string                      `json:"fromDid"`
-	ForDID     string                      `json:"forDid"`
-	Collection string                      `json:"collection"`
-	URI        string                      `json:"uri"`
-	SubjectURI string                      `json:"subjectUri,omitempty"`
-	DeepLink   string                      `json:"deepLink,omitempty"`
-	FromHandle string                      `json:"fromHandle,omitempty"`
-	FromName   string                      `json:"fromName,omitempty"`
-	FromAvatar string                      `json:"fromAvatar,omitempty"`
+	Type        classifier.NotificationType `json:"type"`
+	FromDID     string                      `json:"fromDid"`
+	ForDID      string                      `json:"forDid"`
+	Collection  string                      `json:"collection"`
+	URI         string                      `json:"uri"`
+	SubjectURI  string                      `json:"subjectUri,omitempty"`
+	DeepLink    string                      `json:"deepLink,omitempty"`
+	FromHandle  string                      `json:"fromHandle,omitempty"`
+	FromName    string                      `json:"fromName,omitempty"`
+	FromAvatar  string                      `json:"fromAvatar,omitempty"`
 	AppName     string                      `json:"appName,omitempty"`
 	AppFavicon  string                      `json:"appFavicon,omitempty"`
 	SubjectText string                      `json:"subjectText,omitempty"`

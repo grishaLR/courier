@@ -20,8 +20,8 @@ type AppInfo struct {
 }
 
 const (
-	appRegistryKey     = "app_registry"
-	appSuggestionsKey  = "app_suggestions"
+	appRegistryKey    = "app_registry"
+	appSuggestionsKey = "app_suggestions"
 )
 
 // SeedDefaultApps loads the default known apps into Redis if not already present.

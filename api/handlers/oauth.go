@@ -41,11 +41,11 @@ func NewOAuthHandlers(sessions *oauth.SessionStore, baseURL string) *OAuthHandle
 // GET /oauth-client-metadata.json
 func (h *OAuthHandlers) ClientMetadata(w http.ResponseWriter, r *http.Request) {
 	meta := map[string]interface{}{
-		"client_id":                    h.clientMetadataURL,
-		"client_name":                 "Courier",
-		"client_uri":                  h.baseURL,
+		"client_id":                  h.clientMetadataURL,
+		"client_name":                "Courier",
+		"client_uri":                 h.baseURL,
 		"redirect_uris":              []string{h.redirectURI, "social.courier:/auth/callback", "social.courier.app:/oauth-redirect"},
-		"scope":                       ClientScopes(),
+		"scope":                      ClientScopes(),
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
 		"token_endpoint_auth_method": "none",
