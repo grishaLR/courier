@@ -311,6 +311,32 @@ func TestReconnectDuringDialIsKept(t *testing.T) {
 	waitFor(t, "connected", func() bool { return l.Health().Connected })
 }
 
+func TestOnGapReportsEachReconnectButNotTheFirst(t *testing.T) {
+	s := newServer(t, readAll)
+	type gap struct{ from, to time.Time }
+	gaps := make(chan gap, 4)
+	cfg := fast(s.wsURL())
+	cfg.OnGap = func(from, to time.Time) { gaps <- gap{from, to} }
+	l := New(cfg)
+	run(t, l)
+	waitFor(t, "connected", func() bool { return l.Health().Connected })
+	select {
+	case g := <-gaps:
+		t.Fatalf("gap reported for the first connection: %v", g)
+	case <-time.After(100 * time.Millisecond):
+	}
+	before := time.Now()
+	l.Reconnect()
+	select {
+	case g := <-gaps:
+		if g.from.Before(before) || !g.to.After(g.from) {
+			t.Fatalf("gap %v → %v, want from after %v and to after from", g.from, g.to, before)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no gap reported after a reconnect")
+	}
+}
+
 func TestHealthWhileDown(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

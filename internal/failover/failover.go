@@ -6,6 +6,9 @@
 // from shortly before Spacedust dropped (Jetstream can replay), so the outage
 // leaves no gap. Events seen twice are deduplicated by the caller.
 //
+// Gap covers the outages too short for that: each reconnect reports the
+// stretch it missed, and a short replay runs until it is past the reconnect.
+//
 // It acts on disconnects only. A primary that stays connected but stops
 // delivering isn't noticed, since a filtered subscription can be quiet for a
 // long time without anything being wrong.
@@ -51,6 +54,9 @@ type Supervisor struct {
 	mu       sync.Mutex
 	stop     func()
 	position func() time.Time
+	// until is when a short replay (from Gap) may stop: once its position
+	// passes it. Zero for the standby that covers a long outage.
+	until time.Time
 }
 
 // Run ticks every interval until done is closed, then stops the standby.
@@ -81,8 +87,26 @@ func (s *Supervisor) Tick() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	down := !h.Connected && !h.DownSince.IsZero() && now.Sub(h.DownSince) >= s.downAfter()
+
+	if s.stop != nil && !s.until.IsZero() {
+		switch {
+		case down:
+			// Down long enough while a short replay runs: it becomes the
+			// standby. It started before this outage, so nothing is missed.
+			log.Printf("failover: %s down since %s; keeping the gap replay as the standby",
+				s.Name, h.DownSince.UTC().Format(time.RFC3339))
+			s.until = time.Time{}
+		case !s.position().Before(s.until):
+			log.Printf("failover: %s gap replayed; stopping", s.Name)
+			s.stop()
+			s.stop, s.position, s.until = nil, nil, time.Time{}
+		}
+		return
+	}
+
 	switch {
-	case s.stop == nil && !h.Connected && !h.DownSince.IsZero() && now.Sub(h.DownSince) >= s.downAfter():
+	case s.stop == nil && down:
 		since := h.DownSince.Add(-s.lead())
 		if oldest := now.Add(-s.maxReplay()); since.Before(oldest) {
 			since = oldest
@@ -90,6 +114,7 @@ func (s *Supervisor) Tick() {
 		log.Printf("failover: %s down since %s; starting standby from %s",
 			s.Name, h.DownSince.UTC().Format(time.RFC3339), since.UTC().Format(time.RFC3339))
 		s.stop, s.position = s.Start(since)
+		s.until = time.Time{}
 
 	case s.stop != nil && h.Connected && now.Sub(h.ConnectedSince) >= s.upAfter():
 		// The primary resumes from its reconnect, not from where it
@@ -103,6 +128,29 @@ func (s *Supervisor) Tick() {
 		s.stop()
 		s.stop, s.position = nil, nil
 	}
+}
+
+// Gap replays a stretch the primary missed, from Lead before from until the
+// replay is CatchUp past to (the reconnect). If a replay is already running
+// it covers this gap too and just runs a little longer. It doesn't block.
+func (s *Supervisor) Gap(from, to time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	until := to.Add(s.catchUp())
+	if s.stop != nil {
+		if !s.until.IsZero() && until.After(s.until) {
+			s.until = until
+		}
+		return
+	}
+	since := from.Add(-s.lead())
+	if oldest := s.now().Add(-s.maxReplay()); since.Before(oldest) {
+		since = oldest
+	}
+	log.Printf("failover: %s missed %s → %s; replaying from %s",
+		s.Name, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), since.UTC().Format(time.RFC3339))
+	s.stop, s.position = s.Start(since)
+	s.until = until
 }
 
 func (s *Supervisor) now() time.Time {

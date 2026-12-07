@@ -55,6 +55,11 @@ type Config struct {
 	// ReconnectDelay gathers Reconnect calls made close together into one
 	// reconnect. Default 1.5s.
 	ReconnectDelay time.Duration
+	// OnGap, if set, is called on every reconnect after the first
+	// connection, with when the previous connection was marked down and
+	// when this one came up: the stretch this subscription missed. It runs
+	// on the Run goroutine and must not block.
+	OnGap func(from, to time.Time)
 }
 
 // Health is a snapshot of the subscription's state.
@@ -73,6 +78,8 @@ type Health struct {
 // Loop runs one subscription. Create it with New and start it with Run.
 type Loop struct {
 	cfg Config
+
+	everConnected bool // only touched on the Run goroutine
 
 	mu        sync.Mutex
 	conn      *websocket.Conn
@@ -226,6 +233,7 @@ func (l *Loop) session(ctx context.Context, base string) outcome {
 		l.mu.Unlock()
 		return outcome{connected: true, requested: true}
 	}
+	gapFrom := l.health.DownSince
 	l.conn = conn
 	l.health.URL = base
 	l.health.Connected = true
@@ -239,6 +247,10 @@ func (l *Loop) session(ctx context.Context, base string) outcome {
 		l.mu.Unlock()
 	}()
 	log.Printf("%s: connected to %s", l.cfg.Name, base)
+	if l.everConnected && l.cfg.OnGap != nil && !gapFrom.IsZero() {
+		l.cfg.OnGap(gapFrom, connectedAt)
+	}
+	l.everConnected = true
 
 	var sessionData atomic.Int64 // last data in this session, unix nanos
 	sessionData.Store(connectedAt.UnixNano())
