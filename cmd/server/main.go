@@ -314,6 +314,9 @@ func main() {
 			}
 			sendPush(user, enriched)
 		})
+		if d, err := time.ParseDuration(env("BSKY_SWEEP_EVERY", "5m")); err == nil && d > 0 {
+			bskyFetcher.SweepEvery = d
+		}
 		log.Println("bskynotif: reading Bluesky notifications for users who granted it")
 	}
 
@@ -813,6 +816,11 @@ func main() {
 		Remove: unwatchLocal,
 	}
 	go syncer.Run(ctx)
+
+	// Users who granted Bluesky access are also fetched every few minutes,
+	// so they're notified even if every stream is down. Fetches triggered
+	// by stream events count, so a busy user isn't fetched twice.
+	go bskyFetcher.RunSweeps(ctx, syncer.Local)
 
 	// Apps that push to Courier (see internal/inbound). Pushes are relayed
 	// through the same preferences, moderation, inbox and device push as

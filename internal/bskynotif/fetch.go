@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,7 +27,12 @@ var debounce = 1500 * time.Millisecond
 const maxAge = 23 * time.Hour
 
 // seenKey holds when the user signed in with the grant.
-func seenKey(did string) string  { return "bsky_seen:" + did }
+func seenKey(did string) string { return "bsky_seen:" + did }
+
+// upToKey holds the newest indexedAt a fetch has handled: the next fetch
+// pages back to it (less pageOverlap), so a burst larger than one page
+// between fetches isn't cut off.
+func upToKey(did string) string  { return "bsky_upto:" + did }
 func fetchKey(did string) string { return "bsky_fetch:" + did }
 
 // expectKey holds records that triggered a fetch and haven't been listed.
@@ -52,6 +58,9 @@ type DeliverFunc func(ctx context.Context, it *Item)
 type Fetcher struct {
 	grants  *Grants
 	deliver DeliverFunc
+	// SweepEvery is how often RunSweeps fetches each user; set it before
+	// starting anything. Default DefaultSweepEvery.
+	SweepEvery time.Duration
 }
 
 func NewFetcher(g *Grants, deliver DeliverFunc) *Fetcher {
@@ -123,7 +132,16 @@ func (f *Fetcher) retryMissing(ctx context.Context, did string) {
 	}
 }
 
+// Paging: pages of pageLimit, back to the last fetch less pageOverlap
+// (Bluesky indexes slightly out of order), at most maxPages per fetch.
+const (
+	pageLimit   = 100
+	pageOverlap = 2 * time.Minute
+	maxPages    = 5
+)
+
 type listResponse struct {
+	Cursor        string `json:"cursor"`
 	Notifications []struct {
 		URI    string `json:"uri"`
 		Author struct {
@@ -145,17 +163,43 @@ type listResponse struct {
 // deliver function dedupes, so items Bluesky indexes slightly out of order
 // aren't skipped.
 func (f *Fetcher) Fetch(ctx context.Context, did string) error {
-	resp, err := f.list(ctx, did, false)
-	if err != nil {
-		return err
-	}
 	// Nothing from before sign-in, and nothing older than the dedupe
 	// window.
 	floor := time.Now().Add(-maxAge)
-	if v, err := f.grants.rdb.Get(ctx, seenKey(did)).Result(); err == nil {
-		if since, err := time.Parse(time.RFC3339Nano, v); err == nil && since.After(floor) {
-			floor = since
+	if since, ok := f.timeAt(ctx, seenKey(did)); ok && since.After(floor) {
+		floor = since
+	}
+	// Page back to where the last fetch got to, or to the floor.
+	stop := floor
+	if upTo, ok := f.timeAt(ctx, upToKey(did)); ok && upTo.Add(-pageOverlap).After(stop) {
+		stop = upTo.Add(-pageOverlap)
+	}
+
+	resp, err := f.list(ctx, did, "", false)
+	if err != nil {
+		return err
+	}
+	f.markFetched(ctx, did)
+	// complete is false when a page failed: what lies between the pages
+	// read and the last fetch is unread, so the bookmark must stay put.
+	complete := true
+	for page := 1; resp.Cursor != "" && len(resp.Notifications) > 0; page++ {
+		last := resp.Notifications[len(resp.Notifications)-1]
+		if at, err := time.Parse(time.RFC3339Nano, last.IndexedAt); err != nil || !at.After(stop) {
+			break // reached what the last fetch handled
 		}
+		if page == maxPages {
+			log.Printf("bskynotif: %s: more than %d notifications since the last fetch; delivering the newest", did, maxPages*pageLimit)
+			break
+		}
+		next, err := f.list(ctx, did, resp.Cursor, false)
+		if err != nil {
+			log.Printf("bskynotif: %s: page %d: %v", did, page+1, err)
+			complete = false
+			break // deliver what we have
+		}
+		resp.Cursor = next.Cursor
+		resp.Notifications = append(resp.Notifications, next.Notifications...)
 	}
 
 	listed := make([]any, 0, len(resp.Notifications))
@@ -180,6 +224,20 @@ func (f *Fetcher) Fetch(ctx context.Context, did string) error {
 		it.IndexedAt = at
 		items = append(items, it)
 	}
+	// Move the bookmark only when paging reached it, ran out, or hit the
+	// cap. After a failed page the next fetch pages back over the same
+	// stretch; whatever this fetch delivered is deduplicated downstream.
+	if complete {
+		var newest time.Time
+		for _, n := range resp.Notifications {
+			if at, err := time.Parse(time.RFC3339Nano, n.IndexedAt); err == nil && at.After(newest) {
+				newest = at
+			}
+		}
+		if old, ok := f.timeAt(ctx, upToKey(did)); !newest.IsZero() && (!ok || newest.After(old)) {
+			f.grants.rdb.Set(ctx, upToKey(did), newest.UTC().Format(time.RFC3339Nano), maxAge)
+		}
+	}
 	sort.Slice(items, func(i, j int) bool { return items[i].IndexedAt.Before(items[j].IndexedAt) })
 	log.Printf("bskynotif: %s: %d listed, %d new", did, len(resp.Notifications), len(items))
 	for _, it := range items {
@@ -188,7 +246,17 @@ func (f *Fetcher) Fetch(ctx context.Context, did string) error {
 	return nil
 }
 
-func (f *Fetcher) list(ctx context.Context, did string, retried bool) (*listResponse, error) {
+// timeAt reads an RFC 3339 time stored at key.
+func (f *Fetcher) timeAt(ctx context.Context, key string) (time.Time, bool) {
+	v, err := f.grants.rdb.Get(ctx, key).Result()
+	if err != nil {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
+	return t, err == nil
+}
+
+func (f *Fetcher) list(ctx context.Context, did, cursor string, retried bool) (*listResponse, error) {
 	gr, err := f.grants.token(ctx, did, retried)
 	if err != nil {
 		return nil, err
@@ -199,13 +267,13 @@ func (f *Fetcher) list(ctx context.Context, did string, retried bool) (*listResp
 	}
 	header := http.Header{}
 	header.Set("atproto-proxy", appView)
-	target := strings.TrimRight(gr.PDS, "/") + "/xrpc/app.bsky.notification.listNotifications?" + url.Values{"limit": {"30"}}.Encode()
+	target := strings.TrimRight(gr.PDS, "/") + "/xrpc/app.bsky.notification.listNotifications?" + pageQuery(cursor)
 	status, body, err := oauth.DPoPRequest(ctx, key, gr.AccessToken, "GET", target, header, nil)
 	if err != nil {
 		return nil, err
 	}
 	if status == http.StatusUnauthorized && !retried {
-		return f.list(ctx, did, true) // token rejected early: refresh and retry once
+		return f.list(ctx, did, cursor, true) // token rejected early: refresh and retry once
 	}
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("listNotifications returned %d: %.300s", status, body)
@@ -267,4 +335,12 @@ func collectionOf(uri string) string {
 		return ""
 	}
 	return parts[1]
+}
+
+func pageQuery(cursor string) string {
+	q := url.Values{"limit": {strconv.Itoa(pageLimit)}}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	return q.Encode()
 }
