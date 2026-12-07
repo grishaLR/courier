@@ -3,7 +3,13 @@ package handlers
 import (
 	"testing"
 
+	"context"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/grishalr/courier-social/internal/push"
+	"github.com/grishalr/courier-social/internal/registry"
+	"github.com/redis/go-redis/v9"
+	"net/http/httptest"
+	"strings"
 )
 
 func TestPushTargetValidate(t *testing.T) {
@@ -51,5 +57,60 @@ func TestPushTargetValidate(t *testing.T) {
 	fcm := pushTarget{DeviceToken: "fcmtok", Platform: "android", PushKeys: keys}
 	if err := on.validate(&fcm, false); err != nil || fcm.PushKeys != nil {
 		t.Errorf("fcm target kept push keys: %+v err=%v", fcm, err)
+	}
+}
+
+func TestIsAPNsToken(t *testing.T) {
+	for token, want := range map[string]bool{
+		"45cd71f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c":      true,  // 32 bytes, hex
+		"45CD71F0A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C":      true,  // upper-case hex
+		"dGVzdA:APA91bH-x_yZ12345678901234567890123456789012345678901234567890": false, // FCM
+		"https://push.example/endpoint":                                         false, // UnifiedPush endpoint
+		"abc":                                                                   false,
+		"45cd71f0a1b2c3d4e5f60718293a4b5":                                       false, // odd length
+	} {
+		if got := isAPNsToken(token); got != want {
+			t.Errorf("%q: got %v", token, got)
+		}
+	}
+}
+
+// An iPhone refreshing its token without naming a platform, for an account
+// last registered from Android, is switched to iOS: its APNs token mustn't
+// go to FCM.
+func TestTokenRefreshFromIPhoneSwitchesAndroidAccountToIOS(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	reg := registry.New(rdb)
+	ctx := context.Background()
+	const did = "did:plc:me"
+	if err := reg.Register(ctx, &registry.User{DID: did, DeviceToken: "fcm:APA91b-old", Platform: "android"}); err != nil {
+		t.Fatal(err)
+	}
+	h := New(reg, nil, nil, nil)
+	apns := strings.Repeat("45cd71f0", 8)
+	for _, body := range []string{
+		`{"deviceToken":"` + apns + `"}`,
+	} {
+		r := httptest.NewRequest("PUT", "/device-token", strings.NewReader(body))
+		r = r.WithContext(context.WithValue(r.Context(), authedDIDKey, did))
+		w := httptest.NewRecorder()
+		h.UpdateDeviceToken(w, r)
+		if w.Code != 200 {
+			t.Fatalf("status %d: %s", w.Code, w.Body)
+		}
+	}
+	u, err := reg.GetUser(ctx, did)
+	if err != nil || u.Platform != "ios" || u.DeviceToken != apns {
+		t.Fatalf("got %+v, %v", u, err)
+	}
+
+	// An Android client rotating its FCM token without a platform keeps
+	// working as before.
+	reg.Register(ctx, &registry.User{DID: did, DeviceToken: "fcm:APA91b-old", Platform: "android"})
+	r := httptest.NewRequest("PUT", "/device-token", strings.NewReader(`{"deviceToken":"fcm:APA91b-new"}`))
+	r = r.WithContext(context.WithValue(r.Context(), authedDIDKey, did))
+	h.UpdateDeviceToken(httptest.NewRecorder(), r)
+	if u, _ := reg.GetUser(ctx, did); u.Platform != "android" || u.DeviceToken != "fcm:APA91b-new" {
+		t.Fatalf("android rotation: %+v", u)
 	}
 }

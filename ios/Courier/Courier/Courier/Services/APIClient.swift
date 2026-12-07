@@ -78,7 +78,9 @@ actor APIClient {
     /// (default: the active one).
     func updateDeviceToken(token: String, sessionToken: String? = nil) async throws {
         var req = try makeRequest("/device-token", method: "PUT", sessionToken: sessionToken)
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["deviceToken": token])
+        // Name the platform: without it the server keeps the account's
+        // stored one, which is Android if the account last registered there.
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["deviceToken": token, "platform": "ios"])
         let (_, response) = try await session.data(for: req)
         try checkResponse(response)
     }
