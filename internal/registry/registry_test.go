@@ -3,7 +3,9 @@ package registry
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -146,5 +148,64 @@ func TestLegacyTokenIndexIsCleared(t *testing.T) {
 	}
 	if n, _ := r.rdb.Exists(ctx, legacyTokenKey("t")).Result(); n != 0 {
 		t.Fatal("legacy index left behind")
+	}
+}
+
+func TestReplaceNotificationFindsItAfterNewOnes(t *testing.T) {
+	r := testRegistry(t)
+	ctx := context.Background()
+	did := "did:plc:me"
+	r.StoreNotification(ctx, did, map[string]any{"uri": "at://a", "fromName": ""})
+	r.StoreNotification(ctx, did, map[string]any{"uri": "at://b"})
+	r.StoreNotification(ctx, did, map[string]any{"uri": "at://c"})
+	ok, err := r.ReplaceNotification(ctx, did, "at://a", map[string]any{"uri": "at://a", "fromName": "Alice"})
+	if err != nil || !ok {
+		t.Fatalf("replace: %v %v", ok, err)
+	}
+	raw, _ := r.FindNotification(ctx, did, "at://a")
+	if !strings.Contains(string(raw), "Alice") {
+		t.Fatalf("got %s", raw)
+	}
+	all, _ := r.GetNotifications(ctx, did)
+	if len(all) != 3 || !strings.Contains(string(all[0]), "at://c") {
+		t.Fatalf("order changed: %s", all)
+	}
+	if ok, _ := r.ReplaceNotification(ctx, did, "at://gone", map[string]any{"uri": "at://gone"}); ok {
+		t.Fatal("replaced one that isn't there")
+	}
+	if raw, _ := r.FindNotification(ctx, did, "at://gone"); raw != nil {
+		t.Fatal("found one that isn't there")
+	}
+}
+
+func TestDeleteNotificationByURI(t *testing.T) {
+	r := testRegistry(t)
+	ctx := context.Background()
+	did := "did:plc:me"
+	r.StoreNotification(ctx, did, map[string]any{"uri": "at://a"})
+	r.StoreNotification(ctx, did, map[string]any{"uri": "at://b"})
+	// Rewritten (filled in) after the app read it: still deleted.
+	r.ReplaceNotification(ctx, did, "at://a", map[string]any{"uri": "at://a", "fromName": "Alice"})
+	if err := r.DeleteNotification(ctx, did, "at://a"); err != nil {
+		t.Fatal(err)
+	}
+	all, _ := r.GetNotifications(ctx, did)
+	if len(all) != 1 || !strings.Contains(string(all[0]), "at://b") {
+		t.Fatalf("left %s", all)
+	}
+}
+
+func TestUnmarkKeepsAUserMarkedDuringTheSweep(t *testing.T) {
+	r := testRegistry(t)
+	ctx := context.Background()
+	r.MarkIncomplete(ctx, "did:plc:old")
+	time.Sleep(5 * time.Millisecond)
+	started := time.Now()
+	time.Sleep(5 * time.Millisecond)
+	r.MarkIncomplete(ctx, "did:plc:new")
+	r.UnmarkIncomplete(ctx, "did:plc:old", started)
+	r.UnmarkIncomplete(ctx, "did:plc:new", started)
+	if users, _ := r.IncompleteUsers(ctx); len(users) != 1 || users[0] != "did:plc:new" {
+		t.Fatalf("marked: %v", users)
 	}
 }

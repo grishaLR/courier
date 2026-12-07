@@ -117,6 +117,15 @@ func main() {
 		actionCounts = counts.New(rdb, services, u)
 	}
 	linkResolver.SlingshotURL = slingshotURL
+	// Fill in notifications stored without some details (a service was
+	// down) once it's back.
+	go func() {
+		d := hydrateDeps{hyd: hyd, lr: linkResolver, reg: reg}
+		for range time.Tick(sweepEvery) {
+			sweepIncomplete(rdb, d)
+		}
+	}()
+
 	// Accounts each user blocked on Bluesky: their notifications are dropped
 	// on every app.
 	blockStore := blocks.New(rdb, linkResolver.PDS, netguard.NewClient(15*time.Second))
@@ -332,7 +341,7 @@ func main() {
 			ectx, cancel := context.WithTimeout(ctx, enrichBudget)
 			enriched := enrichNotification(ectx, notif, profile, nil, linkResolver, reg, actionCounts)
 			cancel()
-			reg.StoreNotification(ctx, did, enriched)
+			storeNotification(reg, did, enriched)
 			log.Printf("📬 bsky %s from %s → %s", notif.Type, notif.FromDID, did)
 			notifHub.Broadcast(did, enriched)
 			if time.Since(it.IndexedAt) > staleAfter {
@@ -399,7 +408,7 @@ func main() {
 		enriched := enrichNotification(ectx, notif, nil, hyd, linkResolver, reg, actionCounts)
 		cancel()
 
-		reg.StoreNotification(context.Background(), did, enriched)
+		storeNotification(reg, did, enriched)
 
 		log.Printf("📬 %s [%s] from %s → %s", notif.Type, notif.Collection, notif.FromDID, did)
 
@@ -453,7 +462,7 @@ func main() {
 			}
 		}
 
-		reg.StoreNotification(context.Background(), did, enriched)
+		storeNotification(reg, did, enriched)
 
 		log.Printf("📬 %s [%s] from %s → %s", notif.Type, notif.Collection, notif.FromDID, did)
 
@@ -1172,6 +1181,9 @@ func main() {
 		r.Get("/notifications/{did}", h.GetNotifications)
 		r.Delete("/notifications", h.ClearNotifications)
 		r.Post("/notifications/delete", h.DeleteNotification)
+		r.With(httprate.Limit(30, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+			return handlers.AuthedDID(r), nil
+		}))).Post("/notifications/hydrate", hydrateHandler(hydrateDeps{hyd: hyd, lr: linkResolver, reg: reg}))
 		r.With(httprate.Limit(5, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
 			return handlers.AuthedDID(r), nil
 		}))).Post("/notifications/test", testPush)
@@ -1518,6 +1530,9 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 	if n.FromName != "" {
 		name = n.FromName
 	}
+	if name == "" {
+		name = "Someone" // their profile couldn't be fetched
+	}
 
 	appLabel := pushAppName(n)
 
@@ -1629,6 +1644,9 @@ type EnrichedNotification struct {
 	// Count is how many people (this one included) did the same to the
 	// subject, when known; see addCount.
 	Count int `json:"count,omitempty"`
+	// Incomplete names details a service failed to give ("profile",
+	// "text"); see hydrate.go.
+	Incomplete []string `json:"incomplete,omitempty"`
 }
 
 // enrichBudget is the most enrichment may delay a push. Whatever isn't
@@ -1650,11 +1668,17 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
 	}
 	var wg sync.WaitGroup
+	// What a failed or slow service left out, for the sweep or the app's
+	// "Load details" to fill in; not what doesn't exist (a deleted post,
+	// a taken-down profile).
+	var profileMissing, textMissing bool
 	if profile == nil && hyd != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			profile, _ = hyd.GetProfile(ctx, notif.FromDID)
+			p, err := hyd.GetProfile(ctx, notif.FromDID)
+			profile = p
+			profileMissing = p == nil && svc.Unreachable(err)
 		}()
 	}
 	var subjectText, deepLink string
@@ -1706,7 +1730,8 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				subjectText = lr.FetchRecordText(ctx, textURI)
+				text, err := lr.FetchRecordTextErr(ctx, textURI)
+				subjectText, textMissing = text, err != nil
 			}()
 		}
 	}
@@ -1752,6 +1777,12 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 	}
 	e.SubjectText = subjectText
 	e.DeepLink = deepLink
+	if profileMissing {
+		e.Incomplete = append(e.Incomplete, missingProfile)
+	}
+	if textMissing {
+		e.Incomplete = append(e.Incomplete, missingText)
+	}
 	addCount(ctx, ac, notif, e)
 	return e
 }

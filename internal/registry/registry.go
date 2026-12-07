@@ -406,29 +406,103 @@ func (r *Registry) GetNotifications(ctx context.Context, did string) ([]json.Raw
 	return result, nil
 }
 
+// incompleteKey holds the users with notifications missing details (a
+// service was down when they arrived), for the sweep to fill in: a sorted
+// set scored by when each was last marked, in ms.
+const incompleteKey = "notifs_incomplete"
+
+// MarkIncomplete notes that did has a notification missing details.
+func (r *Registry) MarkIncomplete(ctx context.Context, did string) error {
+	return r.rdb.ZAdd(ctx, incompleteKey, redis.Z{Score: float64(time.Now().UnixMilli()), Member: did}).Err()
+}
+
+// IncompleteUsers lists users with notifications missing details.
+func (r *Registry) IncompleteUsers(ctx context.Context) ([]string, error) {
+	return r.rdb.ZRange(ctx, incompleteKey, 0, -1).Result()
+}
+
+// unmarkScript removes a user unless they were marked at or after ARGV[2].
+var unmarkScript = redis.NewScript(`
+local score = redis.call('ZSCORE', KEYS[1], ARGV[1])
+if score and tonumber(score) < tonumber(ARGV[2]) then
+  return redis.call('ZREM', KEYS[1], ARGV[1])
+end
+return 0
+`)
+
+// UnmarkIncomplete drops did from the users to fill in, unless they were
+// marked again after since (a notification stored while the sweep read
+// their inbox keeps its mark).
+func (r *Registry) UnmarkIncomplete(ctx context.Context, did string, since time.Time) error {
+	return unmarkScript.Run(ctx, r.rdb, []string{incompleteKey}, did, since.UnixMilli()).Err()
+}
+
+// FindNotification returns did's stored notification with this URI, or nil.
+func (r *Registry) FindNotification(ctx context.Context, did, uri string) (json.RawMessage, error) {
+	vals, err := r.GetNotifications(ctx, did)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range vals {
+		var n struct {
+			URI string `json:"uri"`
+		}
+		if json.Unmarshal(v, &n) == nil && n.URI == uri {
+			return v, nil
+		}
+	}
+	return nil, nil
+}
+
+// replaceScript swaps the stored notification whose uri is ARGV[1] for
+// ARGV[2], wherever it now sits (new ones may have been pushed in front).
+var replaceScript = redis.NewScript(`
+local vals = redis.call('LRANGE', KEYS[1], 0, -1)
+for i, v in ipairs(vals) do
+  local ok, n = pcall(cjson.decode, v)
+  if ok and type(n) == 'table' and n.uri == ARGV[1] then
+    redis.call('LSET', KEYS[1], i - 1, ARGV[2])
+    return 1
+  end
+end
+return 0
+`)
+
+// ReplaceNotification stores notif in place of did's notification with
+// this URI. It reports whether that notification was still there.
+func (r *Registry) ReplaceNotification(ctx context.Context, did, uri string, notif interface{}) (bool, error) {
+	data, err := json.Marshal(notif)
+	if err != nil {
+		return false, err
+	}
+	n, err := replaceScript.Run(ctx, r.rdb, []string{notifKey(did)}, uri, string(data)).Int()
+	return n == 1, err
+}
+
 // ClearNotifications removes all stored notifications for a user.
 func (r *Registry) ClearNotifications(ctx context.Context, did string) error {
 	return r.rdb.Del(ctx, notifKey(did)).Err()
 }
 
+// deleteScript removes the notification whose uri is ARGV[1], found and
+// removed in one step, so a fill-in rewriting it meanwhile can't undo the
+// delete.
+var deleteScript = redis.NewScript(`
+local vals = redis.call('LRANGE', KEYS[1], 0, -1)
+for i, v in ipairs(vals) do
+  local ok, n = pcall(cjson.decode, v)
+  if ok and type(n) == 'table' and n.uri == ARGV[1] then
+    redis.call('LSET', KEYS[1], i - 1, '__deleted__')
+    redis.call('LREM', KEYS[1], 1, '__deleted__')
+    return 1
+  end
+end
+return 0
+`)
+
 // DeleteNotification removes a specific notification by its URI from the user's list.
 func (r *Registry) DeleteNotification(ctx context.Context, did string, uri string) error {
-	key := notifKey(did)
-	vals, err := r.rdb.LRange(ctx, key, 0, -1).Result()
-	if err != nil {
-		return err
-	}
-	for _, v := range vals {
-		var notif struct {
-			URI       string `json:"uri"`
-			CreatedAt string `json:"createdAt"`
-		}
-		if json.Unmarshal([]byte(v), &notif) == nil && notif.URI == uri {
-			r.rdb.LRem(ctx, key, 1, v)
-			return nil
-		}
-	}
-	return nil
+	return deleteScript.Run(ctx, r.rdb, []string{notifKey(did)}, uri).Err()
 }
 
 // SaveCursor persists the Jetstream cursor.
