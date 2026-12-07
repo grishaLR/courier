@@ -51,10 +51,21 @@ type StatusError struct {
 
 func (e *StatusError) Error() string { return fmt.Sprintf("status %d: %.200s", e.Code, e.Body) }
 
-// IsNotFound reports whether err is a 404 or a 400 (atproto's RecordNotFound).
+// IsNotFound reports whether err says the thing asked for doesn't exist: a
+// 404, or a 400 carrying atproto's RecordNotFound. Other 400s (a bad
+// request) aren't: a fallback may still answer.
 func IsNotFound(err error) bool {
 	var se *StatusError
-	return errors.As(err, &se) && (se.Code == http.StatusNotFound || se.Code == http.StatusBadRequest)
+	if !errors.As(err, &se) {
+		return false
+	}
+	if se.Code == http.StatusNotFound {
+		return true
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	return se.Code == http.StatusBadRequest && json.Unmarshal([]byte(se.Body), &body) == nil && body.Error == "RecordNotFound"
 }
 
 // Config tunes the client. Zero values take the defaults.
@@ -138,6 +149,7 @@ func (c *Client) Get(ctx context.Context, service, rawURL string) ([]byte, error
 	}
 
 	parent := ctx
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -150,9 +162,7 @@ func (c *Client) Get(ctx context.Context, service, rawURL string) ([]byte, error
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if parent.Err() != nil {
-			// The caller gave up (or ran out of its own budget): that
-			// says nothing about the service.
+		if c.noVerdict(parent, start) {
 			b.release()
 			return nil, err
 		}
@@ -162,7 +172,7 @@ func (c *Client) Get(ctx context.Context, service, rawURL string) ([]byte, error
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, c.cfg.MaxBody+1))
 	if err != nil {
-		if parent.Err() != nil {
+		if c.noVerdict(parent, start) {
 			b.release()
 		} else {
 			b.done(c.cfg, err)
@@ -184,6 +194,22 @@ func (c *Client) Get(ctx context.Context, service, rawURL string) ([]byte, error
 	}
 	b.done(c.cfg, nil)
 	return body, nil
+}
+
+// noVerdict reports whether a failed call says nothing about the service:
+// the caller canceled it, or the caller's own deadline cut it short before
+// it had waited long. A caller deadline that ran out after a real wait
+// (min(1s, half the time limit)) counts: callers with short budgets, like
+// enrichment, would otherwise never let a hanging service open its breaker.
+func (c *Client) noVerdict(parent context.Context, start time.Time) bool {
+	switch {
+	case parent.Err() == nil:
+		return false
+	case errors.Is(parent.Err(), context.DeadlineExceeded):
+		return time.Since(start) < min(time.Second, c.cfg.Timeout/2)
+	default:
+		return true
+	}
 }
 
 // GetJSON fetches rawURL from service and decodes the body into out.
@@ -211,15 +237,38 @@ func First(ctx context.Context, attempts ...func(context.Context) error) error {
 	return err
 }
 
+// maxBreakers caps the per-host breakers: whoever controls a DID picks its
+// did:web host (and PDS), so the set of hosts is open-ended.
+const maxBreakers = 5000
+
 func (c *Client) breaker(k string) *breaker {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	b := c.breakers[k]
 	if b == nil {
+		if len(c.breakers) >= maxBreakers {
+			c.pruneLocked()
+		}
 		b = &breaker{}
 		c.breakers[k] = b
 	}
 	return b
+}
+
+// pruneLocked drops per-host breakers that are closed and idle: they hold
+// no state worth keeping. Open ones stay, so a down host is still skipped.
+func (c *Client) pruneLocked() {
+	for k, b := range c.breakers {
+		if !strings.Contains(k, ":") {
+			continue
+		}
+		b.mu.Lock()
+		idle := b.openUntil.IsZero() && !b.trial
+		b.mu.Unlock()
+		if idle {
+			delete(c.breakers, k)
+		}
+	}
 }
 
 // Health is one service's state, for /status.

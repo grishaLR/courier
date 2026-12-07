@@ -45,14 +45,21 @@ func (h *Hydrator) GetProfile(ctx context.Context, did string) (*ActorProfile, e
 		return nil, err
 	}
 
-	// Cache with 4hr TTL
+	// Cache with 4hr TTL. Written together, and outside the caller's
+	// budget: a hash saved without its expiry would never refresh, and a
+	// fetch that finished just inside the budget is worth keeping.
 	key := cacheKey(did)
-	h.rdb.HSet(ctx, key, map[string]interface{}{
-		"displayName": profile.DisplayName,
-		"avatar":      profile.Avatar,
-		"handle":      profile.Handle,
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	h.rdb.TxPipelined(wctx, func(p redis.Pipeliner) error {
+		p.HSet(wctx, key, map[string]interface{}{
+			"displayName": profile.DisplayName,
+			"avatar":      profile.Avatar,
+			"handle":      profile.Handle,
+		})
+		p.Expire(wctx, key, 4*time.Hour)
+		return nil
 	})
-	h.rdb.Expire(ctx, key, 4*time.Hour)
 
 	return profile, nil
 }

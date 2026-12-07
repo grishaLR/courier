@@ -42,7 +42,11 @@ func TestEnrichmentIsBoundedBySlowServices(t *testing.T) {
 		t.Fatalf("got %+v, want the notification without a profile", e)
 	}
 	// The caller running out of time isn't the service's fault.
-	if h := services.Health(); len(h) == 1 && h[0].Failures != 0 {
-		t.Fatalf("health %+v: a budget cut-off counted as a failure", h)
+	h := services.Health()
+	if len(h) != 1 || h[0].Name != svc.AppView {
+		t.Fatalf("health %+v, want the AppView's", h)
+	}
+	if h[0].Failures != 0 {
+		t.Fatalf("health %+v: a short budget cut-off counted as a failure", h)
 	}
 }

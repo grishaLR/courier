@@ -3,6 +3,7 @@ package svc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -215,5 +216,75 @@ func TestFirstFallsThrough(t *testing.T) {
 	err = First(context.Background(), func(context.Context) error { return errors.New("x") })
 	if err == nil || err.Error() != "x" {
 		t.Fatalf("err %v, want the last attempt's", err)
+	}
+}
+
+// A service that hangs opens its breaker even when every caller has a
+// budget shorter than the call's own limit (enrichment's 1.5s vs 3s).
+func TestHangsUnderCallerBudgetOpenTheBreaker(t *testing.T) {
+	s := newServer(t)
+	s.delay.Store(int64(10 * time.Second))
+	c := New(Config{HTTP: s.Client()}) // 3s per call
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			defer cancel()
+			c.Get(ctx, Slingshot, s.URL)
+		}()
+	}
+	wg.Wait()
+	if h := c.Health(); len(h) != 1 || !h[0].Open {
+		t.Fatalf("health %+v, want open", h)
+	}
+}
+
+// A caller that cancels says nothing about the service, however long it waited.
+func TestCancelIsNoVerdict(t *testing.T) {
+	s := newServer(t)
+	s.delay.Store(int64(time.Second))
+	c := newClient(s, &clock{now: time.Unix(0, 0)})
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(150*time.Millisecond, cancel)
+	c.Get(ctx, AppView, s.URL)
+	if h := c.Health(); len(h) != 1 || h[0].Failures != 0 {
+		t.Fatalf("health %+v", h)
+	}
+}
+
+func TestOnlyRecordNotFoundIsNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		body string
+		want bool
+	}{
+		{404, "", true},
+		{400, `{"error":"RecordNotFound","message":"x"}`, true},
+		{400, `{"error":"InvalidRequest"}`, false},
+		{400, "bad", false},
+		{500, `{"error":"RecordNotFound"}`, false},
+	} {
+		if got := IsNotFound(&StatusError{Code: tc.code, Body: tc.body}); got != tc.want {
+			t.Errorf("%d %s: got %v", tc.code, tc.body, got)
+		}
+	}
+}
+
+func TestIdleHostBreakersArePruned(t *testing.T) {
+	c := New(Config{})
+	c.breaker(PDS+":down.example").done(c.cfg, nil)
+	down := c.breaker(PDS + ":down.example")
+	down.openUntil = time.Now().Add(time.Hour)
+	for i := range maxBreakers + 10 {
+		c.breaker(fmt.Sprintf("%s:h%d.example", PDS, i))
+	}
+	c.mu.Lock()
+	n := len(c.breakers)
+	_, kept := c.breakers[PDS+":down.example"]
+	c.mu.Unlock()
+	if n > maxBreakers || !kept {
+		t.Fatalf("%d breakers, open one kept: %v", n, kept)
 	}
 }

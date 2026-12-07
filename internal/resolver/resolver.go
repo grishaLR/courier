@@ -334,7 +334,7 @@ func (r *Resolver) resolveTangledRepoName(ctx context.Context, repoURI string) s
 	name := extractJSONString(record, "name")
 	if name != "" {
 		// Cache for 24h
-		r.rdb.Set(ctx, cacheKey, name, 24*time.Hour)
+		r.cacheSet(ctx, cacheKey, name, 24*time.Hour)
 	}
 	return name
 }
@@ -639,7 +639,7 @@ func (r *Resolver) resolvePDS(ctx context.Context, did string) string {
 			r.pdsMu.Lock()
 			r.pdsCache[did] = entry.ServiceEndpoint
 			r.pdsMu.Unlock()
-			r.rdb.Set(ctx, cacheKey, entry.ServiceEndpoint, 24*time.Hour)
+			r.cacheSet(ctx, cacheKey, entry.ServiceEndpoint, 24*time.Hour)
 			return entry.ServiceEndpoint
 		}
 	}
@@ -663,9 +663,17 @@ func (r *Resolver) resolveHandle(ctx context.Context, did string) string {
 	}
 
 	if result.Handle != "" {
-		r.rdb.Set(ctx, cacheKey, result.Handle, 4*time.Hour)
+		r.cacheSet(ctx, cacheKey, result.Handle, 4*time.Hour)
 	}
 	return result.Handle
+}
+
+// cacheSet writes a looked-up value outside the caller's budget, so a
+// lookup that finished just inside it isn't lost.
+func (r *Resolver) cacheSet(ctx context.Context, key, value string, ttl time.Duration) {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	r.rdb.Set(wctx, key, value, ttl)
 }
 
 // extractJSONString extracts a nested string value from a map.
