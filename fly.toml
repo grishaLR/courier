@@ -13,6 +13,7 @@ primary_region = 'iad'
 [env]
   PORT = "8080"
   SPACEDUST_URL = "wss://spacedust.microcosm.blue/subscribe"
+  SLINGSHOT_URL = "https://slingshot.microcosm.blue"
   BSKY_API_URL = "https://public.api.bsky.app"
   USE_SPACEDUST = "true"
   APNS_BUNDLE_ID = "social.courier.app"

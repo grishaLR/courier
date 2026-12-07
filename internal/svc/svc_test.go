@@ -292,3 +292,15 @@ func TestIdleHostBreakersArePruned(t *testing.T) {
 		t.Fatalf("%d breakers, open one kept: %v", n, kept)
 	}
 }
+
+func TestPerServiceTimeout(t *testing.T) {
+	s := newServer(t)
+	s.delay.Store(int64(300 * time.Millisecond))
+	c := New(Config{HTTP: s.Client(), Timeout: time.Second, Timeouts: map[string]time.Duration{Slingshot: 50 * time.Millisecond}})
+	if _, err := c.Get(context.Background(), Slingshot, s.URL); err == nil {
+		t.Fatal("slingshot: no timeout")
+	}
+	if _, err := c.Get(context.Background(), AppView, s.URL); err != nil {
+		t.Fatalf("appview: %v", err)
+	}
+}

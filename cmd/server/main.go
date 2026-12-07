@@ -100,8 +100,16 @@ func main() {
 	// limits, a size cap, and a breaker per service so one that's down is
 	// skipped instead of slowing every push.
 	services := svc.New(svc.Config{})
+	// Slingshot (microcosm) caches records and identities: tried before
+	// PLC and PDSes, and after Bluesky's API for profiles. "off" skips it.
+	slingshotURL := env("SLINGSHOT_URL", "https://slingshot.microcosm.blue")
+	if slingshotURL == "off" {
+		slingshotURL = ""
+	}
 	hyd := hydrator.New(rdb, bskyAPIURL, services)
+	hyd.SlingshotURL = slingshotURL
 	linkResolver := resolver.New(rdb, services)
+	linkResolver.SlingshotURL = slingshotURL
 	// Accounts each user blocked on Bluesky: their notifications are dropped
 	// on every app.
 	blockStore := blocks.New(rdb, linkResolver.PDS, netguard.NewClient(15*time.Second))
@@ -183,6 +191,7 @@ func main() {
 
 	// Blog subscription manager
 	subMgr := subscriptions.New(rdb)
+	subMgr.ResolvePDS = linkResolver.PDS
 	if err := subMgr.RebuildFromRedis(ctx, watchedDIDs); err != nil {
 		log.Printf("subscriptions: rebuild error: %v", err)
 	}

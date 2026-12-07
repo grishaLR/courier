@@ -72,6 +72,9 @@ func IsNotFound(err error) bool {
 type Config struct {
 	// Timeout per call. Default 3s.
 	Timeout time.Duration
+	// Timeouts overrides Timeout for some services. Default: Slingshot
+	// 1s, since it's tried before a fallback within one budget.
+	Timeouts map[string]time.Duration
 	// MaxBody is the most read from one response. Default 2 MiB.
 	MaxBody int64
 	// FailuresToOpen is how many failures in a row open a breaker.
@@ -101,6 +104,9 @@ type Client struct {
 func New(cfg Config) *Client {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 3 * time.Second
+	}
+	if cfg.Timeouts == nil {
+		cfg.Timeouts = map[string]time.Duration{Slingshot: time.Second}
 	}
 	if cfg.MaxBody <= 0 {
 		cfg.MaxBody = 2 << 20
@@ -150,7 +156,11 @@ func (c *Client) Get(ctx context.Context, service, rawURL string) ([]byte, error
 
 	parent := ctx
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
+	limit := c.cfg.Timeout
+	if t, ok := c.cfg.Timeouts[service]; ok {
+		limit = t
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -162,7 +172,7 @@ func (c *Client) Get(ctx context.Context, service, rawURL string) ([]byte, error
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if c.noVerdict(parent, start) {
+		if c.noVerdict(parent, start, limit) {
 			b.release()
 			return nil, err
 		}
@@ -172,7 +182,7 @@ func (c *Client) Get(ctx context.Context, service, rawURL string) ([]byte, error
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, c.cfg.MaxBody+1))
 	if err != nil {
-		if c.noVerdict(parent, start) {
+		if c.noVerdict(parent, start, limit) {
 			b.release()
 		} else {
 			b.done(c.cfg, err)
@@ -201,12 +211,12 @@ func (c *Client) Get(ctx context.Context, service, rawURL string) ([]byte, error
 // it had waited long. A caller deadline that ran out after a real wait
 // (min(1s, half the time limit)) counts: callers with short budgets, like
 // enrichment, would otherwise never let a hanging service open its breaker.
-func (c *Client) noVerdict(parent context.Context, start time.Time) bool {
+func (c *Client) noVerdict(parent context.Context, start time.Time, limit time.Duration) bool {
 	switch {
 	case parent.Err() == nil:
 		return false
 	case errors.Is(parent.Err(), context.DeadlineExceeded):
-		return time.Since(start) < min(time.Second, c.cfg.Timeout/2)
+		return time.Since(start) < min(time.Second, limit/2)
 	default:
 		return true
 	}
