@@ -33,6 +33,30 @@ func TestStale(t *testing.T) {
 	}
 }
 
+func TestArchival(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	rec := func(field, ts string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{field: ts})
+		return b
+	}
+	cases := []struct {
+		name   string
+		record json.RawMessage
+		want   bool
+	}{
+		{"an hour old: kept, not pushed", rec("createdAt", "2026-12-06T11:00:00Z"), false},
+		{"imported 2007 post", rec("publishedAt", "2007-07-02T00:00:00Z"), true},
+		{"two days old", rec("createdAt", "2026-12-04T11:00:00Z"), true},
+		{"no time", rec("text", "hi"), false},
+		{"no record", nil, false},
+	}
+	for _, c := range cases {
+		if got := archival(&classifier.Notification{Record: c.record}, now); got != c.want {
+			t.Errorf("%s: archival = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 func TestQuietPush(t *testing.T) {
 	for _, typ := range []classifier.NotificationType{classifier.Like, classifier.Follow, classifier.Repost} {
 		if !quietPush(typ) {

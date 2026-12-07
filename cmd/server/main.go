@@ -311,6 +311,10 @@ func main() {
 			log.Printf("🔍 dedup: skipping %s for %s", notif.URI, did)
 			return // another machine already processed this
 		}
+		if archival(notif, time.Now()) {
+			log.Printf("🔍 archival: dropping %s from %s", notif.URI, notif.FromDID)
+			return
+		}
 
 		// Moderation check — drop notifications from labeled bad actors
 		if !mod.Check(context.Background(), notif.FromDID) {
@@ -360,6 +364,9 @@ func main() {
 		dedupKey := fmt.Sprintf("dedup:%s:%s", did, notif.URI)
 		if !rdb.SetNX(context.Background(), dedupKey, "1", 60*time.Second).Val() {
 			return
+		}
+		if archival(notif, time.Now()) {
+			return // an imported back catalogue: not news
 		}
 
 		if !mod.Check(context.Background(), notif.FromDID) {
@@ -1063,6 +1070,17 @@ func recordTime(record json.RawMessage) (t time.Time, ok bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+// archiveAfter is how old a record can be and still be a notification at
+// all. Older ones (a blog importing its back catalogue, a backfill) would
+// otherwise push the user's real notifications out of their history.
+const archiveAfter = 24 * time.Hour
+
+// archival reports whether a notification is too old to keep.
+func archival(notif *classifier.Notification, now time.Time) bool {
+	t, ok := recordTime(notif.Record)
+	return ok && now.Sub(t) > archiveAfter
 }
 
 // stale reports whether a notification is too old to push.
