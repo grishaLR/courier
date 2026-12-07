@@ -448,6 +448,14 @@ func main() {
 			log.Printf("⚠️ notif queue full, dropping %s for %s", notif.URI, notif.ForDID)
 		}
 	}
+	// enqueueWait waits for queue space instead of dropping: for a replay,
+	// which arrives far faster than live traffic and can't be fetched again.
+	enqueueWait := func(ctx context.Context, notif *classifier.Notification) {
+		select {
+		case notifQueue <- notifJob{notif: notif}:
+		case <-ctx.Done():
+		}
+	}
 
 	// Blog post notification processing — when a subscribed author publishes a new document
 	processBlogPost := func(event *jetstream.Event, platform string) {
@@ -519,22 +527,23 @@ func main() {
 		}
 	}
 
-	// classifyForWatched finds which watched users a commit is for and
-	// queues a notification for each.
-	classifyForWatched := func(event *jetstream.Event) {
-		didMu.RLock()
-		defer didMu.RUnlock()
-
-		if didSet[event.Did] {
-			return // skip own writes
-		}
-
-		for did := range didSet {
-			notif := classifier.Classify(event, did)
-			if notif == nil {
-				continue
+	// classifyForWatched queues a notification for every watched user a
+	// commit is for. It skips only a user's own writes, as Spacedust does,
+	// so one Courier user acting on another's content still notifies them.
+	// With wait set (a standby replaying an outage) it waits for queue space
+	// instead of dropping, until ctx is done.
+	classifyForWatched := func(ctx context.Context, event *jetstream.Event, wait bool) {
+		notifs := classifier.ClassifyWatched(event, func(did string) bool {
+			didMu.RLock()
+			defer didMu.RUnlock()
+			return didSet[did]
+		})
+		for _, notif := range notifs {
+			if wait {
+				enqueueWait(ctx, notif)
+			} else {
+				enqueue(notif, nil)
 			}
-			enqueue(notif, nil)
 		}
 	}
 
@@ -572,7 +581,7 @@ func main() {
 
 		// Scan all watched users to find who this event targets.
 		// In hybrid mode this only runs for non-bsky collections (bsky filtered above).
-		classifyForWatched(event)
+		classifyForWatched(ctx, event, false)
 	}
 
 	// Spacedust event handler
@@ -642,16 +651,19 @@ func main() {
 		// collections only Spacedust was reading, replaying from the moment
 		// it dropped so the outage leaves no gap. Events it overlaps with
 		// Spacedust on either side are deduplicated downstream.
-		if standby := standbyCollections(registry.SpacedustSources(), jsCols); len(standby) > 0 {
+		standby := standbyCollections(sdClient.Sources(), jsCols)
+		if len(standby) == 0 {
+			log.Println("failover: no Jetstream standby (every Spacedust collection is already on Jetstream)")
+		} else {
 			sdFailover = &failover.Supervisor{
 				Name:    "spacedust",
 				Primary: sdClient.Health,
 				Start: func(since time.Time) func() {
-					sctx, stop := context.WithCancel(ctx)
+					sctx, cancel := context.WithCancel(ctx)
 					fb := jetstream.NewClient(jetstreamURLs, nil,
 						func(e *jetstream.Event) {
 							if e.Commit != nil {
-								classifyForWatched(e)
+								classifyForWatched(sctx, e, true)
 							}
 						},
 						jetstream.WithName("jetstream-standby"),
@@ -659,11 +671,17 @@ func main() {
 						jetstream.WithCursor(since.UnixMicro()),
 						jetstream.WithIdleTimeout(5*time.Minute),
 					)
-					go fb.Run(sctx)
-					return stop
+					done := make(chan struct{})
+					go func() { fb.Run(sctx); close(done) }()
+					// Wait for it to finish, so a quick stop and start
+					// never runs two standbys.
+					return func() { cancel(); <-done }
 				},
 			}
-			log.Printf("failover: Jetstream standby covers %d collections if Spacedust goes down", len(standby))
+			// Covers Spacedust disconnecting, not a Spacedust that stays
+			// connected but stops sending: a filtered stream can be quiet
+			// for a long time, so silence alone isn't a reliable sign yet.
+			log.Printf("failover: Jetstream standby covers %d collections if Spacedust disconnects", len(standby))
 		}
 	} else {
 		var clientOpts []jetstream.Option

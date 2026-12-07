@@ -5,6 +5,10 @@
 // down for DownAfter, a Jetstream subscription to the same collections starts
 // from shortly before Spacedust dropped (Jetstream can replay), so the outage
 // leaves no gap. Events seen twice are deduplicated by the caller.
+//
+// It acts on disconnects only. A primary that stays connected but stops
+// delivering isn't noticed, since a filtered subscription can be quiet for a
+// long time without anything being wrong.
 package failover
 
 import (
@@ -22,7 +26,7 @@ type Supervisor struct {
 	// Primary reports the primary subscription's health.
 	Primary func() wsloop.Health
 	// Start starts the standby, replaying from since, and returns a
-	// function that stops it.
+	// function that stops it and waits for it to finish.
 	Start func(since time.Time) (stop func())
 	// DownAfter is how long the primary must be down before the standby
 	// starts. Default 2m.
@@ -39,16 +43,8 @@ type Supervisor struct {
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 
-	mu      sync.Mutex
-	stop    func()
-	started time.Time
-}
-
-// Active reports whether the standby is running, and since when.
-func (s *Supervisor) Active() (bool, time.Time) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.stop != nil, s.started
+	mu   sync.Mutex
+	stop func()
 }
 
 // Run ticks every interval until done is closed, then stops the standby.
@@ -88,14 +84,12 @@ func (s *Supervisor) Tick() {
 		log.Printf("failover: %s down since %s; starting standby from %s",
 			s.Name, h.DownSince.UTC().Format(time.RFC3339), since.UTC().Format(time.RFC3339))
 		s.stop = s.Start(since)
-		s.started = now
 
 	case s.stop != nil && h.Connected && now.Sub(h.ConnectedSince) >= s.upAfter():
 		log.Printf("failover: %s back since %s; stopping standby",
 			s.Name, h.ConnectedSince.UTC().Format(time.RFC3339))
 		s.stop()
 		s.stop = nil
-		s.started = time.Time{}
 	}
 }
 

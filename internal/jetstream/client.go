@@ -133,7 +133,7 @@ func (c *Client) Run(ctx context.Context) error {
 func (c *Client) handle(msg []byte) {
 	var event Event
 	if err := json.Unmarshal(msg, &event); err != nil {
-		log.Printf("jetstream: unmarshal error: %v", err)
+		log.Printf("%s: unmarshal error: %v", c.name, err)
 		return
 	}
 	// Replayed events after a reconnect are older than the cursor; keep

@@ -50,9 +50,6 @@ func TestStartsAfterDownAfterAndReplaysFromDrop(t *testing.T) {
 	if want := drop.Add(-time.Minute); len(h.starts) != 1 || !h.starts[0].Equal(want) {
 		t.Fatalf("starts = %v, want one from %v (a minute before the drop)", h.starts, want)
 	}
-	if active, _ := h.s.Active(); !active {
-		t.Fatal("not active after starting")
-	}
 
 	// Further ticks while down don't start it again.
 	h.now = h.now.Add(time.Minute)
@@ -88,9 +85,6 @@ func TestStopsOnlyAfterPrimaryIsBackForUpAfter(t *testing.T) {
 	h.s.Tick()
 	if h.stopped != 1 {
 		t.Fatalf("stopped %d times, want 1", h.stopped)
-	}
-	if active, _ := h.s.Active(); active {
-		t.Fatal("still active after stopping")
 	}
 }
 
