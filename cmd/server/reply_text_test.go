@@ -99,3 +99,52 @@ func TestLikeStillShowsYourPost(t *testing.T) {
 		t.Fatalf("got %q", e.SubjectText)
 	}
 }
+
+// Other apps' comments keep showing what was commented on.
+func TestTangledCommentKeepsTheSubjectPreview(t *testing.T) {
+	lr, _ := textResolver(t)
+	n := reply("")
+	n.Collection = "sh.tangled.repo.issue.comment"
+	n.URI = "at://did:plc:them/sh.tangled.repo.issue.comment/c1"
+	n.SubjectURI = "at://did:plc:me/sh.tangled.repo.issue/i1"
+	if e := enrichNotification(context.Background(), n, nil, nil, lr, nil); e.SubjectText != "yours" {
+		t.Fatalf("got %q", e.SubjectText)
+	}
+}
+
+// An image-only reply came with its record: it has no text, and fetching
+// it again won't change that.
+func TestTextlessReplyIsNotFetchedAgain(t *testing.T) {
+	lr, fetches := textResolver(t)
+	e := enrichNotification(context.Background(), reply(`{"text":"","embed":{"$type":"app.bsky.embed.images"}}`), nil, nil, lr, nil)
+	if e.SubjectText != "" || fetches.Load() != 0 {
+		t.Fatalf("text %q, %d fetches", e.SubjectText, fetches.Load())
+	}
+}
+
+// Tapping a reply, quote or mention opens their post, including a
+// Spacedust mention whose subject is a DID rather than a post.
+func TestBlueskyPostsOpenTheirPost(t *testing.T) {
+	lr, _ := textResolver(t)
+	for _, tc := range []struct {
+		typ     classifier.NotificationType
+		subject string
+	}{
+		{classifier.Reply, "at://did:plc:me/app.bsky.feed.post/p1"},
+		{classifier.Quote, "at://did:plc:me/app.bsky.feed.post/p1"},
+		{classifier.Mention, "did:plc:me"},
+	} {
+		n := reply(`{"text":"hi"}`)
+		n.Type, n.SubjectURI = tc.typ, tc.subject
+		e := enrichNotification(context.Background(), n, nil, nil, lr, nil)
+		if !strings.HasSuffix(e.DeepLink, "/post/r1") {
+			t.Errorf("%s: deep link %q", tc.typ, e.DeepLink)
+		}
+	}
+	// A like still opens your post.
+	n := reply("")
+	n.Type, n.Collection, n.URI = classifier.Like, "app.bsky.feed.like", "at://did:plc:them/app.bsky.feed.like/l1"
+	if e := enrichNotification(context.Background(), n, nil, nil, lr, nil); !strings.HasSuffix(e.DeepLink, "/post/p1") {
+		t.Errorf("like: deep link %q", e.DeepLink)
+	}
+}
