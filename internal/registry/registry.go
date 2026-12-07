@@ -54,6 +54,7 @@ func appPrefsKey(did string) string      { return "app_prefs:" + did }
 func preferredAppsKey(did string) string { return "preferred_apps:" + did }
 func pinnedAppsKey(did string) string    { return "pinned_apps:" + did }
 func userCatalogKey(did string) string   { return "user_catalog:" + did }
+
 // tokenKey indexes a device token to the accounts it receives pushes for:
 // a set, since one phone can be signed in to many accounts.
 func tokenKey(token string) string { return "token_dids:" + token }
