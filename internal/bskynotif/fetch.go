@@ -149,6 +149,7 @@ func (f *Fetcher) Fetch(ctx context.Context, did string) error {
 	if err != nil {
 		return err
 	}
+	f.markFetched(ctx, did)
 	// Nothing from before sign-in, and nothing older than the dedupe
 	// window.
 	floor := time.Now().Add(-maxAge)

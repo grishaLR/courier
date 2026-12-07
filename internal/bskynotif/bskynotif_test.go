@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +45,13 @@ type fakeServer struct {
 	accessToken   string // the one the PDS accepts
 	refreshToken  string // the one the token endpoint accepts
 	refreshes     int
+	lists         int // listNotifications calls
+}
+
+func requests(f *fakeServer) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lists
 }
 
 func newFakeServer(t *testing.T) *fakeServer {
@@ -53,6 +61,7 @@ func newFakeServer(t *testing.T) *fakeServer {
 		defer f.mu.Unlock()
 		switch r.URL.Path {
 		case "/xrpc/app.bsky.notification.listNotifications":
+			f.lists++
 			if r.Header.Get("atproto-proxy") != appView {
 				http.Error(w, "no proxy", 400)
 				return
@@ -250,5 +259,50 @@ func TestFetchRetriesUntilBlueskyListsTheEvent(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if n := g.rdb.Exists(context.Background(), expectKey("did:plc:me"), retryKey("did:plc:me")).Val(); n != 0 {
 		t.Fatal("retry state left behind")
+	}
+}
+
+func TestSweepFetchesUsersWithAGrantOncePerRound(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 600)
+	time.Sleep(5 * time.Millisecond)
+	f.notifications = []map[string]any{
+		notification("like", "at://did:plc:them/app.bsky.feed.like/l", 0, false, map[string]any{}),
+	}
+	fe, got := collect(g)
+	ctx := context.Background()
+
+	fe.Sweep(ctx, []string{"did:plc:me", "did:plc:nogrant"})
+	if len(*got) != 1 {
+		t.Fatalf("delivered %d, want 1", len(*got))
+	}
+	// Same round, any machine: already claimed.
+	fe.Sweep(ctx, []string{"did:plc:me"})
+	if len(*got) != 1 {
+		t.Fatalf("swept twice in one round: delivered %d", len(*got))
+	}
+}
+
+// A user fetched because of a stream event is left out of the next sweep.
+func TestSweepSkipsUsersJustFetched(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 600)
+	fe, _ := collect(g)
+	ctx := context.Background()
+	if err := fe.Fetch(ctx, "did:plc:me"); err != nil {
+		t.Fatal(err)
+	}
+	before := requests(f)
+	fe.Sweep(ctx, []string{"did:plc:me"})
+	if requests(f) != before {
+		t.Fatal("swept a user fetched this round")
+	}
+}
+
+func TestSweepKeyIsCleanedUpOnRevoke(t *testing.T) {
+	if !slices.Contains(Keys("did:plc:x"), sweepKey("did:plc:x")) {
+		t.Fatal("Keys misses the sweep key")
 	}
 }
