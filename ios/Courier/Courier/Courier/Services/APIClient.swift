@@ -121,6 +121,27 @@ actor APIClient {
         try checkResponse(response)
     }
 
+    // MARK: - Status
+
+    func getStatus() async throws -> ServiceStatus {
+        let req = try makeRequest("/status", method: "GET")
+        let (data, response) = try await session.data(for: req)
+        try checkResponse(response)
+        return try ServiceStatus.decoder.decode(ServiceStatus.self, from: data)
+    }
+
+    /// Sends a test push to this device. The server explains a failure in
+    /// the body, so it's read whatever the status code.
+    func sendTestPush() async throws -> TestPushResult {
+        let req = try makeRequest("/notifications/test", method: "POST")
+        let (data, response) = try await session.data(for: req)
+        if let result = try? ServiceStatus.decoder.decode(TestPushResult.self, from: data) {
+            return result
+        }
+        try checkResponse(response)
+        throw APIError.invalidResponse
+    }
+
     // MARK: - App Registry
 
     struct SuggestResponse: Codable {

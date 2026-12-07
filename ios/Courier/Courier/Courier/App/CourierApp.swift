@@ -5,6 +5,8 @@ struct CourierApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var authManager = AuthManager.shared
     @StateObject private var pushManager = PushManager.shared
+    @StateObject private var statusMonitor = StatusMonitor.shared
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("appTheme") private var appTheme: AppTheme = .system
 
     var body: some Scene {
@@ -18,6 +20,11 @@ struct CourierApp: App {
             }
             .environmentObject(authManager)
             .environmentObject(pushManager)
+            .environmentObject(statusMonitor)
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                // Poll only while the app is open.
+                if phase == .active { statusMonitor.start() } else { statusMonitor.stop() }
+            }
             .tint(Color("AccentColor"))
             .background(Color("BackgroundColor"))
             .preferredColorScheme(appTheme.colorScheme)

@@ -38,6 +38,23 @@ data class StatusResponse(val status: String)
 
 /** [did] releases the device for one account; without it, for every account on it. */
 data class ReleaseTokenRequest(val deviceToken: String, val did: String? = null)
+/** What /status says: each service Courier relies on, and a banner when delivery is affected. */
+data class ServiceStatus(
+    val state: String,
+    val banner: String? = null,
+    val since: String? = null,
+    val components: List<StatusComponent> = emptyList(),
+    val checkedAt: String? = null,
+)
+data class StatusComponent(
+    val id: String,
+    val name: String,
+    val role: String,
+    val state: String,
+    val detail: String? = null,
+    val since: String? = null,
+)
+data class TestPushResult(val sent: Boolean, val error: String? = null, val status: ServiceStatus? = null)
 data class SuggestAppRequest(val collection: String, val appName: String, val appURL: String)
 data class BlogSub(
     val publicationUri: String,
@@ -106,6 +123,14 @@ interface CourierApi {
 
     @DELETE("notifications")
     suspend fun clearNotifications(@Header("Authorization") bearer: String): StatusResponse
+
+    // Service status
+    @GET("status")
+    suspend fun getStatus(): ServiceStatus
+
+    /** The server explains a failure in the body, so the raw response is returned. */
+    @POST("notifications/test")
+    suspend fun sendTestPush(@Header("Authorization") bearer: String): retrofit2.Response<TestPushResult>
 
     // App catalog
     @GET("catalog/user")

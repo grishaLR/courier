@@ -162,6 +162,17 @@ func (s *Supervisor) Gap(from, to time.Time, exact bool) {
 	s.until = until
 }
 
+// Covering reports whether a standby is covering a long outage (not a
+// short gap replay), for /status.
+func (s *Supervisor) Covering() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stop != nil && s.until.IsZero()
+}
+
 func (s *Supervisor) now() time.Time {
 	if s.Now != nil {
 		return s.Now()

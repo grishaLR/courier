@@ -41,6 +41,7 @@ import (
 	"github.com/grishalr/courier-social/internal/registry"
 	"github.com/grishalr/courier-social/internal/resolver"
 	"github.com/grishalr/courier-social/internal/spacedust"
+	"github.com/grishalr/courier-social/internal/status"
 	"github.com/grishalr/courier-social/internal/subscriptions"
 	"github.com/grishalr/courier-social/internal/svc"
 	"github.com/grishalr/courier-social/internal/watchsync"
@@ -896,6 +897,100 @@ func main() {
 		}
 	}
 
+	// What /status reports, cached briefly: apps poll it to show an
+	// outage banner.
+	var statusMu sync.Mutex
+	var statusCached status.Report
+	statusReport := func(ctx context.Context) status.Report {
+		statusMu.Lock()
+		defer statusMu.Unlock()
+		if time.Since(statusCached.CheckedAt) < 5*time.Second {
+			return statusCached
+		}
+		pctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		in := status.Inputs{Now: time.Now().UTC(), RedisErr: rdb.Ping(pctx).Err(), Services: services.Health()}
+		if sdClient != nil {
+			h := sdClient.Health()
+			in.Spacedust = &h
+			in.StandbyCovering = sdFailover.Covering()
+		}
+		if jsClient != nil {
+			h := jsClient.Health()
+			in.Jetstream = &h
+		}
+		statusCached = status.Build(in)
+		return statusCached
+	}
+
+	// A test push to the caller's own device, with the current status, so
+	// the app can say why it might not arrive.
+	testPush := func(w http.ResponseWriter, r *http.Request) {
+		did := handlers.AuthedDID(r)
+		w.Header().Set("Content-Type", "application/json")
+		resp := struct {
+			Sent   bool          `json:"sent"`
+			Error  string        `json:"error,omitempty"`
+			Status status.Report `json:"status"`
+		}{Status: statusReport(r.Context())}
+		reply := func(code int) {
+			w.WriteHeader(code)
+			json.NewEncoder(w).Encode(resp)
+		}
+		user, err := reg.GetUser(r.Context(), did)
+		switch {
+		case err != nil:
+			resp.Error = "not registered"
+			reply(http.StatusNotFound)
+			return
+		case user.DeviceToken == "":
+			resp.Error = "This device hasn't registered for notifications. Check that notifications are allowed for Courier in Settings."
+			reply(http.StatusConflict)
+			return
+		case dispatcher == nil:
+			resp.Error = "Courier can't send notifications right now."
+			reply(http.StatusServiceUnavailable)
+			return
+		}
+		n := &push.Notification{
+			Title:    "Courier test",
+			Body:     "Notifications are working.",
+			Token:    user.DeviceToken,
+			Platform: user.Platform,
+			// The app treats an unknown type as a plain alert.
+			Category:    "test",
+			WebPushKeys: webPushKeys(user),
+			Data: map[string]string{
+				"type":          "test",
+				"forDid":        did,
+				push.DataThread: did + "|test",
+			},
+		}
+		results := make(chan *push.Result, 1)
+		dispatcher.SendAsync(n, results)
+		select {
+		case res := <-results:
+			if res.Err != nil {
+				resp.Error = "The push service didn't accept it: " + res.Err.Error()
+				if res.BadToken {
+					resp.Error = "This device's push token has expired. Reopen Courier to refresh it, then try again."
+					select {
+					case badTokens <- user.DeviceToken:
+					default:
+					}
+				}
+				reply(http.StatusBadGateway)
+				return
+			}
+			resp.Sent = true
+			log.Printf("📲 push: test sent to %s", did)
+			reply(http.StatusOK)
+		case <-time.After(10 * time.Second):
+			resp.Error = "The push service didn't answer in time."
+			reply(http.StatusGatewayTimeout)
+		}
+	}
+
 	oauthSessions := oauth.NewSessionStore(rdb)
 	h := handlers.New(reg, handlers.ResolveDID(bskyAPIURL), addDID, onUnregister).
 		WithUnifiedPush(dispatcher.VAPIDPublicKey()).
@@ -991,6 +1086,13 @@ func main() {
 		// Push transports the server supports (UnifiedPush VAPID key)
 		r.Get("/push/config", h.PushConfig)
 
+		// Service health, for the app's outage banner and the status page.
+		r.With(httprate.LimitByIP(60, time.Minute)).Get("/status", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "public, max-age=5")
+			json.NewEncoder(w).Encode(statusReport(r.Context()))
+		})
+
 		// Web Push from apps that push to Courier; authenticated by the
 		// unguessable subscription id and the app's pinned VAPID key.
 		r.With(httprate.Limit(120, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
@@ -1008,6 +1110,9 @@ func main() {
 		r.Get("/notifications/{did}", h.GetNotifications)
 		r.Delete("/notifications", h.ClearNotifications)
 		r.Post("/notifications/delete", h.DeleteNotification)
+		r.With(httprate.Limit(5, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+			return handlers.AuthedDID(r), nil
+		}))).Post("/notifications/test", testPush)
 
 		// User catalog preferences (write)
 		catalogH := handlers.NewCatalogHandlers(reg)

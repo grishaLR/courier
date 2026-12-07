@@ -59,6 +59,10 @@ import social.courier.app.ui.common.AccountAvatar
 import social.courier.app.ui.common.OrbitLoader
 import social.courier.app.ui.common.ProfileStore
 import social.courier.app.ui.onboarding.OnboardingActivity
+import social.courier.app.ui.status.OutageBanner
+import social.courier.app.ui.status.StatusMonitor
+import social.courier.app.ui.status.StatusRow
+import social.courier.app.ui.status.StatusSheet
 import social.courier.app.ui.theme.AppTheme
 import social.courier.app.ui.theme.CourierTheme
 
@@ -286,11 +290,14 @@ class MainActivity : ComponentActivity() {
         authManager.did?.let { stream.connect(it, authManager.sessionToken) }
         val ctx = applicationContext
         lifecycleScope.launch { PushTransport.onAppStart(ctx) }
+        // Poll only while the app is open.
+        StatusMonitor.start(lifecycleScope)
     }
 
     override fun onStop() {
         super.onStop()
         stream.disconnect()
+        StatusMonitor.stop()
     }
 
     @OptIn(ExperimentalMaterial3Api::class)
@@ -299,7 +306,12 @@ class MainActivity : ComponentActivity() {
         var currentTab by remember { mutableStateOf(AppTab.Inbox) }
         var notifications by remember { mutableStateOf(listOf<CourierNotification>()) }
         var isLoading by remember { mutableStateOf(true) }
+        var showStatus by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
+
+        if (showStatus) {
+            StatusSheet(sessionToken = authManager.sessionToken, onDismiss = { showStatus = false })
+        }
 
         LaunchedEffect(Unit) {
             authManager.did?.let { did ->
@@ -373,8 +385,9 @@ class MainActivity : ComponentActivity() {
                     notifications = notifications,
                     isLoading = isLoading,
                     padding = padding,
+                    onShowStatus = { showStatus = true },
                 )
-                AppTab.Preferences -> PreferencesContent(padding = padding)
+                AppTab.Preferences -> PreferencesContent(padding = padding, onShowStatus = { showStatus = true })
             }
         }
     }
@@ -386,7 +399,10 @@ class MainActivity : ComponentActivity() {
         notifications: List<CourierNotification>,
         isLoading: Boolean,
         padding: PaddingValues,
+        onShowStatus: () -> Unit,
     ) {
+        val status by StatusMonitor.status.collectAsState()
+        val unreachable by StatusMonitor.unreachable.collectAsState()
         var selectedFilter by remember { mutableStateOf<String?>(null) }
 
         val filters = remember(notifications) {
@@ -398,6 +414,10 @@ class MainActivity : ComponentActivity() {
         }
 
         Column(modifier = Modifier.padding(padding)) {
+            StatusMonitor.bannerText(status, unreachable)?.let { text ->
+                OutageBanner(text, onClick = onShowStatus)
+                HorizontalDivider()
+            }
             if (filters.isNotEmpty()) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -849,7 +869,9 @@ class MainActivity : ComponentActivity() {
     enum class PrefSection { Appearance, Delivery, Connected, Blogs, YourApps, Discover }
 
     @Composable
-    fun PreferencesContent(padding: PaddingValues) {
+    fun PreferencesContent(padding: PaddingValues, onShowStatus: () -> Unit) {
+        val status by StatusMonitor.status.collectAsState()
+        val unreachable by StatusMonitor.unreachable.collectAsState()
         var yourApps by remember { mutableStateOf(listOf<AppGroup>()) }
         var discoverApps by remember { mutableStateOf(listOf<AppGroup>()) }
         var appPrefs by remember { mutableStateOf(mapOf<String, Boolean>()) }
@@ -918,6 +940,8 @@ class MainActivity : ComponentActivity() {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item { AccountCard() }
+
+            item { PrefCard { StatusRow(status, unreachable, onClick = onShowStatus) } }
 
             item {
                 PrefCard {
