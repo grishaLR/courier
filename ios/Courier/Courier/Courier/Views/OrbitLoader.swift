@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// The loading state, after the app icon: notification icons on the corners
-/// of an icosahedron that turns on all three axes around the active
-/// account's avatar (or around nothing, if there's no avatar yet). Icons on
-/// the far side shrink, fade and pass behind the avatar. With Reduce Motion
+/// The loading state, after the app icon: its hand-drawn notification icons
+/// on the corners of an icosahedron that turns on all three axes around the
+/// active account's avatar (or around nothing, if there's no avatar yet).
+/// Icons on the far side shrink, fade and pass behind the avatar. With Reduce Motion
 /// on, it holds still. Fills the space it's given.
 struct OrbitLoader: View {
     var avatarURL: URL?
@@ -16,7 +16,7 @@ struct OrbitLoader: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let radius: CGFloat = 78
-    private let iconSize: CGFloat = 30
+    private let iconSize: CGFloat = 36
     /// Camera distance in units of radius; smaller means more perspective.
     private let camera: Double = 3.2
 
@@ -67,16 +67,16 @@ struct OrbitLoader: View {
                     let p = points[i]
                     let proj = project(p, center: .zero)
                     let near = (p.z + 1) / 2 // 0 far … 1 near
-                    let icon = Self.icons[i % Self.icons.count]
-                    // The backing stays opaque so edges never show through;
-                    // only the colour fades with distance.
-                    let shade = icon.color.opacity(0.5 + 0.5 * near)
-                    Image(systemName: icon.symbol)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(shade)
+                    let drawing = Self.drawings[i % Self.drawings.count]
+                    // Hand-drawn, from the app icon. An opaque backing keeps
+                    // the edges from showing through; only the drawing fades
+                    // with distance.
+                    Image(drawing)
+                        .resizable()
+                        .scaledToFit()
+                        .opacity(0.55 + 0.45 * near)
                         .frame(width: iconSize, height: iconSize)
-                        .background(Circle().fill(Color("BackgroundColor")))
-                        .overlay(Circle().strokeBorder(shade, lineWidth: 2))
+                        .background(Circle().fill(Color("BackgroundColor")).padding(iconSize * 0.12))
                         .scaleEffect(proj.scale)
                         .offset(x: proj.point.x, y: proj.point.y)
                         // In front of the avatar only on the near side.
@@ -141,13 +141,10 @@ struct OrbitLoader: View {
 
     // Colours from the app icon.
     private static let edgeColor = Color(red: 0.24, green: 0.10, blue: 0.50)
-    private static let icons: [(symbol: String, color: Color)] = [
-        ("heart.fill", Color(red: 0.92, green: 0.34, blue: 0.34)),
-        ("hand.thumbsup.fill", Color(red: 0.40, green: 0.83, blue: 0.78)),
-        ("star.fill", Color(red: 0.93, green: 0.78, blue: 0.25)),
-        ("arrowshape.turn.up.left.fill", Color(red: 0.35, green: 0.66, blue: 0.90)),
-        ("face.smiling", Color(red: 0.88, green: 0.64, blue: 0.35)),
-        ("calendar", Color(red: 0.42, green: 0.55, blue: 1.00)),
+    /// Drawings plucked from the app icon (asset catalog: Orbit-*).
+    private static let drawings = [
+        "Orbit-heart", "Orbit-thumbsup", "Orbit-star",
+        "Orbit-reply", "Orbit-smiley", "Orbit-calendar",
     ]
 }
 
