@@ -15,8 +15,12 @@ struct CourierNotification: Codable, Identifiable, Equatable {
     let appFavicon: String?
     let subjectText: String?
     let createdAt: String
+    /// Details a service failed to give ("profile", "text"); see "Load details".
+    var incomplete: [String]? = nil
 
     var id: String { uri + createdAt }
+
+    var isIncomplete: Bool { !(incomplete ?? []).isEmpty }
 
     var displayName: String {
         fromName ?? fromHandle ?? fromDid

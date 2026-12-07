@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +49,7 @@ import social.courier.app.api.ApiClient
 import social.courier.app.api.BlogPrefRequest
 import social.courier.app.api.BlogSub
 import social.courier.app.api.ConnectableApp
+import social.courier.app.api.HydrateRequest
 import social.courier.app.model.AppGroup
 import social.courier.app.model.AppInfo
 import social.courier.app.model.CourierNotification
@@ -306,8 +308,37 @@ class MainActivity : ComponentActivity() {
         var currentTab by remember { mutableStateOf(AppTab.Inbox) }
         var notifications by remember { mutableStateOf(listOf<CourierNotification>()) }
         var isLoading by remember { mutableStateOf(true) }
+        var isRefreshing by remember { mutableStateOf(false) }
+        // URIs whose details are being loaded.
+        var loadingDetails by remember { mutableStateOf(setOf<String>()) }
         var showStatus by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
+
+        val refresh: () -> Unit = {
+            authManager.did?.let { did ->
+                scope.launch {
+                    isRefreshing = true
+                    try {
+                        notifications = ApiClient.api.getNotifications("Bearer ${authManager.sessionToken}", did)
+                    } catch (_: Exception) {}
+                    isRefreshing = false
+                }
+            }
+        }
+        val loadDetails: (CourierNotification) -> Unit = { notif ->
+            if (notif.uri !in loadingDetails) {
+                scope.launch {
+                    loadingDetails = loadingDetails + notif.uri
+                    try {
+                        val filled = ApiClient.api.hydrateNotification(
+                            "Bearer ${authManager.sessionToken}", HydrateRequest(notif.uri),
+                        )
+                        notifications = notifications.map { if (it.uri == notif.uri) filled else it }
+                    } catch (_: Exception) {}
+                    loadingDetails = loadingDetails - notif.uri
+                }
+            }
+        }
 
         if (showStatus) {
             StatusSheet(sessionToken = authManager.sessionToken, onDismiss = { showStatus = false })
@@ -386,6 +417,10 @@ class MainActivity : ComponentActivity() {
                     isLoading = isLoading,
                     padding = padding,
                     onShowStatus = { showStatus = true },
+                    isRefreshing = isRefreshing,
+                    onRefresh = refresh,
+                    loadingDetails = loadingDetails,
+                    onLoadDetails = loadDetails,
                 )
                 AppTab.Preferences -> PreferencesContent(padding = padding, onShowStatus = { showStatus = true })
             }
@@ -394,12 +429,17 @@ class MainActivity : ComponentActivity() {
 
     // ── Inbox ─────────────────────────────────────────────────────────────────
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     fun InboxContent(
         notifications: List<CourierNotification>,
         isLoading: Boolean,
         padding: PaddingValues,
         onShowStatus: () -> Unit,
+        isRefreshing: Boolean,
+        onRefresh: () -> Unit,
+        loadingDetails: Set<String>,
+        onLoadDetails: (CourierNotification) -> Unit,
     ) {
         val status by StatusMonitor.status.collectAsState()
         val unreachable by StatusMonitor.unreachable.collectAsState()
@@ -449,18 +489,35 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            when {
-                isLoading -> OrbitLoader(did = authManager.did, label = "Loading notifications")
-                filtered.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Default.Notifications, null, modifier = Modifier.size(48.dp))
-                        Spacer(Modifier.height(8.dp))
-                        Text("No notifications yet")
+            if (isLoading) {
+                OrbitLoader(did = authManager.did, label = "Loading notifications")
+            } else PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = onRefresh,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                if (filtered.isEmpty()) {
+                    // Scrollable, so pulling works on an empty inbox too.
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        item {
+                            Column(
+                                Modifier.fillParentMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(Icons.Default.Notifications, null, modifier = Modifier.size(48.dp))
+                                Spacer(Modifier.height(8.dp))
+                                Text("No notifications yet")
+                            }
+                        }
                     }
-                }
-                else -> LazyColumn {
+                } else LazyColumn(Modifier.fillMaxSize()) {
                     items(filtered, key = { it.uri + it.createdAt }) { notif ->
-                        NotificationRow(notif) {
+                        NotificationRow(
+                            notif,
+                            loadingDetails = notif.uri in loadingDetails,
+                            onLoadDetails = { onLoadDetails(notif) },
+                        ) {
                             notif.deepLink?.let { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
                         }
                         HorizontalDivider(modifier = Modifier.padding(start = 72.dp))
@@ -471,7 +528,12 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    fun NotificationRow(notification: CourierNotification, onClick: () -> Unit) {
+    fun NotificationRow(
+        notification: CourierNotification,
+        loadingDetails: Boolean = false,
+        onLoadDetails: () -> Unit = {},
+        onClick: () -> Unit,
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -539,6 +601,21 @@ class MainActivity : ComponentActivity() {
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                     )
+                }
+                // A service was down when this arrived: offer to fetch
+                // what's missing (the server also retries on its own).
+                if (notification.isIncomplete) {
+                    TextButton(
+                        onClick = onLoadDetails,
+                        enabled = !loadingDetails,
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp),
+                    ) {
+                        Text(
+                            if (loadingDetails) "Loading details…" else "Load details",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
                 }
             }
         }

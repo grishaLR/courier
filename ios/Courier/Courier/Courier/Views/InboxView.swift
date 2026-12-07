@@ -11,6 +11,7 @@ struct InboxView: View {
     @State private var suggestionCollection: String?
     @State private var showClearConfirm = false
     @State private var selectedFilter: String? = nil // nil = "All"
+    @State private var loadingDetails: Set<String> = [] // URIs being filled in
 
     /// Unique app names from current notifications for filter tabs
     private var appFilters: [String] {
@@ -70,7 +71,11 @@ struct InboxView: View {
                     } else {
                         List {
                             ForEach(filteredNotifications) { notif in
-                                NotificationRow(notification: notif)
+                                NotificationRow(
+                                    notification: notif,
+                                    loadingDetails: loadingDetails.contains(notif.uri),
+                                    onLoadDetails: { Task { await loadDetails(notif) } }
+                                )
                                     .onTapGesture {
                                         if let deepLink = notif.deepLink, let url = URL(string: deepLink) {
                                             UIApplication.shared.open(url)
@@ -170,6 +175,23 @@ struct InboxView: View {
         }
     }
 
+    /// Asks the server to fill in what a down service left out, and shows
+    /// the result.
+    private func loadDetails(_ notif: CourierNotification) async {
+        guard !loadingDetails.contains(notif.uri) else { return }
+        loadingDetails.insert(notif.uri)
+        defer { loadingDetails.remove(notif.uri) }
+        do {
+            let filled = try await APIClient.shared.hydrateNotification(uri: notif.uri)
+            if let i = notifications.firstIndex(where: { $0.uri == notif.uri }) {
+                notifications[i] = filled
+                await NotificationCache.shared.save(notifications)
+            }
+        } catch {
+            print("loadDetails error: \(error)")
+        }
+    }
+
     private func loadNotifications() async {
         guard let did = authManager.did else { return }
         isLoading = true
@@ -210,6 +232,8 @@ struct FilterChip: View {
 
 struct NotificationRow: View {
     let notification: CourierNotification
+    var loadingDetails = false
+    var onLoadDetails: () -> Void = {}
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -253,6 +277,24 @@ struct NotificationRow: View {
                         .font(.caption)
                         .foregroundStyle(Color("SecondaryText"))
                         .lineLimit(1)
+                }
+
+                // A service was down when this arrived: offer to fetch
+                // what's missing (the server also retries on its own).
+                if notification.isIncomplete {
+                    Button(action: onLoadDetails) {
+                        if loadingDetails {
+                            HStack(spacing: 4) {
+                                ProgressView().controlSize(.mini)
+                                Text("Loading details…")
+                            }
+                        } else {
+                            Text("Load details")
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderless) // its own tap, not the row's
+                    .disabled(loadingDetails)
                 }
             }
 
