@@ -2,21 +2,14 @@ package social.courier.app.ui.common
 
 import android.provider.Settings
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Reply
-import androidx.compose.material.icons.filled.SentimentSatisfied
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.ThumbUp
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,11 +21,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.res.painterResource
+import social.courier.app.R
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -45,8 +40,8 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * The loading state, after the app icon: notification icons on the corners of
- * an icosahedron that turns on all three axes around the active account's
+ * The loading state, after the app icon: its hand-drawn notification icons on
+ * the corners of an icosahedron that turns on all three axes around the active account's
  * avatar (or around nothing without one). Far icons shrink, fade and pass
  * behind the avatar. Holds still when system animations are off. Fills the
  * space it's given. Matches the iOS OrbitLoader.
@@ -107,8 +102,9 @@ fun OrbitLoader(did: String?, label: String = "Loading", modifier: Modifier = Mo
         points.forEachIndexed { i, p ->
             val s = (camera / (camera - p.z)).toFloat()
             val near = ((p.z + 1) / 2).toFloat()
-            val (icon, color) = ICONS[i % ICONS.size]
-            val shade = color.copy(alpha = 0.5f + 0.5f * near)
+            val drawing = DRAWINGS[i % DRAWINGS.size]
+            // Hand-drawn, from the app icon. An opaque backing keeps the
+            // edges from showing through; only the drawing fades.
             Box(
                 Modifier
                     .zIndex(p.z.toFloat())
@@ -119,12 +115,15 @@ fun OrbitLoader(did: String?, label: String = "Loading", modifier: Modifier = Mo
                         )
                     }
                     .scale(s)
-                    .size(30.dp)
-                    .background(background, CircleShape)
-                    .border(2.dp, shade, CircleShape),
+                    .size(36.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, contentDescription = null, tint = shade, modifier = Modifier.size(16.dp))
+                Box(Modifier.size(27.dp).background(background, CircleShape))
+                Image(
+                    painterResource(drawing),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize().alpha(0.55f + 0.45f * near),
+                )
             }
         }
     }
@@ -157,13 +156,9 @@ private val EDGES: List<Pair<Int, Int>> = buildList {
     }
 }
 
-// Colours from the app icon, as on iOS.
+// The edge colour from the app icon, and its drawings (res/drawable-nodpi).
 private val EDGE = Color(0xFF3D1A80)
-private val ICONS: List<Pair<ImageVector, Color>> = listOf(
-    Icons.Default.Favorite to Color(0xFFEB5757),
-    Icons.Default.ThumbUp to Color(0xFF66D4C7),
-    Icons.Default.Star to Color(0xFFEDC740),
-    Icons.Default.Reply to Color(0xFF59A8E6),
-    Icons.Default.SentimentSatisfied to Color(0xFFE0A359),
-    Icons.Default.CalendarMonth to Color(0xFF6B8CFF),
+private val DRAWINGS = listOf(
+    R.drawable.orbit_heart, R.drawable.orbit_thumbsup, R.drawable.orbit_star,
+    R.drawable.orbit_reply, R.drawable.orbit_smiley, R.drawable.orbit_calendar,
 )
