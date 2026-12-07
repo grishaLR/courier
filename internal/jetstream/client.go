@@ -3,25 +3,40 @@ package jetstream
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
-	"math"
 	"net/url"
+	"strconv"
 	"sync"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/grishalr/courier-social/internal/wsloop"
+)
+
+// How far before the last seen event a reconnect resumes. Each instance
+// stamps events with its own receive time, and an instance being left is
+// often running behind, so switching instance rewinds further. Replays are
+// safe: blocks and subscriptions are idempotent, and blog posts are
+// deduplicated for 60s, longer than either rewind.
+const (
+	rewindSameURL   = 2 * time.Second
+	rewindSwitchURL = 30 * time.Second
 )
 
 type Client struct {
-	url         string
 	dids        map[string]bool
 	mu          sync.RWMutex
-	conn        *websocket.Conn
 	cursor      int64
 	onEvent     func(*Event)
 	onCursor    func(int64)
 	collections []string
+	idleTimeout time.Duration
+	loop        *wsloop.Loop
+
+	// lastBase is the instance of the previous connection. lowerOK lets
+	// the first event after switching instance move the cursor back, since
+	// the new instance's clock differs; otherwise the cursor only advances.
+	lastBase string
+	lowerOK  bool
 }
 
 type Option func(*Client)
@@ -44,103 +59,89 @@ func WithOnCursor(fn func(int64)) Option {
 	}
 }
 
-func NewClient(url string, dids []string, onEvent func(*Event), opts ...Option) *Client {
+// WithIdleTimeout reconnects when no event has arrived for d, even though
+// the connection still answers pings. Use it only for subscriptions that are
+// never quiet for that long.
+func WithIdleTimeout(d time.Duration) Option {
+	return func(c *Client) {
+		c.idleTimeout = d
+	}
+}
+
+// NewClient subscribes to the first of urls that works, moving to the next
+// when one keeps failing.
+func NewClient(urls []string, dids []string, onEvent func(*Event), opts ...Option) *Client {
 	didSet := make(map[string]bool, len(dids))
 	for _, d := range dids {
 		didSet[d] = true
 	}
 	c := &Client{
-		url:     url,
 		dids:    didSet,
 		onEvent: onEvent,
 	}
 	for _, opt := range opts {
 		opt(c)
 	}
+	c.loop = wsloop.New(wsloop.Config{
+		Name:        "jetstream",
+		URLs:        urls,
+		BuildURL:    c.buildURL,
+		OnMessage:   c.handle,
+		IdleTimeout: c.idleTimeout,
+	})
 	return c
 }
 
-func (c *Client) buildURL() string {
-	u := c.url + "?"
-
+// buildURL and handle both run on the Run goroutine, so cursor needs no lock.
+func (c *Client) buildURL(base string) string {
+	u, err := url.Parse(base)
+	if err != nil {
+		return base
+	}
+	q := u.Query()
 	// No wantedDIDs — filter by collection type server-side, match DIDs in-process.
 	for _, col := range c.collections {
-		u += "wantedCollections=" + url.QueryEscape(col) + "&"
+		q.Add("wantedCollections", col)
 	}
-
 	if c.cursor > 0 {
-		u += fmt.Sprintf("cursor=%d", c.cursor)
+		rewind := rewindSameURL
+		if c.lastBase != "" && base != c.lastBase {
+			rewind = rewindSwitchURL
+			c.lowerOK = true
+		}
+		q.Set("cursor", strconv.FormatInt(c.cursor-rewind.Microseconds(), 10))
 	}
-
-	return u
+	c.lastBase = base
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
+// Run keeps the subscription alive until ctx is done.
 func (c *Client) Run(ctx context.Context) error {
-	attempt := 0
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-
-		err := c.connect(ctx)
-		if err != nil {
-			attempt++
-			backoff := time.Duration(math.Min(float64(time.Second)*math.Pow(2, float64(attempt)), 5)) * time.Second
-			log.Printf("jetstream: disconnected (%v), reconnecting in %s", err, backoff)
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(backoff):
-			}
-			continue
-		}
-		attempt = 0
-	}
+	return c.loop.Run(ctx)
 }
 
-func (c *Client) connect(ctx context.Context) error {
-	url := c.buildURL()
-	log.Printf("jetstream: connecting to %s", url)
-
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, url, nil)
-	if err != nil {
-		return fmt.Errorf("dial: %w", err)
+func (c *Client) handle(msg []byte) {
+	var event Event
+	if err := json.Unmarshal(msg, &event); err != nil {
+		log.Printf("jetstream: unmarshal error: %v", err)
+		return
 	}
-	c.conn = conn
-	defer conn.Close()
-
-	log.Println("jetstream: connected")
-
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
+	// Replayed events after a reconnect are older than the cursor; keep
+	// the cursor where it was so it doesn't creep back on every reconnect.
+	if event.TimeUS > c.cursor || (event.TimeUS > 0 && c.lowerOK) {
+		c.cursor = event.TimeUS
+		c.lowerOK = false
+		if c.onCursor != nil {
+			c.onCursor(event.TimeUS)
 		}
-
-		_, msg, err := conn.ReadMessage()
-		if err != nil {
-			return fmt.Errorf("read: %w", err)
-		}
-
-		var event Event
-		if err := json.Unmarshal(msg, &event); err != nil {
-			log.Printf("jetstream: unmarshal error: %v", err)
-			continue
-		}
-
-		// Update cursor
-		if event.TimeUS > 0 {
-			c.cursor = event.TimeUS
-			if c.onCursor != nil {
-				c.onCursor(event.TimeUS)
-			}
-		}
-
-		c.onEvent(&event)
 	}
+	c.onEvent(&event)
+}
+
+// Health reports the connection state.
+func (c *Client) Health() wsloop.Health {
+	return c.loop.Health()
 }
 
 // AddDID adds a DID to the watched set. In this initial version,
@@ -158,9 +159,7 @@ func (c *Client) RemoveDID(did string) {
 	c.mu.Unlock()
 }
 
-// Reconnect closes the active connection so Run() reconnects with the current DID set.
+// Reconnect reconnects at once with the current DID set.
 func (c *Client) Reconnect() {
-	if c.conn != nil {
-		c.conn.Close()
-	}
+	c.loop.Reconnect()
 }
