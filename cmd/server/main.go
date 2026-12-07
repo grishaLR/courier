@@ -120,6 +120,11 @@ func main() {
 	// Accounts each user blocked on Bluesky: their notifications are dropped
 	// on every app.
 	blockStore := blocks.New(rdb, linkResolver.PDS, netguard.NewClient(15*time.Second))
+	// Until a user's list has loaded (their PDS unreachable), Constellation
+	// says whether they've blocked an account.
+	if u := env("CONSTELLATION_URL", "https://constellation.microcosm.blue"); u != "off" {
+		blockStore.UseConstellation(services, u)
+	}
 
 	// Load app catalog into resolver for deep link fallback
 	catalogMap := registry.CatalogByCollection()

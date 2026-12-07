@@ -103,7 +103,8 @@ type Config struct {
 	Timeout time.Duration
 	// Timeouts overrides Timeout for some services. Default: Slingshot and
 	// the AppView 1s, since each is tried before a fallback within one
-	// enrichment budget (1.5s).
+	// enrichment budget (1.5s); Constellation 1s, since a block check
+	// waits on it before a push (it answers in ~100ms).
 	Timeouts map[string]time.Duration
 	// MaxBody is the most read from one response. Default 2 MiB.
 	MaxBody int64
@@ -136,7 +137,7 @@ func New(cfg Config) *Client {
 		cfg.Timeout = 3 * time.Second
 	}
 	if cfg.Timeouts == nil {
-		cfg.Timeouts = map[string]time.Duration{Slingshot: time.Second, AppView: time.Second}
+		cfg.Timeouts = map[string]time.Duration{Slingshot: time.Second, AppView: time.Second, Constellation: time.Second}
 	}
 	if cfg.MaxBody <= 0 {
 		cfg.MaxBody = 2 << 20

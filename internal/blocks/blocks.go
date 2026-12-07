@@ -5,11 +5,17 @@
 // list is loaded from their PDS the first time it is needed and again each
 // day (catching anything missed while Courier was down); Jetstream block
 // events keep it current in between.
+//
+// Until a user's list has loaded once (their PDS unreachable, or the first
+// load still running), an account not known to be blocked is checked with
+// microcosm's Constellation, which indexes block records by subject. If
+// that fails too, the notification goes through.
 package blocks
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -19,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/grishalr/courier-social/internal/svc"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -27,8 +34,14 @@ const Collection = "app.bsky.graph.block"
 
 const (
 	reloadAfter = 24 * time.Hour
-	pageSize    = 100
-	maxPages    = 100 // 10,000 blocks
+	// knownFor is how long a loaded list is trusted while reloads fail;
+	// Jetstream events keep it current meanwhile.
+	knownFor = 30 * 24 * time.Hour
+	// pairTTL is how long Constellation's "not blocked" for one pair is
+	// kept. ("Blocked" goes into the list, where an unblock removes it.)
+	pairTTL  = time.Hour
+	pageSize = 100
+	maxPages = 100 // 10,000 blocks
 )
 
 // PDSResolver finds a DID's PDS endpoint ("" when it can't).
@@ -39,6 +52,16 @@ type Store struct {
 	resolvePDS PDSResolver
 	http       *http.Client
 	loading    sync.Map // did → struct{}: loads in flight on this machine
+	wg         sync.WaitGroup
+
+	sc            *svc.Client
+	constellation string // "" turns the fallback off
+}
+
+// UseConstellation turns on the Constellation fallback for users whose
+// list hasn't loaded.
+func (s *Store) UseConstellation(sc *svc.Client, baseURL string) {
+	s.sc, s.constellation = sc, strings.TrimRight(baseURL, "/")
 }
 
 func New(rdb *redis.Client, resolvePDS PDSResolver, client *http.Client) *Store {
@@ -47,21 +70,91 @@ func New(rdb *redis.Client, resolvePDS PDSResolver, client *http.Client) *Store 
 
 // Keys returns every key that holds a user's block data, for deletion when
 // they sign out.
-func Keys(did string) []string { return []string{subjectsKey(did), rkeysKey(did), loadedKey(did)} }
+func Keys(did string) []string {
+	return []string{subjectsKey(did), rkeysKey(did), loadedKey(did), knownKey(did)}
+}
 
-func subjectsKey(did string) string { return "blocked:" + did }       // set of blocked DIDs
-func rkeysKey(did string) string    { return "block_rkeys:" + did }   // hash rkey → blocked DID
-func loadedKey(did string) string   { return "blocks_loaded:" + did } // set while the list is fresh
+func subjectsKey(did string) string     { return "blocked:" + did }       // set of blocked DIDs
+func rkeysKey(did string) string        { return "block_rkeys:" + did }   // hash rkey → blocked DID
+func loadedKey(did string) string       { return "blocks_loaded:" + did } // set while the list is fresh
+func knownKey(did string) string        { return "blocks_known:" + did }  // set once a load has succeeded
+func pairKey(user, actor string) string { return "block_cx:" + user + ":" + actor }
+
+// ErrLoading means another load of the list (here or on another machine)
+// is running, or a failed one is waiting to be retried: nothing was loaded.
+var ErrLoading = errors.New("blocks: a load is already running")
+
+// Wait waits for background loads (tests, shutdown).
+func (s *Store) Wait() { s.wg.Wait() }
 
 // Blocked reports whether user has blocked actor. A list that isn't loaded
 // yet (or is due for a reload) starts loading in the background; until it
-// arrives, what is already known is used.
+// arrives, what is already known is used, and if the list has never loaded,
+// Constellation is asked about this one account.
 func (s *Store) Blocked(ctx context.Context, user, actor string) bool {
-	if n, err := s.rdb.Exists(ctx, loadedKey(user)).Result(); err == nil && n == 0 {
+	pipe := s.rdb.Pipeline()
+	loaded := pipe.Get(ctx, loadedKey(user)) // "1", or "loading" while a load runs
+	known := pipe.Exists(ctx, knownKey(user))
+	member := pipe.SIsMember(ctx, subjectsKey(user), actor)
+	if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
+		return false
+	}
+	if loaded.Val() == "" {
 		s.LoadAsync(user)
 	}
-	ok, err := s.rdb.SIsMember(ctx, subjectsKey(user), actor).Result()
-	return err == nil && ok
+	if member.Val() {
+		return true
+	}
+	if known.Val() == 0 && loaded.Val() == "1" {
+		// Loaded before blocks_known existed: mark it, so a failing
+		// reload later still trusts the list.
+		s.rdb.Set(ctx, knownKey(user), "1", knownFor)
+		return false
+	}
+	if known.Val() == 0 {
+		return s.blockedPerConstellation(ctx, user, actor)
+	}
+	return false
+}
+
+// blockedPerConstellation asks Constellation whether user has a block
+// record naming actor. A block found goes into the user's list, so a
+// Jetstream unblock removes it at once; "not blocked" is cached for an
+// hour (a new block meanwhile reaches the list from Jetstream). Any
+// failure means not blocked. The shared client's 1s limit for
+// Constellation bounds the wait, and a hang opens its breaker.
+func (s *Store) blockedPerConstellation(ctx context.Context, user, actor string) bool {
+	if s.constellation == "" || s.sc == nil {
+		return false
+	}
+	if s.rdb.Exists(ctx, pairKey(user, actor)).Val() > 0 {
+		return false
+	}
+	u := s.constellation + "/xrpc/blue.microcosm.links.getBacklinks?" + url.Values{
+		"subject": {actor}, "source": {Collection + ":subject"}, "did": {user}, "limit": {"1"},
+	}.Encode()
+	var out struct {
+		Total   int `json:"total"`
+		Records []struct {
+			Rkey string `json:"rkey"`
+		} `json:"records"`
+	}
+	if err := s.sc.GetJSON(ctx, svc.Constellation, u, &out); err != nil {
+		log.Printf("blocks: constellation %s → %s: %v", user, actor, err)
+		return false
+	}
+	wctx := context.WithoutCancel(ctx)
+	if out.Total == 0 || len(out.Records) == 0 || out.Records[0].Rkey == "" {
+		s.rdb.Set(wctx, pairKey(user, actor), "0", pairTTL)
+		return false
+	}
+	pipe := s.rdb.TxPipeline()
+	pipe.HSet(wctx, rkeysKey(user), out.Records[0].Rkey, actor)
+	pipe.SAdd(wctx, subjectsKey(user), actor)
+	if _, err := pipe.Exec(wctx); err != nil {
+		log.Printf("blocks: save %s: %v", user, err)
+	}
+	return true
 }
 
 // Created records a new block by user (from a Jetstream create event).
@@ -105,11 +198,13 @@ func (s *Store) LoadAsync(user string) {
 	if _, busy := s.loading.LoadOrStore(user, struct{}{}); busy {
 		return
 	}
+	s.wg.Add(1)
 	go func() {
+		defer s.wg.Done()
 		defer s.loading.Delete(user)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		if err := s.Load(ctx, user); err != nil {
+		if err := s.Load(ctx, user); err != nil && !errors.Is(err, ErrLoading) {
 			log.Printf("blocks: load %s: %v", user, err)
 		}
 	}()
@@ -119,8 +214,12 @@ func (s *Store) LoadAsync(user string) {
 func (s *Store) Load(ctx context.Context, user string) error {
 	// Hold off other machines (and retries) while this one loads; a failed
 	// load is retried after a few minutes rather than on every notification.
-	if ok, err := s.rdb.SetNX(ctx, loadedKey(user), "loading", 5*time.Minute).Result(); err != nil || !ok {
+	ok, err := s.rdb.SetNX(ctx, loadedKey(user), "loading", 5*time.Minute).Result()
+	if err != nil {
 		return err
+	}
+	if !ok {
+		return ErrLoading
 	}
 	pds := s.resolvePDS(ctx, user)
 	if pds == "" {
@@ -158,7 +257,8 @@ func (s *Store) Load(ctx context.Context, user string) error {
 		pipe.SAdd(ctx, subjectsKey(user), members...)
 	}
 	pipe.Set(ctx, loadedKey(user), "1", reloadAfter)
-	_, err := pipe.Exec(ctx)
+	pipe.Set(ctx, knownKey(user), "1", knownFor)
+	_, err = pipe.Exec(ctx)
 	if err == nil {
 		log.Printf("blocks: loaded %d for %s", len(subjects), user)
 	}
