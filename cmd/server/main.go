@@ -24,8 +24,8 @@ import (
 	"google.golang.org/api/option"
 
 	"github.com/grishalr/courier-social/api/handlers"
-	"github.com/grishalr/courier-social/internal/auth"
 	"github.com/grishalr/courier-social/internal/appicons"
+	"github.com/grishalr/courier-social/internal/auth"
 	"github.com/grishalr/courier-social/internal/blocks"
 	"github.com/grishalr/courier-social/internal/bskynotif"
 	"github.com/grishalr/courier-social/internal/classifier"
