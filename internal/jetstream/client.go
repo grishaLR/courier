@@ -12,10 +12,15 @@ import (
 	"github.com/grishalr/courier-social/internal/wsloop"
 )
 
-// cursorRewind is how far before the last seen event a reconnect resumes.
-// Instances stamp events with their own receive time, so after switching
-// instance a small overlap avoids a gap; duplicates are deduplicated later.
-const cursorRewind = 2 * time.Second
+// How far before the last seen event a reconnect resumes. Each instance
+// stamps events with its own receive time, and an instance being left is
+// often running behind, so switching instance rewinds further. Replays are
+// safe: blocks and subscriptions are idempotent, and blog posts are
+// deduplicated for 60s, longer than either rewind.
+const (
+	rewindSameURL   = 2 * time.Second
+	rewindSwitchURL = 30 * time.Second
+)
 
 type Client struct {
 	dids        map[string]bool
@@ -26,6 +31,12 @@ type Client struct {
 	collections []string
 	idleTimeout time.Duration
 	loop        *wsloop.Loop
+
+	// lastBase is the instance of the previous connection. lowerOK lets
+	// the first event after switching instance move the cursor back, since
+	// the new instance's clock differs; otherwise the cursor only advances.
+	lastBase string
+	lowerOK  bool
 }
 
 type Option func(*Client)
@@ -93,8 +104,14 @@ func (c *Client) buildURL(base string) string {
 		q.Add("wantedCollections", col)
 	}
 	if c.cursor > 0 {
-		q.Set("cursor", strconv.FormatInt(c.cursor-cursorRewind.Microseconds(), 10))
+		rewind := rewindSameURL
+		if c.lastBase != "" && base != c.lastBase {
+			rewind = rewindSwitchURL
+			c.lowerOK = true
+		}
+		q.Set("cursor", strconv.FormatInt(c.cursor-rewind.Microseconds(), 10))
 	}
+	c.lastBase = base
 	u.RawQuery = q.Encode()
 	return u.String()
 }
@@ -110,8 +127,11 @@ func (c *Client) handle(msg []byte) {
 		log.Printf("jetstream: unmarshal error: %v", err)
 		return
 	}
-	if event.TimeUS > 0 {
+	// Replayed events after a reconnect are older than the cursor; keep
+	// the cursor where it was so it doesn't creep back on every reconnect.
+	if event.TimeUS > c.cursor || (event.TimeUS > 0 && c.lowerOK) {
 		c.cursor = event.TimeUS
+		c.lowerOK = false
 		if c.onCursor != nil {
 			c.onCursor(event.TimeUS)
 		}

@@ -24,16 +24,19 @@ type Config struct {
 	// URLs are the base endpoints, tried in order. Must not be empty.
 	URLs []string
 	// BuildURL turns a base endpoint into the URL to dial, adding query
-	// parameters. It is called before every attempt, so it can read state
-	// that changes between connections (a cursor, the watched DIDs).
+	// parameters. It is called before every attempt, on the Run goroutine,
+	// so it can read state that changes between connections (a cursor, the
+	// watched DIDs).
 	BuildURL func(base string) string
-	// OnMessage receives every data message, on the reading goroutine.
+	// OnMessage receives every data message, on the Run goroutine. Time
+	// spent here does not count towards ReadTimeout.
 	OnMessage func(msg []byte)
 
 	// PingInterval is how often a ping is sent. Default 20s.
 	PingInterval time.Duration
-	// ReadTimeout is how long the connection may go without any frame
-	// (data, ping or pong) before it is treated as stalled. Default 45s.
+	// ReadTimeout is how long a read may wait without any frame (data,
+	// ping or pong) before the connection is treated as stalled.
+	// Default 45s.
 	ReadTimeout time.Duration
 	// IdleTimeout, if set, reconnects when no data message has arrived for
 	// this long even though pings still work. Only for streams that are
@@ -42,12 +45,15 @@ type Config struct {
 	// MinBackoff and MaxBackoff bound the wait between failed attempts.
 	// Defaults 1s and 60s.
 	MinBackoff, MaxBackoff time.Duration
-	// HealthyAfter is how long a connection must last for the next failure
-	// to start the backoff over. Default 1m.
+	// HealthyAfter is how long a connection must keep delivering data for
+	// the failure count to start over. Default 1m.
 	HealthyAfter time.Duration
 	// FailuresPerURL is how many failures in a row move to the next URL.
 	// Default 2.
 	FailuresPerURL int
+	// ReconnectDelay gathers Reconnect calls made close together into one
+	// reconnect. Default 1.5s.
+	ReconnectDelay time.Duration
 }
 
 // Health is a snapshot of the subscription's state.
@@ -56,9 +62,11 @@ type Health struct {
 	URL            string    // base URL in use or being tried
 	ConnectedSince time.Time // zero unless connected
 	DownSince      time.Time // zero while connected
-	LastMessage    time.Time
+	LastMessage    time.Time // last data message; zero if none yet
 	LastError      string
-	Failures       int // failed attempts in a row
+	// Failures counts failed sessions in a row: dials that failed and
+	// connections that ended before delivering data for HealthyAfter.
+	Failures int
 }
 
 // Loop runs one subscription. Create it with New and start it with Run.
@@ -69,9 +77,10 @@ type Loop struct {
 	conn      *websocket.Conn
 	urlIdx    int
 	health    Health
-	requested bool // Reconnect was called; skip the backoff once
+	requested bool        // a reconnect was asked for since the URL was built
+	pending   *time.Timer // a gathered Reconnect waiting to fire
 
-	lastMessage atomic.Int64 // unix nanos
+	lastData atomic.Int64 // unix nanos of the last data message, 0 if none
 }
 
 // New fills in defaults. It panics if cfg has no URLs, no BuildURL or no
@@ -98,11 +107,24 @@ func New(cfg Config) *Loop {
 	if cfg.FailuresPerURL <= 0 {
 		cfg.FailuresPerURL = 2
 	}
+	if cfg.ReconnectDelay <= 0 {
+		cfg.ReconnectDelay = 1500 * time.Millisecond
+	}
 	l := &Loop{cfg: cfg}
 	l.health.URL = cfg.URLs[0]
 	l.health.DownSince = time.Now()
 	return l
 }
+
+// outcome is how a session ended.
+type outcome struct {
+	err       error
+	connected bool // the dial succeeded
+	healthy   bool // it delivered data for HealthyAfter
+	requested bool // it ended because Reconnect asked
+}
+
+var errIdle = errors.New("no data")
 
 // Run connects and keeps reconnecting until ctx is done.
 func (l *Loop) Run(ctx context.Context) error {
@@ -111,35 +133,28 @@ func (l *Loop) Run(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		base := l.currentURL()
-		started := time.Now()
-		err := l.session(ctx, base)
+		out := l.session(ctx, l.currentURL())
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 
-		l.mu.Lock()
-		requested := l.requested
-		l.requested = false
-		l.mu.Unlock()
-
-		if requested {
-			// Asked to reconnect (e.g. the watched DIDs changed): no backoff.
-			l.markDown(nil, 0)
-			failures = 0
+		if out.requested {
+			// Asked to reconnect (the watched DIDs changed): at once, and
+			// without touching the failure count.
+			l.markDown(nil, failures)
 			continue
 		}
-		if time.Since(started) >= l.cfg.HealthyAfter {
+		if out.healthy {
 			failures = 0
 		}
 		failures++
 		if len(l.cfg.URLs) > 1 && failures%l.cfg.FailuresPerURL == 0 {
 			l.nextURL()
 		}
-		l.markDown(err, failures)
+		l.markDown(out.err, failures)
 
 		wait := Backoff(failures, l.cfg.MinBackoff, l.cfg.MaxBackoff)
-		log.Printf("%s: disconnected (%v); retrying %s in %s", l.cfg.Name, err, l.currentURL(), wait.Round(time.Millisecond))
+		log.Printf("%s: disconnected (%v); retrying %s in %s", l.cfg.Name, out.err, l.currentURL(), wait.Round(time.Millisecond))
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -148,15 +163,25 @@ func (l *Loop) Run(ctx context.Context) error {
 	}
 }
 
-// Reconnect drops the current connection so the next one is built with
-// fresh parameters. The reconnect happens at once, without backoff.
+// Reconnect makes the subscription reconnect so its URL is built again with
+// fresh parameters. Calls within ReconnectDelay of each other are gathered
+// into one reconnect, which skips the backoff. A call made while a dial is
+// in progress takes effect as soon as that dial completes.
 func (l *Loop) Reconnect() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.conn != nil {
-		l.requested = true
-		l.conn.Close()
+	if l.pending != nil {
+		return
 	}
+	l.pending = time.AfterFunc(l.cfg.ReconnectDelay, func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.pending = nil
+		l.requested = true
+		if l.conn != nil {
+			l.conn.Close()
+		}
+	})
 }
 
 // Health returns a snapshot of the subscription's state.
@@ -164,15 +189,19 @@ func (l *Loop) Health() Health {
 	l.mu.Lock()
 	h := l.health
 	l.mu.Unlock()
-	if ns := l.lastMessage.Load(); ns != 0 {
+	if ns := l.lastData.Load(); ns != 0 {
 		h.LastMessage = time.Unix(0, ns)
 	}
 	return h
 }
 
-var errIdle = errors.New("no data")
+func (l *Loop) session(ctx context.Context, base string) outcome {
+	// Clear the request before building the URL: the URL built now
+	// reflects every change asked for so far.
+	l.mu.Lock()
+	l.requested = false
+	l.mu.Unlock()
 
-func (l *Loop) session(ctx context.Context, base string) error {
 	dialer := websocket.Dialer{
 		Proxy:            http.ProxyFromEnvironment,
 		HandshakeTimeout: 15 * time.Second,
@@ -180,23 +209,29 @@ func (l *Loop) session(ctx context.Context, base string) error {
 	conn, resp, err := dialer.DialContext(ctx, l.cfg.BuildURL(base), nil)
 	if err != nil {
 		if resp != nil {
-			return fmt.Errorf("dial: %w (HTTP %d)", err, resp.StatusCode)
+			err = fmt.Errorf("dial: %w (HTTP %d)", err, resp.StatusCode)
+		} else {
+			err = fmt.Errorf("dial: %w", err)
 		}
-		return fmt.Errorf("dial: %w", err)
+		return outcome{err: err}
 	}
 	defer conn.Close()
 
+	connectedAt := time.Now()
 	l.mu.Lock()
+	if l.requested {
+		// Reconnect was asked for during the dial, so this connection was
+		// built from stale parameters.
+		l.mu.Unlock()
+		return outcome{connected: true, requested: true}
+	}
 	l.conn = conn
-	now := time.Now()
 	l.health.URL = base
 	l.health.Connected = true
-	l.health.ConnectedSince = now
+	l.health.ConnectedSince = connectedAt
 	l.health.DownSince = time.Time{}
 	l.health.LastError = ""
-	l.health.Failures = 0
 	l.mu.Unlock()
-	l.lastMessage.Store(now.UnixNano())
 	defer func() {
 		l.mu.Lock()
 		l.conn = nil
@@ -204,8 +239,13 @@ func (l *Loop) session(ctx context.Context, base string) error {
 	}()
 	log.Printf("%s: connected to %s", l.cfg.Name, base)
 
+	var sessionData atomic.Int64 // last data in this session, unix nanos
+	sessionData.Store(connectedAt.UnixNano())
+	healthy := func() bool {
+		return time.Unix(0, sessionData.Load()).Sub(connectedAt) >= l.cfg.HealthyAfter
+	}
+
 	extend := func() { conn.SetReadDeadline(time.Now().Add(l.cfg.ReadTimeout)) }
-	extend()
 	conn.SetPongHandler(func(string) error { extend(); return nil })
 	conn.SetPingHandler(func(data string) error {
 		extend()
@@ -232,7 +272,7 @@ func (l *Loop) session(ctx context.Context, base string) error {
 				conn.Close()
 				return
 			case <-ticker.C:
-				if l.cfg.IdleTimeout > 0 && time.Since(time.Unix(0, l.lastMessage.Load())) > l.cfg.IdleTimeout {
+				if l.cfg.IdleTimeout > 0 && time.Since(time.Unix(0, sessionData.Load())) > l.cfg.IdleTimeout {
 					idle.Store(true)
 					conn.Close()
 					return
@@ -246,15 +286,28 @@ func (l *Loop) session(ctx context.Context, base string) error {
 	}()
 
 	for {
+		// Set the deadline just before reading, so a slow OnMessage is
+		// not mistaken for a stalled connection.
+		extend()
 		_, msg, err := conn.ReadMessage()
 		if err != nil {
-			if idle.Load() {
-				return fmt.Errorf("%w for %s", errIdle, l.cfg.IdleTimeout)
+			l.mu.Lock()
+			requested := l.requested
+			l.mu.Unlock()
+			switch {
+			case requested:
+				return outcome{connected: true, requested: true, healthy: healthy()}
+			case idle.Load():
+				// Stuck while still answering pings: always a failure, so
+				// a stuck instance is left for the next one.
+				return outcome{err: fmt.Errorf("%w for %s", errIdle, l.cfg.IdleTimeout), connected: true}
+			default:
+				return outcome{err: fmt.Errorf("read: %w", err), connected: true, healthy: healthy()}
 			}
-			return fmt.Errorf("read: %w", err)
 		}
-		extend()
-		l.lastMessage.Store(time.Now().UnixNano())
+		now := time.Now().UnixNano()
+		sessionData.Store(now)
+		l.lastData.Store(now)
 		l.cfg.OnMessage(msg)
 	}
 }
