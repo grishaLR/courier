@@ -42,6 +42,7 @@ import (
 	"github.com/grishalr/courier-social/internal/resolver"
 	"github.com/grishalr/courier-social/internal/spacedust"
 	"github.com/grishalr/courier-social/internal/subscriptions"
+	"github.com/grishalr/courier-social/internal/svc"
 	"github.com/grishalr/courier-social/internal/watchsync"
 )
 
@@ -93,8 +94,12 @@ func main() {
 	log.Println("redis: connected")
 
 	reg := registry.New(rdb)
-	hyd := hydrator.New(rdb, bskyAPIURL)
-	linkResolver := resolver.New(rdb)
+	// One client for every outside service on the notification path: time
+	// limits, a size cap, and a breaker per service so one that's down is
+	// skipped instead of slowing every push.
+	services := svc.New(svc.Config{})
+	hyd := hydrator.New(rdb, bskyAPIURL, services)
+	linkResolver := resolver.New(rdb, services)
 	// Accounts each user blocked on Bluesky: their notifications are dropped
 	// on every app.
 	blockStore := blocks.New(rdb, linkResolver.PDS, netguard.NewClient(15*time.Second))
@@ -172,7 +177,7 @@ func main() {
 	var notifHub *handlers.NotifHub // initialized after oauthSessions
 
 	// Moderation layer — velocity + blocklist checks
-	mod := moderation.New(rdb)
+	mod := moderation.New(rdb, services)
 
 	// Blog subscription manager
 	subMgr := subscriptions.New(rdb)
@@ -301,7 +306,9 @@ func main() {
 				return
 			}
 			profile := &hydrator.ActorProfile{DisplayName: it.AuthorName, Handle: it.AuthorAlias, Avatar: it.AuthorPic}
-			enriched := enrichNotification(notif, profile, linkResolver, reg)
+			ectx, cancel := context.WithTimeout(ctx, enrichBudget)
+			enriched := enrichNotification(ectx, notif, profile, nil, linkResolver, reg)
+			cancel()
 			if it.Text != "" {
 				// The reply, mention or quote itself, rather than your post.
 				enriched.SubjectText = it.Text
@@ -369,8 +376,9 @@ func main() {
 			return
 		}
 
-		profile, _ := hyd.GetProfile(context.Background(), notif.FromDID)
-		enriched := enrichNotification(notif, profile, linkResolver, reg)
+		ectx, cancel := context.WithTimeout(context.Background(), enrichBudget)
+		enriched := enrichNotification(ectx, notif, nil, hyd, linkResolver, reg)
+		cancel()
 
 		reg.StoreNotification(context.Background(), did, enriched)
 
@@ -412,8 +420,9 @@ func main() {
 			return
 		}
 
-		profile, _ := hyd.GetProfile(context.Background(), notif.FromDID)
-		enriched := enrichNotification(notif, profile, linkResolver, reg)
+		ectx, cancel := context.WithTimeout(context.Background(), enrichBudget)
+		enriched := enrichNotification(ectx, notif, nil, hyd, linkResolver, reg)
+		cancel()
 
 		// Override app name/icon with publication info
 		if pubInfo != nil {
@@ -1385,7 +1394,15 @@ type EnrichedNotification struct {
 	CreatedAt   string                      `json:"createdAt"`
 }
 
-func enrichNotification(notif *classifier.Notification, profile *hydrator.ActorProfile, lr *resolver.Resolver, reg *registry.Registry) *EnrichedNotification {
+// enrichBudget is the most enrichment may delay a push. Whatever isn't
+// fetched in time (a profile, the post's text, a deep link) is left out;
+// the push goes without it.
+const enrichBudget = 1500 * time.Millisecond
+
+// enrichNotification adds who it's from, the app, the text it's about and
+// where it opens. profile may be given (the Bluesky fetch has it); otherwise
+// it's fetched with hyd. The fetches run in parallel, bounded by ctx.
+func enrichNotification(ctx context.Context, notif *classifier.Notification, profile *hydrator.ActorProfile, hyd *hydrator.Hydrator, lr *resolver.Resolver, reg *registry.Registry) *EnrichedNotification {
 	e := &EnrichedNotification{
 		Type:       notif.Type,
 		FromDID:    notif.FromDID,
@@ -1395,15 +1412,19 @@ func enrichNotification(notif *classifier.Notification, profile *hydrator.ActorP
 		SubjectURI: notif.SubjectURI,
 		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
 	}
-	if profile != nil {
-		e.FromHandle = profile.Handle
-		e.FromName = profile.DisplayName
-		e.FromAvatar = profile.Avatar
+	var wg sync.WaitGroup
+	if profile == nil && hyd != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			profile, _ = hyd.GetProfile(ctx, notif.FromDID)
+		}()
 	}
+	var subjectText, deepLink string
 	// Resolve app name from user's preferred apps, then catalog
 	if reg != nil {
 		// Check user's preferred app for this collection
-		preferredURL := reg.GetPreferredAppURL(context.Background(), notif.ForDID, notif.Collection)
+		preferredURL := reg.GetPreferredAppURL(ctx, notif.ForDID, notif.Collection)
 		if preferredURL != "" {
 			for _, app := range registry.CatalogAll() {
 				if app.AppURL == preferredURL {
@@ -1425,12 +1446,20 @@ func enrichNotification(notif *classifier.Notification, profile *hydrator.ActorP
 
 	// Fetch subject text preview (what was liked/replied to)
 	if lr != nil {
+		textURI := ""
 		switch {
 		case notif.Type == classifier.BlogPost:
 			// Blog posts: the document IS the content — fetch title from the notification's own URI
-			e.SubjectText = lr.FetchRecordText(context.Background(), notif.URI)
+			textURI = notif.URI
 		case notif.SubjectURI != "":
-			e.SubjectText = lr.FetchRecordText(context.Background(), notif.SubjectURI)
+			textURI = notif.SubjectURI
+		}
+		if textURI != "" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				subjectText = lr.FetchRecordText(ctx, textURI)
+			}()
 		}
 	}
 
@@ -1446,19 +1475,33 @@ func enrichNotification(notif *classifier.Notification, profile *hydrator.ActorP
 				linkURI = notif.SubjectURI
 			}
 		}
-		e.DeepLink = lr.ResolveDeepLink(context.Background(), linkURI)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			link := lr.ResolveDeepLink(ctx, linkURI)
 
-		// Override deep link domain with preferred app if user chose a different client
-		// Skip for blog posts — their deep link comes from the document's own site field
-		if reg != nil && notif.Type != classifier.BlogPost {
-			preferredURL := reg.GetPreferredAppURL(context.Background(), notif.ForDID, notif.Collection)
-			if preferredURL != "" && e.DeepLink != "" {
-				// Replace the base URL domain with the preferred app's domain
-				// e.g., bsky.app → graysky.app for app.bsky notifications
-				e.DeepLink = replaceDeepLinkDomain(e.DeepLink, preferredURL)
+			// Override deep link domain with preferred app if user chose a different client
+			// Skip for blog posts — their deep link comes from the document's own site field
+			if reg != nil && notif.Type != classifier.BlogPost {
+				preferredURL := reg.GetPreferredAppURL(ctx, notif.ForDID, notif.Collection)
+				if preferredURL != "" && link != "" {
+					// Replace the base URL domain with the preferred app's domain
+					// e.g., bsky.app → graysky.app for app.bsky notifications
+					link = replaceDeepLinkDomain(link, preferredURL)
+				}
 			}
-		}
+			deepLink = link
+		}()
 	}
+
+	wg.Wait()
+	if profile != nil {
+		e.FromHandle = profile.Handle
+		e.FromName = profile.DisplayName
+		e.FromAvatar = profile.Avatar
+	}
+	e.SubjectText = subjectText
+	e.DeepLink = deepLink
 	return e
 }
 

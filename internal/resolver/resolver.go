@@ -2,15 +2,14 @@ package resolver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"log"
-	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/grishalr/courier-social/internal/svc"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -22,9 +21,9 @@ type AppCatalogEntry struct {
 
 // Resolver resolves AT URIs into web-accessible deep links.
 type Resolver struct {
-	rdb        *redis.Client
-	httpClient *http.Client
-	plcURL     string
+	rdb    *redis.Client
+	sc     *svc.Client
+	plcURL string
 
 	// Cache PDS endpoints: DID → PDS URL
 	pdsMu    sync.RWMutex
@@ -34,13 +33,11 @@ type Resolver struct {
 	catalog map[string]AppCatalogEntry
 }
 
-func New(rdb *redis.Client) *Resolver {
+func New(rdb *redis.Client, sc *svc.Client) *Resolver {
 	return &Resolver{
-		rdb:    rdb,
-		plcURL: "https://plc.directory",
-		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
-		},
+		rdb:      rdb,
+		plcURL:   "https://plc.directory",
+		sc:       sc,
 		pdsCache: make(map[string]string),
 		catalog:  make(map[string]AppCatalogEntry),
 	}
@@ -337,7 +334,7 @@ func (r *Resolver) resolveTangledRepoName(ctx context.Context, repoURI string) s
 	name := extractJSONString(record, "name")
 	if name != "" {
 		// Cache for 24h
-		r.rdb.Set(ctx, cacheKey, name, 24*time.Hour)
+		r.cacheSet(ctx, cacheKey, name, 24*time.Hour)
 	}
 	return name
 }
@@ -578,34 +575,13 @@ func (r *Resolver) fetchRecord(ctx context.Context, parsed *ATURI) map[string]in
 	if pds == "" {
 		return nil
 	}
-
-	url := fmt.Sprintf("%s/xrpc/com.atproto.repo.getRecord?repo=%s&collection=%s&rkey=%s",
-		pds, parsed.DID, parsed.Collection, parsed.RKey)
-
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil
-	}
-
-	resp, err := r.httpClient.Do(req)
-	if err != nil {
-		return nil
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		return nil
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil
-	}
-
+	u := strings.TrimRight(pds, "/") + "/xrpc/com.atproto.repo.getRecord?" + url.Values{
+		"repo": {parsed.DID}, "collection": {parsed.Collection}, "rkey": {parsed.RKey},
+	}.Encode()
 	var result struct {
 		Value map[string]interface{} `json:"value"`
 	}
-	if err := json.Unmarshal(body, &result); err != nil {
+	if err := r.sc.GetJSON(ctx, svc.PDS, u, &result); err != nil {
 		return nil
 	}
 	return result.Value
@@ -643,17 +619,6 @@ func (r *Resolver) resolvePDS(ctx context.Context, did string) string {
 		return ""
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "GET", docURL, nil)
-	if err != nil {
-		return ""
-	}
-
-	resp, err := r.httpClient.Do(req)
-	if err != nil {
-		return ""
-	}
-	defer resp.Body.Close()
-
 	var doc struct {
 		Service []struct {
 			ID              string `json:"id"`
@@ -661,17 +626,21 @@ func (r *Resolver) resolvePDS(ctx context.Context, did string) string {
 			ServiceEndpoint string `json:"serviceEndpoint"`
 		} `json:"service"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+	service := svc.PLC
+	if strings.HasPrefix(did, "did:web:") {
+		service = svc.DIDWeb
+	}
+	if err := r.sc.GetJSON(ctx, service, docURL, &doc); err != nil {
 		return ""
 	}
 
-	for _, svc := range doc.Service {
-		if svc.Type == "AtprotoPersonalDataServer" {
+	for _, entry := range doc.Service {
+		if entry.Type == "AtprotoPersonalDataServer" {
 			r.pdsMu.Lock()
-			r.pdsCache[did] = svc.ServiceEndpoint
+			r.pdsCache[did] = entry.ServiceEndpoint
 			r.pdsMu.Unlock()
-			r.rdb.Set(ctx, cacheKey, svc.ServiceEndpoint, 24*time.Hour)
-			return svc.ServiceEndpoint
+			r.cacheSet(ctx, cacheKey, entry.ServiceEndpoint, 24*time.Hour)
+			return entry.ServiceEndpoint
 		}
 	}
 
@@ -685,29 +654,26 @@ func (r *Resolver) resolveHandle(ctx context.Context, did string) string {
 		return handle
 	}
 
-	url := fmt.Sprintf("https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=%s", did)
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return ""
-	}
-
-	resp, err := r.httpClient.Do(req)
-	if err != nil {
-		return ""
-	}
-	defer resp.Body.Close()
-
+	u := "https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?" + url.Values{"actor": {did}}.Encode()
 	var result struct {
 		Handle string `json:"handle"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := r.sc.GetJSON(ctx, svc.AppView, u, &result); err != nil {
 		return ""
 	}
 
 	if result.Handle != "" {
-		r.rdb.Set(ctx, cacheKey, result.Handle, 4*time.Hour)
+		r.cacheSet(ctx, cacheKey, result.Handle, 4*time.Hour)
 	}
 	return result.Handle
+}
+
+// cacheSet writes a looked-up value outside the caller's budget, so a
+// lookup that finished just inside it isn't lost.
+func (r *Resolver) cacheSet(ctx context.Context, key, value string, ttl time.Duration) {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	r.rdb.Set(wctx, key, value, ttl)
 }
 
 // extractJSONString extracts a nested string value from a map.
