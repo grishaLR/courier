@@ -1,0 +1,36 @@
+# The backup status page: the same page as courier.social/status, hosted on
+# GitHub Pages so it stays up when courier.social (Vercel) or the API (Fly)
+# is down. It reads the API from the visitor's browser.
+name: status page
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - web/public/status/**
+      - .github/workflows/status-page.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: status-page
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web/public/status
+      - id: deploy
+        uses: actions/deploy-pages@v5

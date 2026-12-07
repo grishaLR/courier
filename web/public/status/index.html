@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Courier status</title>
+<meta name="description" content="Whether Courier's notifications are arriving, and what each service it relies on is doing.">
+<!--
+  One self-contained page, served at courier.social/status and, as a backup
+  outside courier.social's infrastructure, on GitHub Pages. It reads the
+  API's /status from the visitor's browser, so it can tell people Courier's
+  servers aren't answering even when courier.social itself is down.
+
+  To post a note by hand (during an outage, or planned work), edit
+  web/public/status/notice.json on GitHub: both copies read it from there.
+-->
+<style>
+  :root {
+    --bg: #e9e7e7; --card: #f5f3f3; --text: #100f0f; --muted: #706a6a;
+    --border: #d4d2d2; --link: #fe0075;
+    --ok: #1f8a4c; --degraded: #b86e00; --down: #c62828;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1f202a; --card: #282a36; --text: #f8f8f2; --muted: #b0b4c8;
+      --border: #414558; --link: #ff79c6;
+      --ok: #50fa7b; --degraded: #ffb86c; --down: #ff5555;
+    }
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.5; font-size: 15px;
+  }
+  a { color: var(--link); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  main { max-width: 680px; margin: 0 auto; padding: 32px 16px 48px; }
+  header { display: flex; align-items: center; gap: 10px; margin-bottom: 24px; }
+  header svg { width: 28px; height: 28px; }
+  header h1 { font-size: 20px; font-weight: 600; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; }
+  .summary { display: flex; gap: 14px; align-items: flex-start; margin-bottom: 16px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; flex: none; margin-top: 6px; background: var(--muted); }
+  .summary .dot { width: 16px; height: 16px; margin-top: 5px; }
+  .ok .dot { background: var(--ok); }
+  .degraded .dot { background: var(--degraded); }
+  .down .dot { background: var(--down); }
+  .summary h2 { font-size: 18px; font-weight: 600; }
+  .summary p { color: var(--muted); }
+  .notice { margin-bottom: 16px; border-left: 4px solid var(--link); }
+  .notice strong { display: block; margin-bottom: 2px; }
+  .notice .when { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  h3 { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 28px 0 10px 4px; }
+  ul { list-style: none; }
+  li { display: flex; gap: 12px; padding: 14px 0; border-top: 1px solid var(--border); }
+  li:first-child { border-top: none; padding-top: 0; }
+  li:last-child { padding-bottom: 0; }
+  .row { flex: 1; min-width: 0; }
+  .row .top { display: flex; justify-content: space-between; gap: 12px; }
+  .row .name { font-weight: 600; }
+  .row .state { font-size: 13px; white-space: nowrap; }
+  .ok .state { color: var(--ok); } .degraded .state { color: var(--degraded); } .down .state { color: var(--down); }
+  .row .role { color: var(--muted); font-size: 14px; }
+  .row .detail { font-size: 14px; margin-top: 2px; }
+  .meta { color: var(--muted); font-size: 13px; margin-top: 20px; }
+  footer { color: var(--muted); font-size: 13px; margin-top: 28px; border-top: 1px solid var(--border); padding-top: 16px; }
+  footer p + p { margin-top: 6px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <svg viewBox="0 0 128 128" aria-hidden="true"><path fill="currentColor" d="M50.4 78.5a75.1 75.1 0 0 0-28.5 6.9l24.2-65.7c.7-2 1.9-3.2 3.4-3.2h29c1.5 0 2.7 1.2 3.4 3.2l24.2 65.7s-11.6-7-28.5-7L67 45.5c-.4-1.7-1.6-2.8-2.9-2.8-1.3 0-2.5 1.1-2.9 2.7L50.4 78.5Zm-1.1 28.2Zm-4.2-20.2c-2 6.6-.6 15.8 4.2 20.2a17.5 17.5 0 0 1 .2-.7 5.5 5.5 0 0 1 5.7-4.5c2.8.1 4.3 1.5 4.7 4.7.2 1.1.2 2.3.2 3.5v.4c0 2.7.7 5.2 2.2 7.4a13 13 0 0 0 5.7 4.9v-.3l-.2-.3c-1.8-5.6-.5-9.5 4.4-12.8l1.5-1a73 73 0 0 0 3.2-2.2 16 16 0 0 0 6.8-11.4c.3-2 .1-4-.6-6l-.8.6-1.6 1a37 37 0 0 1-22.4 2.7c-5-.7-9.7-2-13.2-6.2Z"/></svg>
+    <h1>Courier status</h1>
+  </header>
+
+  <section class="card summary" id="summary" aria-live="polite">
+    <span class="dot" aria-hidden="true"></span>
+    <div><h2 id="title">Checking…</h2><p id="text"></p></div>
+  </section>
+
+  <section class="card notice" id="notice" hidden>
+    <strong>Note from Courier</strong>
+    <p id="notice-text"></p>
+    <p class="when" id="notice-when"></p>
+  </section>
+
+  <div id="parts" hidden>
+    <h3>What Courier relies on</h3>
+    <section class="card"><ul id="list"></ul></section>
+  </div>
+
+  <p class="meta" id="meta"></p>
+
+  <footer>
+    <p id="other"></p>
+    <p><a href="https://courier.social">courier.social</a> · notifications for the ATmosphere</p>
+  </footer>
+</main>
+<script>
+(() => {
+  const local = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+  const API = local ? 'http://localhost:8080/status' : 'https://api.courier.social/status';
+  const MAIN = 'https://courier.social/status';
+  const BACKUP = 'https://grishalr.github.io/courier/';
+  // The note is read from GitHub directly, so it can be changed by a
+  // commit even while courier.social and its deploys are down.
+  const NOTICE = ['https://raw.githubusercontent.com/grishaLR/courier/main/web/public/status/notice.json', 'notice.json'];
+  const EVERY = 30000;
+
+  const $ = (id) => document.getElementById(id);
+  const labels = { ok: 'Working', degraded: 'Degraded', down: 'Down' };
+  let lastOK = null; // when the API last answered, by this browser's clock
+
+  const onBackup = location.hostname.endsWith('github.io');
+  const other = $('other');
+  const a = document.createElement('a');
+  a.href = onBackup ? MAIN : BACKUP;
+  a.textContent = onBackup ? 'courier.social/status' : 'the backup status page';
+  other.append(onBackup ? 'This is the backup status page, hosted outside Courier. The main one is ' : 'If courier.social is down, see ', a, '.');
+
+  function summary(state, title, text) {
+    $('summary').className = 'card summary ' + state;
+    $('title').textContent = title;
+    $('text').textContent = text;
+    document.title = (state === 'ok' ? '' : '⚠ ') + 'Courier status';
+  }
+
+  function render(s) {
+    const banner = s.banner || '';
+    if (s.state === 'ok') summary('ok', "Everything's working", 'Notifications are arriving as they happen.');
+    else if (s.state === 'down') summary('down', 'Notifications are delayed', banner);
+    else summary('degraded', banner ? 'Notifications may be late' : 'Partly working', banner || 'Notifications are arriving; some may be missing names or previews.');
+
+    const list = $('list');
+    list.replaceChildren(...(s.components || []).map((c) => {
+      const li = document.createElement('li');
+      li.className = labels[c.state] ? c.state : 'degraded';
+      const dot = document.createElement('span'); dot.className = 'dot'; dot.setAttribute('aria-hidden', 'true');
+      const row = document.createElement('div'); row.className = 'row';
+      const top = document.createElement('div'); top.className = 'top';
+      const name = document.createElement('span'); name.className = 'name'; name.textContent = c.name;
+      const state = document.createElement('span'); state.className = 'state'; state.textContent = labels[c.state] || c.state;
+      top.append(name, state);
+      const role = document.createElement('div'); role.className = 'role'; role.textContent = c.role;
+      row.append(top, role);
+      if (c.detail) { const d = document.createElement('div'); d.className = 'detail'; d.textContent = c.detail; row.append(d); }
+      li.append(dot, row);
+      return li;
+    }));
+    $('parts').hidden = !list.children.length;
+  }
+
+  function ago(t) {
+    const s = Math.round((Date.now() - t) / 1000);
+    if (s < 60) return 'just now';
+    const m = Math.round(s / 60);
+    return m < 60 ? m + ' min ago' : Math.round(m / 60) + ' h ago';
+  }
+
+  function meta() {
+    $('meta').textContent = lastOK ? 'Checked ' + ago(lastOK) + ' · updates every 30 seconds' : '';
+  }
+
+  async function check() {
+    try {
+      const r = await fetch(API, { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      render(await r.json());
+      lastOK = Date.now();
+    } catch (e) {
+      if (!navigator.onLine) {
+        summary('', "You're offline", "Connect to the internet to see Courier's status.");
+      } else {
+        summary('down', "Courier's servers aren't answering",
+          "Notifications are delayed until they're back. Nothing on your phone needs changing.");
+        $('parts').hidden = true;
+      }
+    }
+    meta();
+  }
+
+  async function notice() {
+    for (const url of NOTICE) {
+      try {
+        const r = await fetch(url, { cache: 'no-store' });
+        if (!r.ok) continue;
+        const n = await r.json();
+        $('notice').hidden = !n.message;
+        $('notice-text').textContent = n.message || '';
+        $('notice-when').textContent = n.updated ? 'Updated ' + n.updated : '';
+        return;
+      } catch (e) { /* try the next copy */ }
+    }
+  }
+
+  check(); notice();
+  setInterval(check, EVERY);
+  setInterval(notice, 2 * EVERY);
+  setInterval(meta, 10000);
+  addEventListener('online', check);
+})();
+</script>
+</body>
+</html>
