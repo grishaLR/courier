@@ -46,8 +46,8 @@ struct InboxView: View {
                 // Content
                 Group {
                     if isLoading && notifications.isEmpty {
-                        ProgressView()
-                            .frame(maxHeight: .infinity)
+                        OrbitLoader(avatarURL: authManager.activeAccount?.avatarURL,
+                                    label: "Loading notifications")
                     } else if notifications.isEmpty {
                         ContentUnavailableView(
                             "No Notifications",
