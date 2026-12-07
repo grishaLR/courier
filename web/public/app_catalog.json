@@ -1295,6 +1295,15 @@
     "alternativeFor": "app.bsky"
   },
   {
+    "collectionPrefix": "social.mu",
+    "appName": "mu",
+    "appUrl": "https://mu.social",
+    "category": "Client",
+    "description": "A Bluesky client.",
+    "faviconUrl": "",
+    "alternativeFor": "app.bsky"
+  },
+  {
     "collectionPrefix": "com.skeetsapp",
     "appName": "Skeets",
     "appUrl": "https://www.skeetsapp.com/",
