@@ -46,6 +46,10 @@ type Supervisor struct {
 	// since a stalled connection is only noticed after its read timeout.
 	// Default 1m.
 	Lead time.Duration
+	// ExactLead replaces Lead for a gap whose start is known exactly (a
+	// reconnect the caller asked for), covering only clock differences.
+	// Default 5s.
+	ExactLead time.Duration
 	// MaxReplay caps how far back the standby starts. Default 2h.
 	MaxReplay time.Duration
 	// Now is the clock; nil means time.Now.
@@ -130,10 +134,11 @@ func (s *Supervisor) Tick() {
 	}
 }
 
-// Gap replays a stretch the primary missed, from Lead before from until the
-// replay is CatchUp past to (the reconnect). If a replay is already running
-// it covers this gap too and just runs a little longer. It doesn't block.
-func (s *Supervisor) Gap(from, to time.Time) {
+// Gap replays a stretch the primary missed, from Lead before from (ExactLead
+// if exact) until the replay is CatchUp past to (the reconnect). If a replay
+// is already running it covers this gap too and just runs a little longer.
+// It may wait briefly for a Tick that is stopping a standby.
+func (s *Supervisor) Gap(from, to time.Time, exact bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	until := to.Add(s.catchUp())
@@ -143,7 +148,11 @@ func (s *Supervisor) Gap(from, to time.Time) {
 		}
 		return
 	}
-	since := from.Add(-s.lead())
+	lead := s.lead()
+	if exact {
+		lead = orDefault(s.ExactLead, 5*time.Second)
+	}
+	since := from.Add(-lead)
 	if oldest := s.now().Add(-s.maxReplay()); since.Before(oldest) {
 		since = oldest
 	}

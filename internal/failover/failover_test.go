@@ -123,7 +123,7 @@ func TestGapReplaysUntilPastTheReconnect(t *testing.T) {
 	h := newHarness()
 	h.up(h.now)
 	from, to := h.now.Add(-20*time.Second), h.now
-	h.s.Gap(from, to)
+	h.s.Gap(from, to, false)
 	if want := from.Add(-time.Minute); len(h.starts) != 1 || !h.starts[0].Equal(want) {
 		t.Fatalf("starts = %v, want one from %v", h.starts, want)
 	}
@@ -142,12 +142,24 @@ func TestGapReplaysUntilPastTheReconnect(t *testing.T) {
 	}
 }
 
+// A gap from a reconnect the caller asked for starts exactly, so it needs
+// only a few seconds of lead.
+func TestExactGapUsesShortLead(t *testing.T) {
+	h := newHarness()
+	h.up(h.now)
+	from := h.now.Add(-2 * time.Second)
+	h.s.Gap(from, h.now, true)
+	if want := from.Add(-5 * time.Second); len(h.starts) != 1 || !h.starts[0].Equal(want) {
+		t.Fatalf("starts = %v, want one from %v", h.starts, want)
+	}
+}
+
 func TestGapsCloseTogetherShareOneReplay(t *testing.T) {
 	h := newHarness()
 	h.up(h.now)
 	t0 := h.now
-	h.s.Gap(t0.Add(-10*time.Second), t0)
-	h.s.Gap(t0.Add(20*time.Second), t0.Add(25*time.Second)) // while the first runs
+	h.s.Gap(t0.Add(-10*time.Second), t0, false)
+	h.s.Gap(t0.Add(20*time.Second), t0.Add(25*time.Second), false) // while the first runs
 	if len(h.starts) != 1 {
 		t.Fatalf("started %d replays, want 1", len(h.starts))
 	}
@@ -167,7 +179,7 @@ func TestGapsCloseTogetherShareOneReplay(t *testing.T) {
 // standby, and then stops on the standby's rule, not the gap's.
 func TestGapReplayBecomesStandby(t *testing.T) {
 	h := newHarness()
-	h.s.Gap(h.now.Add(-10*time.Second), h.now)
+	h.s.Gap(h.now.Add(-10*time.Second), h.now, false)
 	h.down(h.now)
 	h.now = h.now.Add(3 * time.Minute)
 	h.pos = h.now // well past the gap
@@ -190,7 +202,7 @@ func TestGapDuringStandbyStartsNothing(t *testing.T) {
 	h := newHarness()
 	h.down(h.now.Add(-5 * time.Minute))
 	h.s.Tick()
-	h.s.Gap(h.now.Add(-time.Second), h.now)
+	h.s.Gap(h.now.Add(-time.Second), h.now, false)
 	if len(h.starts) != 1 {
 		t.Fatalf("started %d, want 1", len(h.starts))
 	}

@@ -313,10 +313,13 @@ func TestReconnectDuringDialIsKept(t *testing.T) {
 
 func TestOnGapReportsEachReconnectButNotTheFirst(t *testing.T) {
 	s := newServer(t, readAll)
-	type gap struct{ from, to time.Time }
+	type gap struct {
+		from, to  time.Time
+		requested bool
+	}
 	gaps := make(chan gap, 4)
 	cfg := fast(s.wsURL())
-	cfg.OnGap = func(from, to time.Time) { gaps <- gap{from, to} }
+	cfg.OnGap = func(from, to time.Time, requested bool) { gaps <- gap{from, to, requested} }
 	l := New(cfg)
 	run(t, l)
 	waitFor(t, "connected", func() bool { return l.Health().Connected })
@@ -329,11 +332,39 @@ func TestOnGapReportsEachReconnectButNotTheFirst(t *testing.T) {
 	l.Reconnect()
 	select {
 	case g := <-gaps:
-		if g.from.Before(before) || !g.to.After(g.from) {
-			t.Fatalf("gap %v → %v, want from after %v and to after from", g.from, g.to, before)
+		if g.from.Before(before) || !g.to.After(g.from) || !g.requested {
+			t.Fatalf("gap %+v, want a requested gap from after %v", g, before)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("no gap reported after a reconnect")
+	}
+}
+
+// A connection that fails (here: the server stops answering pings) reports
+// its gap as not requested.
+func TestOnGapAfterFailureIsNotRequested(t *testing.T) {
+	var n atomic.Int32
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	s := newServer(t, func(c *websocket.Conn) {
+		if n.Add(1) == 1 {
+			<-stop // never reads: the client's read times out
+			return
+		}
+		readAll(c)
+	})
+	gaps := make(chan bool, 4)
+	cfg := fast(s.wsURL())
+	cfg.OnGap = func(_, _ time.Time, requested bool) { gaps <- requested }
+	l := New(cfg)
+	run(t, l)
+	select {
+	case requested := <-gaps:
+		if requested {
+			t.Fatal("gap after a stall reported as requested")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no gap reported")
 	}
 }
 

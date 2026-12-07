@@ -57,9 +57,12 @@ type Config struct {
 	ReconnectDelay time.Duration
 	// OnGap, if set, is called on every reconnect after the first
 	// connection, with when the previous connection was marked down and
-	// when this one came up: the stretch this subscription missed. It runs
-	// on the Run goroutine and must not block.
-	OnGap func(from, to time.Time)
+	// when this one came up: the stretch this subscription missed.
+	// requested is true when the gap was only a Reconnect, so from is
+	// exact; otherwise the connection failed, and may have been stalled for
+	// up to ReadTimeout before from. It runs on the Run goroutine and must
+	// return quickly.
+	OnGap func(from, to time.Time, requested bool)
 }
 
 // Health is a snapshot of the subscription's state.
@@ -85,8 +88,11 @@ type Loop struct {
 	conn      *websocket.Conn
 	urlIdx    int
 	health    Health
-	requested bool        // a reconnect was asked for since the URL was built
-	pending   *time.Timer // a gathered Reconnect waiting to fire
+	requested bool // a reconnect was asked for since the URL was built
+	// downRequested: the current down period has only been Reconnects, no
+	// failures.
+	downRequested bool
+	pending       *time.Timer // a gathered Reconnect waiting to fire
 
 	lastData atomic.Int64 // unix nanos of the last data message, 0 if none
 }
@@ -234,6 +240,7 @@ func (l *Loop) session(ctx context.Context, base string) outcome {
 		return outcome{connected: true, requested: true}
 	}
 	gapFrom := l.health.DownSince
+	gapRequested := l.downRequested
 	l.conn = conn
 	l.health.URL = base
 	l.health.Connected = true
@@ -248,7 +255,7 @@ func (l *Loop) session(ctx context.Context, base string) outcome {
 	}()
 	log.Printf("%s: connected to %s", l.cfg.Name, base)
 	if l.everConnected && l.cfg.OnGap != nil && !gapFrom.IsZero() {
-		l.cfg.OnGap(gapFrom, connectedAt)
+		l.cfg.OnGap(gapFrom, connectedAt, gapRequested)
 	}
 	l.everConnected = true
 
@@ -335,6 +342,9 @@ func (l *Loop) markDown(err error, failures int) {
 	defer l.mu.Unlock()
 	if l.health.Connected || l.health.DownSince.IsZero() {
 		l.health.DownSince = time.Now()
+		l.downRequested = err == nil
+	} else if err != nil {
+		l.downRequested = false
 	}
 	l.health.Connected = false
 	l.health.ConnectedSince = time.Time{}

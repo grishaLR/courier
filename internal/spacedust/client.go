@@ -83,7 +83,7 @@ type Client struct {
 	mu      sync.RWMutex
 	onEvent func(*Event)
 	instant bool
-	onGap   func(from, to time.Time)
+	onGap   func(from, to time.Time, requested bool)
 	loop    *wsloop.Loop
 }
 
@@ -96,8 +96,9 @@ func WithInstant(instant bool) Option {
 }
 
 // WithOnGap is called on every reconnect after the first, with the stretch
-// the subscription missed (Spacedust can't replay). It must not block.
-func WithOnGap(f func(from, to time.Time)) Option {
+// the subscription missed (Spacedust can't replay); requested means it was
+// only a Reconnect, so from is exact. It must return quickly.
+func WithOnGap(f func(from, to time.Time, requested bool)) Option {
 	return func(c *Client) {
 		c.onGap = f
 	}
