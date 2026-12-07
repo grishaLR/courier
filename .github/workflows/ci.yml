@@ -5,9 +5,17 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Runs every job, whatever changed (to re-check main by hand).
+  workflow_dispatch:
 
+# A PR's new push cancels its older run. Pushes to main are never grouped:
+# each gets its own run, filtered by its own changes. (GitHub keeps only
+# the newest waiting run in a group, so a grouped run could be replaced by
+# one that didn't touch the same paths, and its change would go untested
+# and undeployed. A slow job, like iOS waiting for a Mac, would also hold
+# up every later merge.)
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || format('ci-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -16,19 +24,18 @@ permissions:
 jobs:
   changes:
     runs-on: ubuntu-latest
-    # Path filtering only on PRs. On main every job runs: GitHub keeps only the
-    # newest pending run per concurrency group, so a filtered run could skip a
-    # change whose own run was replaced, leaving it untested and undeployed.
+    # Only the jobs whose files changed run: on a PR, against main; on a
+    # push to main, against the commit before the push.
     outputs:
-      server: ${{ github.event_name == 'push' || steps.filter.outputs.server == 'true' }}
-      web: ${{ github.event_name == 'push' || steps.filter.outputs.web == 'true' }}
-      ios: ${{ github.event_name == 'push' || steps.filter.outputs.ios == 'true' }}
-      android: ${{ github.event_name == 'push' || steps.filter.outputs.android == 'true' }}
+      server: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.server == 'true' }}
+      web: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.web == 'true' }}
+      ios: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.ios == 'true' }}
+      android: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.android == 'true' }}
     steps:
       - uses: actions/checkout@v6
-        if: github.event_name == 'pull_request'
+        if: github.event_name != 'workflow_dispatch'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        if: github.event_name == 'pull_request'
+        if: github.event_name != 'workflow_dispatch'
         id: filter
         with:
           filters: |
@@ -170,8 +177,12 @@ jobs:
 
   deploy-server:
     needs: [changes, server]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Only when the server changed (the server job ran and passed).
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.server.result == 'success'
     runs-on: ubuntu-latest
+    # One deploy at a time. A waiting deploy replaced by a newer one is fine:
+    # the newer one deploys a later commit, which includes the older change,
+    # and only runs that changed the server reach this job.
     concurrency:
       group: deploy-server
       cancel-in-progress: false
@@ -190,10 +201,21 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
   deploy-web:
-    # After the server, so the site never points at an API that isn't live
-    # yet: if the server tests or deploy fail or are cancelled, this is skipped.
+    # After this run's server deploy, if it has one, so the site never
+    # points at an API that isn't live yet: if the server tests or deploy
+    # fail or are cancelled, this is skipped. A web-only change deploys
+    # without waiting. (Changes merged separately aren't ordered: a site
+    # change that needs a new API should ship in the same PR as it.)
     needs: [changes, web, deploy-server]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # always(): run even though deploy-server may have been skipped. Then
+    # require this run's web build, and either this run's server deploy or,
+    # if the server didn't change, none (a skipped deploy after a server
+    # change means its tests failed).
+    if: >-
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && needs.web.result == 'success'
+      && (needs.deploy-server.result == 'success'
+          || (needs.deploy-server.result == 'skipped' && needs.changes.outputs.server != 'true'))
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-web
