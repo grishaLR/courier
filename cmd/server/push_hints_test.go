@@ -57,6 +57,25 @@ func TestArchival(t *testing.T) {
 	}
 }
 
+func TestSummaryText(t *testing.T) {
+	cases := []struct {
+		held    int
+		handle  string
+		several bool
+		want    string
+	}{
+		{1, "me.test", false, "1 more notification in your inbox"},
+		{7, "me.test", false, "7 more notifications in your inbox"},
+		{7, "alt.test", true, "7 more notifications for @alt.test"},
+		{7, "", true, "7 more notifications in your inbox"},
+	}
+	for _, c := range cases {
+		if got := summaryText(c.held, c.handle, c.several); got != c.want {
+			t.Errorf("summaryText(%d, %q, %v) = %q, want %q", c.held, c.handle, c.several, got, c.want)
+		}
+	}
+}
+
 func TestQuietPush(t *testing.T) {
 	for _, typ := range []classifier.NotificationType{classifier.Like, classifier.Follow, classifier.Repost} {
 		if !quietPush(typ) {

@@ -183,17 +183,15 @@ func main() {
 		if dispatcher == nil || err != nil || user.DeviceToken == "" {
 			return
 		}
-		body := fmt.Sprintf("%d more notifications", held)
-		if held == 1 {
-			body = "1 more notification"
-		}
+		several := reg.AccountsOnDevice(context.Background(), user.DeviceToken) > 1
 		log.Printf("📲 push: summary of %d held for %s", held, did)
 		dispatch(user, &push.Notification{
-			Title: "Courier", Body: body + " in your inbox",
+			Title: "Courier", Body: summaryText(held, user.Handle, several),
 			Token: user.DeviceToken, Platform: user.Platform, WebPushKeys: webPushKeys(user),
 			Category: string(classifier.Generic),
 			Data: map[string]string{
 				"type":          string(classifier.Generic),
+				"forDid":        did,
 				push.DataThread: did + "|summary",
 				push.DataQuiet:  "1",
 			},
@@ -1070,6 +1068,19 @@ func recordTime(record json.RawMessage) (t time.Time, ok bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+// summaryText says how many notifications a burst held back, and, with
+// several accounts on the phone, for which one.
+func summaryText(held int, handle string, severalAccounts bool) string {
+	text := fmt.Sprintf("%d more notifications", held)
+	if held == 1 {
+		text = "1 more notification"
+	}
+	if severalAccounts && handle != "" {
+		return text + " for @" + handle
+	}
+	return text + " in your inbox"
 }
 
 // archiveAfter is how old a record can be and still be a notification at
