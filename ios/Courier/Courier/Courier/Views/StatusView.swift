@@ -92,14 +92,24 @@ struct StatusView: View {
         guard let status = monitor.status else {
             return ("hourglass", .secondary, "Checking…", "")
         }
+        // The overall state covers delivery only; a service that adds names
+        // or previews can be down while notifications still arrive on time.
+        let someDown = status.components.contains { $0.state != "ok" }
         switch status.state {
+        case "ok" where someDown:
+            return ("exclamationmark.triangle.fill", .orange, "Notifications are arriving",
+                    "Some may be missing names or previews for now.")
         case "ok":
             return ("checkmark.circle.fill", .green, "Everything's working",
                     "Notifications are arriving as they happen.")
         case "down":
             return ("xmark.octagon.fill", .red, "Notifications are delayed", status.banner ?? "")
         default:
-            return ("exclamationmark.triangle.fill", .orange, "Partly working", status.banner ?? "Some details may be missing from notifications.")
+            if status.hasBanner {
+                return ("exclamationmark.triangle.fill", .orange, "Notifications may be late", status.banner ?? "")
+            }
+            return ("arrow.triangle.2.circlepath", .orange, "Reconnecting",
+                    "Nothing is lost: anything missed is replayed when the connection is back.")
         }
     }
 
