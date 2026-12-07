@@ -3,10 +3,12 @@ package blocks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/grishalr/courier-social/internal/svc"
 	"github.com/redis/go-redis/v9"
@@ -19,8 +21,11 @@ func testStore(t *testing.T, pds string) *Store {
 		t.Skip("REDIS_TEST_ADDR not set")
 	}
 	rdb := redis.NewClient(&redis.Options{Addr: addr})
-	t.Cleanup(func() { rdb.FlushDB(context.Background()); rdb.Close() })
-	return New(rdb, func(context.Context, string) string { return pds }, http.DefaultClient)
+	s := New(rdb, func(context.Context, string) string { return pds }, http.DefaultClient)
+	// Background loads finish before the database is emptied, so none
+	// leaks into the next test.
+	t.Cleanup(func() { s.Wait(); rdb.FlushDB(context.Background()); rdb.Close() })
+	return s
 }
 
 func blockRecord(subject string) json.RawMessage {
@@ -127,11 +132,13 @@ func fakeConstellation(t *testing.T, blocked map[string]bool, down bool, calls *
 			http.Error(w, "down", http.StatusBadGateway)
 			return
 		}
-		total := 0
 		if blocked[q.Get("did")+"→"+q.Get("subject")] {
-			total = 1
+			json.NewEncoder(w).Encode(map[string]any{"total": 1, "records": []any{
+				map[string]string{"did": q.Get("did"), "collection": Collection, "rkey": "cxrkey"},
+			}})
+			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"total": total, "records": []any{}})
+		json.NewEncoder(w).Encode(map[string]any{"total": 0, "records": []any{}})
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -201,5 +208,49 @@ func TestLoadedListIsTrustedWithoutConstellation(t *testing.T) {
 	s.rdb.Set(ctx, loadedKey("did:plc:me"), "loading", 0)
 	if s.Blocked(ctx, "did:plc:me", "did:plc:x") || calls != 0 {
 		t.Fatalf("reload consulted Constellation (%d calls)", calls)
+	}
+}
+
+// A block found through Constellation goes into the list, so an unblock
+// from Jetstream takes effect at once.
+func TestConstellationBlockIsUndoneByAnUnblock(t *testing.T) {
+	s := testStore(t, downPDS(t))
+	calls := 0
+	cx := fakeConstellation(t, map[string]bool{"did:plc:me→did:plc:troll": true}, false, &calls)
+	s.UseConstellation(svc.New(svc.Config{HTTP: cx.Client()}), cx.URL)
+	ctx := context.Background()
+	if !s.Blocked(ctx, "did:plc:me", "did:plc:troll") {
+		t.Fatal("block missed")
+	}
+	s.Deleted(ctx, "did:plc:me", "cxrkey")
+	cx.Close() // asking again would now fail, and so let it through anyway
+	if s.Blocked(ctx, "did:plc:me", "did:plc:troll") {
+		t.Fatal("unblock didn't take effect")
+	}
+}
+
+func TestLoadReportsAnotherLoadRunning(t *testing.T) {
+	s := testStore(t, "http://unused")
+	ctx := context.Background()
+	s.rdb.Set(ctx, loadedKey("did:plc:me"), "loading", time.Minute)
+	if err := s.Load(ctx, "did:plc:me"); !errors.Is(err, ErrLoading) {
+		t.Fatalf("got %v, want ErrLoading", err)
+	}
+}
+
+// A list loaded before blocks_known existed is marked known while it's
+// fresh, so a failing reload later doesn't fall back to Constellation.
+func TestFreshListFromBeforeIsMarkedKnown(t *testing.T) {
+	s := testStore(t, downPDS(t))
+	calls := 0
+	cx := fakeConstellation(t, nil, false, &calls)
+	s.UseConstellation(svc.New(svc.Config{HTTP: cx.Client()}), cx.URL)
+	ctx := context.Background()
+	s.rdb.Set(ctx, loadedKey("did:plc:me"), "1", time.Hour)
+	s.Blocked(ctx, "did:plc:me", "did:plc:a")
+	s.rdb.Del(ctx, loadedKey("did:plc:me")) // expired; the reload will fail
+	s.Blocked(ctx, "did:plc:me", "did:plc:b")
+	if calls != 0 {
+		t.Fatalf("asked Constellation %d times about a list that had loaded", calls)
 	}
 }
