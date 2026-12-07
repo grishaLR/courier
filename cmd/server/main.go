@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -41,6 +42,7 @@ import (
 	"github.com/grishalr/courier-social/internal/registry"
 	"github.com/grishalr/courier-social/internal/resolver"
 	"github.com/grishalr/courier-social/internal/spacedust"
+	"github.com/grishalr/courier-social/internal/status"
 	"github.com/grishalr/courier-social/internal/subscriptions"
 	"github.com/grishalr/courier-social/internal/svc"
 	"github.com/grishalr/courier-social/internal/watchsync"
@@ -896,6 +898,139 @@ func main() {
 		}
 	}
 
+	// Every machine shares its view of the streams through Redis: any of
+	// them can deliver (dedup), so a stream that's down on one machine but
+	// up on another delays nothing.
+	machineID := env("FLY_MACHINE_ID", "")
+	if machineID == "" {
+		machineID, _ = os.Hostname()
+	}
+	board := status.NewBoard(rdb)
+	localHealth := func() status.MachineHealth {
+		m := status.MachineHealth{Machine: machineID, At: time.Now().UTC()}
+		if sdClient != nil {
+			h := sdClient.Health()
+			m.Spacedust = &h
+			m.Covering = sdFailover.Covering()
+		}
+		if jsClient != nil {
+			h := jsClient.Health()
+			m.Jetstream = &h
+		}
+		return m
+	}
+	go func() {
+		for {
+			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := board.Publish(pctx, localHealth()); err != nil {
+				log.Printf("⚠️ status: publishing health: %v", err)
+			}
+			cancel()
+			time.Sleep(30 * time.Second)
+		}
+	}()
+
+	// What /status reports, cached briefly: apps poll it to show an
+	// outage banner.
+	var statusMu sync.Mutex
+	var statusCached status.Report
+	statusReport := func() status.Report {
+		statusMu.Lock()
+		defer statusMu.Unlock()
+		if time.Since(statusCached.CheckedAt) < 5*time.Second {
+			return statusCached
+		}
+		// Not the request's context: a client hanging up mustn't read as
+		// Redis being down, cached for everyone.
+		pctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		in := status.Inputs{Now: time.Now().UTC(), RedisErr: rdb.Ping(pctx).Err(), Services: services.Health()}
+		// This machine's live view, plus the others' from Redis.
+		machines := []status.MachineHealth{localHealth()}
+		if others, err := board.All(pctx); err == nil {
+			for _, m := range others {
+				if m.Machine != machineID {
+					machines = append(machines, m)
+				}
+			}
+		}
+		in.Spacedust, in.Jetstream, in.StandbyCovering = status.Merge(machines)
+		statusCached = status.Build(in)
+		return statusCached
+	}
+
+	// A test push to the caller's own device, with the current status, so
+	// the app can say why it might not arrive.
+	testPush := func(w http.ResponseWriter, r *http.Request) {
+		did := handlers.AuthedDID(r)
+		w.Header().Set("Content-Type", "application/json")
+		resp := struct {
+			Sent   bool          `json:"sent"`
+			Error  string        `json:"error,omitempty"`
+			Status status.Report `json:"status"`
+		}{Status: statusReport()}
+		reply := func(code int) {
+			w.WriteHeader(code)
+			json.NewEncoder(w).Encode(resp)
+		}
+		user, err := reg.GetUser(r.Context(), did)
+		switch {
+		case err != nil:
+			resp.Error = "not registered"
+			reply(http.StatusNotFound)
+			return
+		case user.DeviceToken == "":
+			resp.Error = "This device hasn't registered for notifications. Check that notifications are allowed for Courier in Settings."
+			reply(http.StatusConflict)
+			return
+		case dispatcher == nil:
+			resp.Error = "Courier can't send notifications right now."
+			reply(http.StatusServiceUnavailable)
+			return
+		}
+		n := &push.Notification{
+			Title:    "Courier test",
+			Body:     "Notifications are working.",
+			Token:    user.DeviceToken,
+			Platform: user.Platform,
+			// The app treats an unknown type as a plain alert.
+			Category:    "test",
+			WebPushKeys: webPushKeys(user),
+			Data: map[string]string{
+				"type":          "test",
+				"forDid":        did,
+				push.DataThread: did + "|test",
+			},
+		}
+		// The limit covers queueing too: SendAsync blocks while the push
+		// queue is full, which is when someone is most likely testing.
+		timeout := time.NewTimer(10 * time.Second)
+		defer timeout.Stop()
+		results := make(chan *push.Result, 1)
+		go dispatcher.SendAsync(n, results)
+		select {
+		case res := <-results:
+			if res.Err != nil {
+				resp.Error = "The push service didn't accept it: " + res.Err.Error()
+				if res.BadToken {
+					resp.Error = "This device's push token has expired. Reopen Courier to refresh it, then try again."
+					select {
+					case badTokens <- user.DeviceToken:
+					default:
+					}
+				}
+				reply(http.StatusBadGateway)
+				return
+			}
+			resp.Sent = true
+			log.Printf("📲 push: test sent to %s", did)
+			reply(http.StatusOK)
+		case <-timeout.C:
+			resp.Error = "The push service didn't answer in time."
+			reply(http.StatusGatewayTimeout)
+		}
+	}
+
 	oauthSessions := oauth.NewSessionStore(rdb)
 	h := handlers.New(reg, handlers.ResolveDID(bskyAPIURL), addDID, onUnregister).
 		WithUnifiedPush(dispatcher.VAPIDPublicKey()).
@@ -940,7 +1075,7 @@ func main() {
 	// Apps push every user's notifications from their own servers, so a
 	// per-IP limit would cap all relayed pushes together. Inbound pushes are
 	// limited per subscription instead (see the route below).
-	ipLimit := httprate.LimitByIP(60, time.Minute)
+	ipLimit := httprate.Limit(60, time.Minute, httprate.WithKeyFuncs(clientIPKey))
 	r.Use(func(next http.Handler) http.Handler {
 		limited := ipLimit(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -991,6 +1126,14 @@ func main() {
 		// Push transports the server supports (UnifiedPush VAPID key)
 		r.Get("/push/config", h.PushConfig)
 
+		// Service health, for the app's outage banner and the status page.
+		// Under the global per-IP limit only: the 5s cache handles load.
+		r.Get("/status", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "public, max-age=5")
+			json.NewEncoder(w).Encode(statusReport())
+		})
+
 		// Web Push from apps that push to Courier; authenticated by the
 		// unguessable subscription id and the app's pinned VAPID key.
 		r.With(httprate.Limit(120, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
@@ -1008,6 +1151,9 @@ func main() {
 		r.Get("/notifications/{did}", h.GetNotifications)
 		r.Delete("/notifications", h.ClearNotifications)
 		r.Post("/notifications/delete", h.DeleteNotification)
+		r.With(httprate.Limit(5, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+			return handlers.AuthedDID(r), nil
+		}))).Post("/notifications/test", testPush)
 
 		// User catalog preferences (write)
 		catalogH := handlers.NewCatalogHandlers(reg)
@@ -1628,4 +1774,19 @@ func (f redactingLogFormatter) NewLogEntry(r *http.Request) middleware.LogEntry 
 		return f.next.NewLogEntry(r2)
 	}
 	return f.next.NewLogEntry(r)
+}
+
+// clientIPKey rate-limits by the phone's address, not the proxy's. Fly's
+// proxy sets Fly-Client-IP (and replaces any the client sent); elsewhere
+// RemoteAddr is the client. Headers a client can set itself (X-Real-IP,
+// True-Client-IP) aren't trusted.
+func clientIPKey(r *http.Request) (string, error) {
+	if ip := strings.TrimSpace(r.Header.Get("Fly-Client-IP")); ip != "" && os.Getenv("FLY_APP_NAME") != "" {
+		return ip, nil
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr, nil
+	}
+	return host, nil
 }

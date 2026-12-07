@@ -2,6 +2,8 @@ import SwiftUI
 
 struct InboxView: View {
     @EnvironmentObject var authManager: AuthManager
+    @EnvironmentObject var statusMonitor: StatusMonitor
+    @State private var showStatus = false
     @StateObject private var stream = NotificationStream()
 
     @State private var notifications: [CourierNotification] = []
@@ -24,6 +26,11 @@ struct InboxView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                if let banner = statusMonitor.bannerText {
+                    OutageBanner(text: banner) { showStatus = true }
+                    Divider()
+                }
+
                 // Filter bar
                 if !notifications.isEmpty && !appFilters.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -114,6 +121,9 @@ struct InboxView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     AccountMenu()
                 }
+            }
+            .sheet(isPresented: $showStatus) {
+                StatusView()
             }
             .alert("Clear Notifications", isPresented: $showClearConfirm) {
                 Button("Clear All", role: .destructive) {

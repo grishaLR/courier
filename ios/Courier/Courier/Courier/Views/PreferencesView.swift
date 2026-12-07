@@ -52,6 +52,8 @@ enum PrefSection: Hashable {
 
 struct PreferencesView: View {
     @EnvironmentObject var authManager: AuthManager
+    @EnvironmentObject var statusMonitor: StatusMonitor
+    @State private var showStatus = false
     @AppStorage("appTheme") private var appTheme: AppTheme = .system
 
     @State private var yourApps: [AppGroup] = []
@@ -84,6 +86,7 @@ struct PreferencesView: View {
                 } else {
                     List {
                         accountCard
+                        statusRow
 
                         Section {
                             sectionHeader(.appearance, title: "Appearance", icon: "paintbrush.fill", tint: .indigo)
@@ -209,6 +212,9 @@ struct PreferencesView: View {
             }
             .scrollContentBackground(.hidden)
             .background(Color("BackgroundColor"))
+            .sheet(isPresented: $showStatus) {
+                StatusView()
+            }
             .navigationTitle("Preferences")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -250,6 +256,54 @@ struct PreferencesView: View {
     }
 
     /// Which account these settings belong to.
+    /// Opens the service status screen, with its test notification.
+    private var statusRow: some View {
+        Section {
+            Button {
+                showStatus = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 28, height: 28)
+                        .background(RoundedRectangle(cornerRadius: 7).fill(Color.teal))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Service status").foregroundStyle(.primary)
+                        Text(statusSummary).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Circle().fill(statusColor).frame(width: 9, height: 9)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .accessibilityHint("Shows whether Courier's services are working, and sends a test notification")
+        }
+        .listRowBackground(card)
+    }
+
+    private var statusSummary: String {
+        if statusMonitor.unreachable { return "Can't reach Courier" }
+        switch statusMonitor.status?.state {
+        case "ok": return "Everything's working · send a test"
+        case "down": return "Notifications are delayed"
+        case "degraded": return statusMonitor.status?.hasBanner == true ? "Notifications may be late" : "Partly working"
+        default: return "Checking…"
+        }
+    }
+
+    private var statusColor: Color {
+        if statusMonitor.unreachable { return .orange }
+        switch statusMonitor.status?.state {
+        case "ok": return .green
+        case "down": return .red
+        case "degraded": return .orange
+        default: return .secondary
+        }
+    }
+
     private var accountCard: some View {
         Section {
             HStack(spacing: 12) {

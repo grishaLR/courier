@@ -279,6 +279,8 @@ type Health struct {
 	LastOK   time.Time `json:"lastOk,omitzero"`
 	LastFail time.Time `json:"lastFail,omitzero"`
 	LastErr  string    `json:"lastError,omitempty"`
+	// Since is when the breaker opened, while it's open.
+	Since time.Time `json:"since,omitzero"`
 	// Hosts and OpenHosts summarise the per-host PDS breakers.
 	Hosts     int `json:"hosts,omitempty"`
 	OpenHosts int `json:"openHosts,omitempty"`
@@ -340,6 +342,7 @@ type breaker struct {
 	lastOK    time.Time
 	lastFail  time.Time
 	lastErr   string
+	openedAt  time.Time // when it last went from closed to open
 }
 
 // allow reports whether a call may go ahead: always while closed; while
@@ -375,6 +378,7 @@ func (b *breaker) done(cfg Config, err error) {
 		b.failures = 0
 		b.openUntil = time.Time{}
 		b.cooldown = 0
+		b.openedAt = time.Time{}
 		b.lastOK = now
 		return
 	}
@@ -388,6 +392,7 @@ func (b *breaker) done(cfg Config, err error) {
 	case b.openUntil.IsZero() && b.failures >= cfg.FailuresToOpen:
 		b.cooldown = cfg.MinCooldown
 		b.openUntil = now.Add(b.cooldown)
+		b.openedAt = now
 	}
 }
 
@@ -401,5 +406,6 @@ func (b *breaker) snapshot(name string) Health {
 		LastOK:   b.lastOK,
 		LastFail: b.lastFail,
 		LastErr:  b.lastErr,
+		Since:    b.openedAt,
 	}
 }

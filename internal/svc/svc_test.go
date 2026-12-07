@@ -88,7 +88,7 @@ func TestBreakerOpensThenTrialsThenCloses(t *testing.T) {
 	if s.calls.Load() != before {
 		t.Fatal("called a service whose breaker is open")
 	}
-	if h := c.Health(); len(h) != 1 || !h[0].Open || h[0].LastErr == "" {
+	if h := c.Health(); len(h) != 1 || !h[0].Open || h[0].LastErr == "" || !h[0].Since.Equal(time.Unix(0, 0)) {
 		t.Fatalf("health %+v", h)
 	}
 
@@ -100,6 +100,10 @@ func TestBreakerOpensThenTrialsThenCloses(t *testing.T) {
 	clk.Add(10 * time.Second)
 	if _, err := c.Get(ctx, Slingshot, s.URL); !errors.Is(err, ErrOpen) {
 		t.Fatalf("err = %v, want ErrOpen during the doubled cooldown", err)
+	}
+	// A failed trial doesn't move when the outage began.
+	if h := c.Health(); !h[0].Since.Equal(time.Unix(0, 0)) {
+		t.Fatalf("since %v", h[0].Since)
 	}
 
 	// Back up: the next trial closes it.
