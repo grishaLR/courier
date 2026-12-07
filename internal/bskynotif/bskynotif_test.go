@@ -225,7 +225,7 @@ func TestFetchRetriesUntilBlueskyListsTheEvent(t *testing.T) {
 	signIn(t, g, f, fullScope, 600)
 	debounce, retryDelays = 20*time.Millisecond, []time.Duration{50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond}
 	defer func() {
-		debounce, retryDelays = 1500*time.Millisecond, []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second}
+		debounce, retryDelays = 1500*time.Millisecond, []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second}
 	}()
 	time.Sleep(5 * time.Millisecond)
 
