@@ -3,15 +3,12 @@ package spacedust
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
-	"math"
 	"net/url"
 	"strings"
 	"sync"
-	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/grishalr/courier-social/internal/wsloop"
 )
 
 // Event is the raw Spacedust WebSocket message.
@@ -80,13 +77,12 @@ var DefaultSources = []Source{
 }
 
 type Client struct {
-	url     string
 	sources []Source
 	dids    map[string]bool
 	mu      sync.RWMutex
-	conn    *websocket.Conn
 	onEvent func(*Event)
 	instant bool
+	loop    *wsloop.Loop
 }
 
 type Option func(*Client)
@@ -103,13 +99,15 @@ func WithSources(sources []Source) Option {
 	}
 }
 
-func NewClient(wsURL string, dids []string, onEvent func(*Event), opts ...Option) *Client {
+// NewClient subscribes to the first of urls that works. A filtered
+// subscription can be quiet for minutes, so there is no idle timeout:
+// pings detect a dead connection.
+func NewClient(urls []string, dids []string, onEvent func(*Event), opts ...Option) *Client {
 	didSet := make(map[string]bool, len(dids))
 	for _, d := range dids {
 		didSet[d] = true
 	}
 	c := &Client{
-		url:     wsURL,
 		sources: DefaultSources,
 		dids:    didSet,
 		onEvent: onEvent,
@@ -117,11 +115,20 @@ func NewClient(wsURL string, dids []string, onEvent func(*Event), opts ...Option
 	for _, opt := range opts {
 		opt(c)
 	}
+	c.loop = wsloop.New(wsloop.Config{
+		Name:      "spacedust",
+		URLs:      urls,
+		BuildURL:  c.buildURL,
+		OnMessage: c.handle,
+	})
 	return c
 }
 
-func (c *Client) buildURL() string {
-	u, _ := url.Parse(c.url)
+func (c *Client) buildURL(base string) string {
+	u, err := url.Parse(base)
+	if err != nil {
+		return base
+	}
 	q := u.Query()
 
 	for _, src := range c.sources {
@@ -142,69 +149,27 @@ func (c *Client) buildURL() string {
 	return u.String()
 }
 
+// Run keeps the subscription alive until ctx is done.
 func (c *Client) Run(ctx context.Context) error {
-	attempt := 0
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-
-		err := c.connect(ctx)
-		if err != nil {
-			attempt++
-			backoff := time.Duration(math.Min(float64(time.Second)*math.Pow(2, float64(attempt)), 5)) * time.Second
-			log.Printf("spacedust: disconnected (%v), reconnecting in %s", err, backoff)
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(backoff):
-			}
-			continue
-		}
-		attempt = 0
-	}
+	return c.loop.Run(ctx)
 }
 
-func (c *Client) connect(ctx context.Context) error {
-	wsURL := c.buildURL()
-	log.Printf("spacedust: connecting to %s", wsURL)
-
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, nil)
-	if err != nil {
-		return fmt.Errorf("dial: %w", err)
+func (c *Client) handle(msg []byte) {
+	var event Event
+	if err := json.Unmarshal(msg, &event); err != nil {
+		log.Printf("spacedust: unmarshal error: %v", err)
+		return
 	}
-	c.conn = conn
-	defer conn.Close()
-
-	log.Println("spacedust: connected")
-
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-
-		_, msg, err := conn.ReadMessage()
-		if err != nil {
-			return fmt.Errorf("read: %w", err)
-		}
-
-		var event Event
-		if err := json.Unmarshal(msg, &event); err != nil {
-			log.Printf("spacedust: unmarshal error: %v", err)
-			continue
-		}
-
-		// Only process create operations
-		if event.Link.Operation != "create" {
-			continue
-		}
-
-		c.onEvent(&event)
+	// Only process create operations
+	if event.Link.Operation != "create" {
+		return
 	}
+	c.onEvent(&event)
+}
+
+// Health reports the connection state.
+func (c *Client) Health() wsloop.Health {
+	return c.loop.Health()
 }
 
 func (c *Client) AddDID(did string) {
@@ -219,8 +184,7 @@ func (c *Client) RemoveDID(did string) {
 	c.mu.Unlock()
 }
 
+// Reconnect reconnects at once so the watched DIDs take effect.
 func (c *Client) Reconnect() {
-	if c.conn != nil {
-		c.conn.Close()
-	}
+	c.loop.Reconnect()
 }

@@ -46,8 +46,18 @@ import (
 func main() {
 	redisURL := env("REDIS_URL", "localhost:6379")
 	port := env("PORT", "8080")
-	jetstreamURL := env("JETSTREAM_URL", "wss://jetstream2.us-east.bsky.network/subscribe")
-	spacedustURL := env("SPACEDUST_URL", "wss://spacedust.microcosm.blue/subscribe")
+	// Comma-separated lists, tried in order; a URL that keeps failing hands
+	// over to the next. The Jetstream list runs from Bluesky's instances
+	// near Fly's iad region to independent ones run by microcosm.
+	jetstreamURLs := envList("JETSTREAM_URL",
+		"wss://jetstream2.us-east.bsky.network/subscribe",
+		"wss://jetstream1.us-east.bsky.network/subscribe",
+		"wss://jetstream.fire.hose.cam/subscribe",
+		"wss://jetstream1.us-west.bsky.network/subscribe",
+		"wss://jetstream2.us-west.bsky.network/subscribe",
+		"wss://jetstream2.fr.hose.cam/subscribe",
+	)
+	spacedustURLs := envList("SPACEDUST_URL", "wss://spacedust.microcosm.blue/subscribe")
 	useSpacedust := env("USE_SPACEDUST", "true") == "true"
 	bskyAPIURL := env("BSKY_API_URL", "https://public.api.bsky.app")
 
@@ -598,7 +608,7 @@ func main() {
 			sdOpts = append(sdOpts, spacedust.WithSources(srcs))
 			log.Printf("spacedust: %d sources from catalog", len(srcs))
 		}
-		sdClient = spacedust.NewClient(spacedustURL, watchedDIDs, onSpacedustEvent, sdOpts...)
+		sdClient = spacedust.NewClient(spacedustURLs, watchedDIDs, onSpacedustEvent, sdOpts...)
 		log.Println("event source: spacedust (bluesky interactions)")
 
 		// Jetstream handles blog posts and subscription management only.
@@ -611,8 +621,11 @@ func main() {
 		}
 		jsCols := append(subscriptions.JetstreamCollections(registry.NonBskyNotificationCollections()), blocks.Collection)
 		jsOpts = append(jsOpts, jetstream.WithCollections(jsCols))
+		// Blocks alone arrive many times a second, so minutes of silence
+		// means the stream is stuck even if it still answers pings.
+		jsOpts = append(jsOpts, jetstream.WithIdleTimeout(5*time.Minute))
 		log.Printf("jetstream: subscribing to %d blog/subscription collections (no DID filter)", len(jsCols))
-		jsClient = jetstream.NewClient(jetstreamURL, nil, onJetstreamEvent, jsOpts...)
+		jsClient = jetstream.NewClient(jetstreamURLs, nil, onJetstreamEvent, jsOpts...)
 		log.Println("event source: jetstream (blog + subscriptions)")
 	} else {
 		var clientOpts []jetstream.Option
@@ -621,7 +634,9 @@ func main() {
 			clientOpts = append(clientOpts, jetstream.WithCursor(cursor))
 			log.Printf("resuming from cursor %d", cursor)
 		}
-		jsClient = jetstream.NewClient(jetstreamURL, watchedDIDs, onJetstreamEvent, clientOpts...)
+		// The whole firehose: never quiet for minutes.
+		clientOpts = append(clientOpts, jetstream.WithIdleTimeout(5*time.Minute))
+		jsClient = jetstream.NewClient(jetstreamURLs, watchedDIDs, onJetstreamEvent, clientOpts...)
 		log.Println("event source: jetstream only")
 	}
 
@@ -1357,6 +1372,20 @@ func collectionShortName(collection string) string {
 		return strings.Join(parts[len(parts)-2:], ".")
 	}
 	return collection
+}
+
+// envList splits a comma-separated variable, or returns fallback if unset.
+func envList(key string, fallback ...string) []string {
+	var out []string
+	for _, v := range strings.Split(os.Getenv(key), ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	if len(out) == 0 {
+		return fallback
+	}
+	return out
 }
 
 func env(key, fallback string) string {

@@ -12,7 +12,6 @@ primary_region = 'iad'
 
 [env]
   PORT = "8080"
-  JETSTREAM_URL = "wss://jetstream2.us-east.bsky.network/subscribe"
   SPACEDUST_URL = "wss://spacedust.microcosm.blue/subscribe"
   BSKY_API_URL = "https://public.api.bsky.app"
   USE_SPACEDUST = "true"
