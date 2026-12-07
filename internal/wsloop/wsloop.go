@@ -55,6 +55,14 @@ type Config struct {
 	// ReconnectDelay gathers Reconnect calls made close together into one
 	// reconnect. Default 1.5s.
 	ReconnectDelay time.Duration
+	// OnGap, if set, is called on every reconnect after the first
+	// connection, with when the previous connection was marked down and
+	// when this one came up: the stretch this subscription missed.
+	// requested is true when the gap was only a Reconnect, so from is
+	// exact; otherwise the connection failed, and may have been stalled for
+	// up to ReadTimeout before from. It runs on the Run goroutine and must
+	// return quickly.
+	OnGap func(from, to time.Time, requested bool)
 }
 
 // Health is a snapshot of the subscription's state.
@@ -74,12 +82,17 @@ type Health struct {
 type Loop struct {
 	cfg Config
 
+	everConnected bool // only touched on the Run goroutine
+
 	mu        sync.Mutex
 	conn      *websocket.Conn
 	urlIdx    int
 	health    Health
-	requested bool        // a reconnect was asked for since the URL was built
-	pending   *time.Timer // a gathered Reconnect waiting to fire
+	requested bool // a reconnect was asked for since the URL was built
+	// downRequested: the current down period has only been Reconnects, no
+	// failures.
+	downRequested bool
+	pending       *time.Timer // a gathered Reconnect waiting to fire
 
 	lastData atomic.Int64 // unix nanos of the last data message, 0 if none
 }
@@ -123,6 +136,9 @@ type outcome struct {
 	connected bool // the dial succeeded
 	healthy   bool // it delivered data for HealthyAfter
 	requested bool // it ended because Reconnect asked
+	// lastFrame is when the connection last received anything (data,
+	// ping or pong): the latest moment it is known to have been working.
+	lastFrame time.Time
 }
 
 var errIdle = errors.New("no data")
@@ -142,7 +158,9 @@ func (l *Loop) Run(ctx context.Context) error {
 		if out.requested {
 			// Asked to reconnect (the watched DIDs changed): at once, and
 			// without touching the failure count.
-			l.markDown(nil, failures)
+			// The drop is exact, but the connection may have stalled
+			// unnoticed before it: the gap starts at its last frame.
+			l.markDown(nil, failures, out.lastFrame)
 			continue
 		}
 		if out.healthy {
@@ -152,7 +170,7 @@ func (l *Loop) Run(ctx context.Context) error {
 		if len(l.cfg.URLs) > 1 && failures%l.cfg.FailuresPerURL == 0 {
 			l.nextURL()
 		}
-		l.markDown(out.err, failures)
+		l.markDown(out.err, failures, time.Time{})
 
 		wait := Backoff(failures, l.cfg.MinBackoff, l.cfg.MaxBackoff)
 		log.Printf("%s: disconnected (%v); retrying %s in %s", l.cfg.Name, out.err, l.currentURL(), wait.Round(time.Millisecond))
@@ -226,6 +244,8 @@ func (l *Loop) session(ctx context.Context, base string) outcome {
 		l.mu.Unlock()
 		return outcome{connected: true, requested: true}
 	}
+	gapFrom := l.health.DownSince
+	gapRequested := l.downRequested
 	l.conn = conn
 	l.health.URL = base
 	l.health.Connected = true
@@ -239,6 +259,10 @@ func (l *Loop) session(ctx context.Context, base string) outcome {
 		l.mu.Unlock()
 	}()
 	log.Printf("%s: connected to %s", l.cfg.Name, base)
+	if l.everConnected && l.cfg.OnGap != nil && !gapFrom.IsZero() {
+		l.cfg.OnGap(gapFrom, connectedAt, gapRequested)
+	}
+	l.everConnected = true
 
 	var sessionData atomic.Int64 // last data in this session, unix nanos
 	sessionData.Store(connectedAt.UnixNano())
@@ -247,8 +271,12 @@ func (l *Loop) session(ctx context.Context, base string) outcome {
 	}
 
 	extend := func() { conn.SetReadDeadline(time.Now().Add(l.cfg.ReadTimeout)) }
-	conn.SetPongHandler(func(string) error { extend(); return nil })
+	var lastFrame atomic.Int64 // unix nanos
+	lastFrame.Store(connectedAt.UnixNano())
+	heard := func() { lastFrame.Store(time.Now().UnixNano()) }
+	conn.SetPongHandler(func(string) error { heard(); extend(); return nil })
 	conn.SetPingHandler(func(data string) error {
+		heard()
 		extend()
 		err := conn.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(5*time.Second))
 		if errors.Is(err, websocket.ErrCloseSent) {
@@ -298,7 +326,7 @@ func (l *Loop) session(ctx context.Context, base string) outcome {
 			l.mu.Unlock()
 			switch {
 			case requested:
-				return outcome{connected: true, requested: true, healthy: healthy()}
+				return outcome{connected: true, requested: true, healthy: healthy(), lastFrame: time.Unix(0, lastFrame.Load())}
 			case idle.Load():
 				// Stuck while still answering pings: always a failure, so
 				// a stuck instance is left for the next one.
@@ -309,6 +337,7 @@ func (l *Loop) session(ctx context.Context, base string) outcome {
 		}
 		now := time.Now().UnixNano()
 		sessionData.Store(now)
+		lastFrame.Store(now)
 		l.lastData.Store(now)
 		inHandler.Store(true)
 		l.cfg.OnMessage(msg)
@@ -318,11 +347,20 @@ func (l *Loop) session(ctx context.Context, base string) outcome {
 	}
 }
 
-func (l *Loop) markDown(err error, failures int) {
+// markDown records a failed or ended session. For a requested reconnect,
+// lastFrame (if set) moves the start of the down period back to when the
+// old connection last heard anything.
+func (l *Loop) markDown(err error, failures int, lastFrame time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.health.Connected || l.health.DownSince.IsZero() {
 		l.health.DownSince = time.Now()
+		if err == nil && !lastFrame.IsZero() && lastFrame.Before(l.health.DownSince) {
+			l.health.DownSince = lastFrame
+		}
+		l.downRequested = err == nil
+	} else if err != nil {
+		l.downRequested = false
 	}
 	l.health.Connected = false
 	l.health.ConnectedSince = time.Time{}

@@ -641,6 +641,15 @@ func main() {
 			sdOpts = append(sdOpts, spacedust.WithSources(srcs))
 			log.Printf("spacedust: %d sources from catalog", len(srcs))
 		}
+		// Spacedust can't replay, so every reconnect leaves a gap; the
+		// failover supervisor replays it from Jetstream. Without a standby
+		// (nothing for Jetstream to cover) gaps aren't replayed; the startup
+		// log says so.
+		sdOpts = append(sdOpts, spacedust.WithOnGap(func(from, to time.Time, requested bool) {
+			if sdFailover != nil {
+				sdFailover.Gap(from, to, requested)
+			}
+		}))
 		sdClient = spacedust.NewClient(spacedustURLs, watchedDIDs, onSpacedustEvent, sdOpts...)
 		log.Println("event source: spacedust (bluesky interactions)")
 

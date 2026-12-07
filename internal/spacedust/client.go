@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/grishalr/courier-social/internal/wsloop"
 )
@@ -82,6 +83,7 @@ type Client struct {
 	mu      sync.RWMutex
 	onEvent func(*Event)
 	instant bool
+	onGap   func(from, to time.Time, requested bool)
 	loop    *wsloop.Loop
 }
 
@@ -90,6 +92,15 @@ type Option func(*Client)
 func WithInstant(instant bool) Option {
 	return func(c *Client) {
 		c.instant = instant
+	}
+}
+
+// WithOnGap is called on every reconnect after the first, with the stretch
+// the subscription missed (Spacedust can't replay); requested means it was
+// only a Reconnect, so from is exact. It must return quickly.
+func WithOnGap(f func(from, to time.Time, requested bool)) Option {
+	return func(c *Client) {
+		c.onGap = f
 	}
 }
 
@@ -120,6 +131,7 @@ func NewClient(urls []string, dids []string, onEvent func(*Event), opts ...Optio
 		URLs:      urls,
 		BuildURL:  c.buildURL,
 		OnMessage: c.handle,
+		OnGap:     c.onGap,
 	})
 	return c
 }

@@ -119,6 +119,95 @@ func TestStandbyRunsUntilReplayCatchesUp(t *testing.T) {
 	}
 }
 
+func TestGapReplaysUntilPastTheReconnect(t *testing.T) {
+	h := newHarness()
+	h.up(h.now)
+	from, to := h.now.Add(-20*time.Second), h.now
+	h.s.Gap(from, to, false)
+	if want := from.Add(-time.Minute); len(h.starts) != 1 || !h.starts[0].Equal(want) {
+		t.Fatalf("starts = %v, want one from %v", h.starts, want)
+	}
+
+	// Primary has been up a long time, but the replay isn't past the gap.
+	h.now = h.now.Add(10 * time.Minute)
+	h.pos = to.Add(20 * time.Second)
+	h.s.Tick()
+	if h.stopped != 0 {
+		t.Fatal("stopped before the replay was CatchUp past the reconnect")
+	}
+	h.pos = to.Add(30 * time.Second)
+	h.s.Tick()
+	if h.stopped != 1 {
+		t.Fatalf("stopped %d times, want 1", h.stopped)
+	}
+}
+
+// A gap from a reconnect the caller asked for starts exactly, so it needs
+// only a few seconds of lead.
+func TestExactGapUsesShortLead(t *testing.T) {
+	h := newHarness()
+	h.up(h.now)
+	from := h.now.Add(-2 * time.Second)
+	h.s.Gap(from, h.now, true)
+	if want := from.Add(-5 * time.Second); len(h.starts) != 1 || !h.starts[0].Equal(want) {
+		t.Fatalf("starts = %v, want one from %v", h.starts, want)
+	}
+}
+
+func TestGapsCloseTogetherShareOneReplay(t *testing.T) {
+	h := newHarness()
+	h.up(h.now)
+	t0 := h.now
+	h.s.Gap(t0.Add(-10*time.Second), t0, false)
+	h.s.Gap(t0.Add(20*time.Second), t0.Add(25*time.Second), false) // while the first runs
+	if len(h.starts) != 1 {
+		t.Fatalf("started %d replays, want 1", len(h.starts))
+	}
+	h.pos = t0.Add(31 * time.Second) // past the first gap, not the second
+	h.s.Tick()
+	if h.stopped != 0 {
+		t.Fatal("stopped before the second gap was replayed")
+	}
+	h.pos = t0.Add(56 * time.Second)
+	h.s.Tick()
+	if h.stopped != 1 {
+		t.Fatalf("stopped %d times, want 1", h.stopped)
+	}
+}
+
+// A gap replay running when the primary goes down for good becomes the
+// standby, and then stops on the standby's rule, not the gap's.
+func TestGapReplayBecomesStandby(t *testing.T) {
+	h := newHarness()
+	h.s.Gap(h.now.Add(-10*time.Second), h.now, false)
+	h.down(h.now)
+	h.now = h.now.Add(3 * time.Minute)
+	h.pos = h.now // well past the gap
+	h.s.Tick()
+	if h.stopped != 0 || len(h.starts) != 1 {
+		t.Fatalf("starts=%d stops=%d, want the gap replay kept as standby", len(h.starts), h.stopped)
+	}
+	back := h.now
+	h.up(back)
+	h.now = back.Add(2 * time.Minute)
+	h.pos = h.now
+	h.s.Tick()
+	if h.stopped != 1 {
+		t.Fatalf("stopped %d times, want 1 after the primary is back", h.stopped)
+	}
+}
+
+// The standby covering a long outage already covers any gap.
+func TestGapDuringStandbyStartsNothing(t *testing.T) {
+	h := newHarness()
+	h.down(h.now.Add(-5 * time.Minute))
+	h.s.Tick()
+	h.s.Gap(h.now.Add(-time.Second), h.now, false)
+	if len(h.starts) != 1 {
+		t.Fatalf("started %d, want 1", len(h.starts))
+	}
+}
+
 func TestFlappingPrimaryKeepsStandby(t *testing.T) {
 	h := newHarness()
 	h.down(h.now.Add(-5 * time.Minute))

@@ -311,6 +311,103 @@ func TestReconnectDuringDialIsKept(t *testing.T) {
 	waitFor(t, "connected", func() bool { return l.Health().Connected })
 }
 
+func TestOnGapReportsEachReconnectButNotTheFirst(t *testing.T) {
+	s := newServer(t, readAll)
+	type gap struct {
+		from, to  time.Time
+		requested bool
+	}
+	gaps := make(chan gap, 4)
+	cfg := fast(s.wsURL())
+	cfg.OnGap = func(from, to time.Time, requested bool) { gaps <- gap{from, to, requested} }
+	l := New(cfg)
+	run(t, l)
+	waitFor(t, "connected", func() bool { return l.Health().Connected })
+	select {
+	case g := <-gaps:
+		t.Fatalf("gap reported for the first connection: %v", g)
+	case <-time.After(100 * time.Millisecond):
+	}
+	before := time.Now()
+	l.Reconnect()
+	select {
+	case g := <-gaps:
+		// A healthy connection's last frame (a pong) is within a ping
+		// interval (50ms here) of the reconnect.
+		if !g.requested || !g.to.After(g.from) || before.Sub(g.from) > 300*time.Millisecond {
+			t.Fatalf("gap %+v, want a requested gap from shortly before %v", g, before)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no gap reported after a reconnect")
+	}
+}
+
+// A requested reconnect on a connection that had silently stalled starts its
+// gap at the last frame it received, not at the reconnect.
+func TestRequestedGapStartsAtLastFrame(t *testing.T) {
+	var n atomic.Int32
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	s := newServer(t, func(c *websocket.Conn) {
+		if n.Add(1) == 1 {
+			<-stop // never reads, so never pongs: stalled
+			return
+		}
+		readAll(c)
+	})
+	type gap struct {
+		from, to  time.Time
+		requested bool
+	}
+	gaps := make(chan gap, 4)
+	cfg := fast(s.wsURL())
+	cfg.ReadTimeout = 5 * time.Second // the stall isn't noticed by itself
+	cfg.OnGap = func(from, to time.Time, requested bool) { gaps <- gap{from, to, requested} }
+	l := New(cfg)
+	run(t, l)
+	waitFor(t, "connected", func() bool { return l.Health().Connected })
+	connected := l.Health().ConnectedSince
+	time.Sleep(300 * time.Millisecond) // stalled for a while
+	asked := time.Now()
+	l.Reconnect()
+	select {
+	case g := <-gaps:
+		if !g.requested || g.from.After(connected.Add(100*time.Millisecond)) {
+			t.Fatalf("gap %+v: want requested, from the last frame (about %v), not the reconnect at %v", g, connected, asked)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no gap reported")
+	}
+}
+
+// A connection that fails (here: the server stops answering pings) reports
+// its gap as not requested.
+func TestOnGapAfterFailureIsNotRequested(t *testing.T) {
+	var n atomic.Int32
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	s := newServer(t, func(c *websocket.Conn) {
+		if n.Add(1) == 1 {
+			<-stop // never reads: the client's read times out
+			return
+		}
+		readAll(c)
+	})
+	gaps := make(chan bool, 4)
+	cfg := fast(s.wsURL())
+	cfg.OnGap = func(_, _ time.Time, requested bool) { gaps <- requested }
+	l := New(cfg)
+	run(t, l)
+	select {
+	case requested := <-gaps:
+		if requested {
+			t.Fatal("gap after a stall reported as requested")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no gap reported")
+	}
+}
+
 func TestHealthWhileDown(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
