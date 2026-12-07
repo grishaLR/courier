@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -897,28 +898,63 @@ func main() {
 		}
 	}
 
+	// Every machine shares its view of the streams through Redis: any of
+	// them can deliver (dedup), so a stream that's down on one machine but
+	// up on another delays nothing.
+	machineID := env("FLY_MACHINE_ID", "")
+	if machineID == "" {
+		machineID, _ = os.Hostname()
+	}
+	board := status.NewBoard(rdb)
+	localHealth := func() status.MachineHealth {
+		m := status.MachineHealth{Machine: machineID, At: time.Now().UTC()}
+		if sdClient != nil {
+			h := sdClient.Health()
+			m.Spacedust = &h
+			m.Covering = sdFailover.Covering()
+		}
+		if jsClient != nil {
+			h := jsClient.Health()
+			m.Jetstream = &h
+		}
+		return m
+	}
+	go func() {
+		for {
+			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := board.Publish(pctx, localHealth()); err != nil {
+				log.Printf("⚠️ status: publishing health: %v", err)
+			}
+			cancel()
+			time.Sleep(30 * time.Second)
+		}
+	}()
+
 	// What /status reports, cached briefly: apps poll it to show an
 	// outage banner.
 	var statusMu sync.Mutex
 	var statusCached status.Report
-	statusReport := func(ctx context.Context) status.Report {
+	statusReport := func() status.Report {
 		statusMu.Lock()
 		defer statusMu.Unlock()
 		if time.Since(statusCached.CheckedAt) < 5*time.Second {
 			return statusCached
 		}
-		pctx, cancel := context.WithTimeout(ctx, time.Second)
+		// Not the request's context: a client hanging up mustn't read as
+		// Redis being down, cached for everyone.
+		pctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		in := status.Inputs{Now: time.Now().UTC(), RedisErr: rdb.Ping(pctx).Err(), Services: services.Health()}
-		if sdClient != nil {
-			h := sdClient.Health()
-			in.Spacedust = &h
-			in.StandbyCovering = sdFailover.Covering()
+		// This machine's live view, plus the others' from Redis.
+		machines := []status.MachineHealth{localHealth()}
+		if others, err := board.All(pctx); err == nil {
+			for _, m := range others {
+				if m.Machine != machineID {
+					machines = append(machines, m)
+				}
+			}
 		}
-		if jsClient != nil {
-			h := jsClient.Health()
-			in.Jetstream = &h
-		}
+		in.Spacedust, in.Jetstream, in.StandbyCovering = status.Merge(machines)
 		statusCached = status.Build(in)
 		return statusCached
 	}
@@ -932,7 +968,7 @@ func main() {
 			Sent   bool          `json:"sent"`
 			Error  string        `json:"error,omitempty"`
 			Status status.Report `json:"status"`
-		}{Status: statusReport(r.Context())}
+		}{Status: statusReport()}
 		reply := func(code int) {
 			w.WriteHeader(code)
 			json.NewEncoder(w).Encode(resp)
@@ -966,8 +1002,12 @@ func main() {
 				push.DataThread: did + "|test",
 			},
 		}
+		// The limit covers queueing too: SendAsync blocks while the push
+		// queue is full, which is when someone is most likely testing.
+		timeout := time.NewTimer(10 * time.Second)
+		defer timeout.Stop()
 		results := make(chan *push.Result, 1)
-		dispatcher.SendAsync(n, results)
+		go dispatcher.SendAsync(n, results)
 		select {
 		case res := <-results:
 			if res.Err != nil {
@@ -985,7 +1025,7 @@ func main() {
 			resp.Sent = true
 			log.Printf("📲 push: test sent to %s", did)
 			reply(http.StatusOK)
-		case <-time.After(10 * time.Second):
+		case <-timeout.C:
 			resp.Error = "The push service didn't answer in time."
 			reply(http.StatusGatewayTimeout)
 		}
@@ -1035,7 +1075,7 @@ func main() {
 	// Apps push every user's notifications from their own servers, so a
 	// per-IP limit would cap all relayed pushes together. Inbound pushes are
 	// limited per subscription instead (see the route below).
-	ipLimit := httprate.LimitByIP(60, time.Minute)
+	ipLimit := httprate.Limit(60, time.Minute, httprate.WithKeyFuncs(clientIPKey))
 	r.Use(func(next http.Handler) http.Handler {
 		limited := ipLimit(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1087,10 +1127,11 @@ func main() {
 		r.Get("/push/config", h.PushConfig)
 
 		// Service health, for the app's outage banner and the status page.
-		r.With(httprate.LimitByIP(60, time.Minute)).Get("/status", func(w http.ResponseWriter, r *http.Request) {
+		// Under the global per-IP limit only: the 5s cache handles load.
+		r.Get("/status", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "public, max-age=5")
-			json.NewEncoder(w).Encode(statusReport(r.Context()))
+			json.NewEncoder(w).Encode(statusReport())
 		})
 
 		// Web Push from apps that push to Courier; authenticated by the
@@ -1733,4 +1774,19 @@ func (f redactingLogFormatter) NewLogEntry(r *http.Request) middleware.LogEntry 
 		return f.next.NewLogEntry(r2)
 	}
 	return f.next.NewLogEntry(r)
+}
+
+// clientIPKey rate-limits by the phone's address, not the proxy's. Fly's
+// proxy sets Fly-Client-IP (and replaces any the client sent); elsewhere
+// RemoteAddr is the client. Headers a client can set itself (X-Real-IP,
+// True-Client-IP) aren't trusted.
+func clientIPKey(r *http.Request) (string, error) {
+	if ip := strings.TrimSpace(r.Header.Get("Fly-Client-IP")); ip != "" && os.Getenv("FLY_APP_NAME") != "" {
+		return ip, nil
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr, nil
+	}
+	return host, nil
 }

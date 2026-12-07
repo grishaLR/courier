@@ -403,6 +403,7 @@ class MainActivity : ComponentActivity() {
     ) {
         val status by StatusMonitor.status.collectAsState()
         val unreachable by StatusMonitor.unreachable.collectAsState()
+        val fresh by StatusMonitor.fresh.collectAsState()
         var selectedFilter by remember { mutableStateOf<String?>(null) }
 
         val filters = remember(notifications) {
@@ -414,7 +415,7 @@ class MainActivity : ComponentActivity() {
         }
 
         Column(modifier = Modifier.padding(padding)) {
-            StatusMonitor.bannerText(status, unreachable)?.let { text ->
+            StatusMonitor.bannerText(status, unreachable, fresh)?.let { text ->
                 OutageBanner(text, onClick = onShowStatus)
                 HorizontalDivider()
             }

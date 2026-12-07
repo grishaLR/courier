@@ -50,3 +50,17 @@ func TestEnrichmentIsBoundedBySlowServices(t *testing.T) {
 		t.Fatalf("health %+v: a short budget cut-off counted as a failure", h)
 	}
 }
+
+func TestClientIPKey(t *testing.T) {
+	r := httptest.NewRequest("GET", "/status", nil)
+	r.RemoteAddr = "10.0.0.1:1234"
+	r.Header.Set("Fly-Client-IP", "203.0.113.9")
+	r.Header.Set("X-Real-IP", "198.51.100.1")
+	if k, _ := clientIPKey(r); k != "10.0.0.1" {
+		t.Fatalf("off Fly: %q", k)
+	}
+	t.Setenv("FLY_APP_NAME", "courier")
+	if k, _ := clientIPKey(r); k != "203.0.113.9" {
+		t.Fatalf("on Fly: %q", k)
+	}
+}

@@ -68,6 +68,14 @@ func TestBothStreamsDown(t *testing.T) {
 	}
 }
 
+// Spacedust only reconnecting: the Jetstream banner, not "can't reach the network".
+func TestBothDownNeedsSpacedustPastReconnecting(t *testing.T) {
+	r := Build(Inputs{Now: now, Spacedust: downFor(30 * time.Second), Jetstream: downFor(5 * time.Minute)})
+	if !strings.Contains(r.Banner, "other than Bluesky") {
+		t.Fatalf("got %q", r.Banner)
+	}
+}
+
 func TestRedisDown(t *testing.T) {
 	r := Build(Inputs{Now: now, RedisErr: errors.New("refused"), Spacedust: up(), Jetstream: up()})
 	if r.State != Down || r.Banner == "" {
@@ -78,16 +86,16 @@ func TestRedisDown(t *testing.T) {
 // Missing details (names, previews) show on the status page, not as a banner.
 func TestServiceOutageShowsWithoutBanner(t *testing.T) {
 	r := Build(Inputs{Now: now, Spacedust: up(), Jetstream: up(), Services: []svc.Health{
-		{Name: svc.AppView, Open: true, LastFail: now.Add(-time.Minute)},
+		{Name: svc.AppView, Open: true, Since: now.Add(-time.Hour), LastFail: now.Add(-time.Minute)},
 		{Name: svc.PDS, Hosts: 12, OpenHosts: 1},
 	}})
 	if r.State != OK || r.Banner != "" {
 		t.Fatalf("got %s %q", r.State, r.Banner)
 	}
-	if c := component(r, svc.AppView); c.State != Degraded || c.Detail == "" {
+	if c := component(r, svc.AppView); c.State != Degraded || c.Detail == "" || !c.Since.Equal(now.Add(-time.Hour)) {
 		t.Fatalf("appview %+v", c)
 	}
-	if c := component(r, svc.PDS); c.State != OK || !strings.Contains(c.Detail, "1 of 12") {
+	if c := component(r, svc.PDS); c.State != OK || !strings.Contains(c.Detail, "1 of the 12") {
 		t.Fatalf("pds %+v", c)
 	}
 }

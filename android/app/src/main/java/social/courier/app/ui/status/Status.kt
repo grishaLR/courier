@@ -33,9 +33,6 @@ import social.courier.app.api.ServiceStatus
 import social.courier.app.api.StatusComponent
 import social.courier.app.api.TestPushResult
 import java.io.IOException
-import java.time.Duration
-import java.time.Instant
-import java.time.OffsetDateTime
 
 /** Keeps the server's status fresh while the app is open, for the outage banner and status sheet. */
 object StatusMonitor {
@@ -45,6 +42,15 @@ object StatusMonitor {
     private val _unreachable = MutableStateFlow(false)
     val unreachable: StateFlow<Boolean> = _unreachable
 
+    /** When this device last got an answer, by its own clock (the server's checkedAt can't be compared with a phone's clock that's off). */
+    @Volatile private var receivedAt: Long = 0L
+    /** The last answer is recent enough to show its banner. Re-checked on every poll, so a banner goes away even while no answer arrives. */
+    private val _fresh = MutableStateFlow(false)
+    val fresh: StateFlow<Boolean> = _fresh
+
+    /** A status older than this says nothing about now: its banner is hidden. */
+    private const val STALE_AFTER_MS = 5 * 60 * 1000L
+
     private var loop: Job? = null
 
     /** Polls every minute until [stop]. */
@@ -53,6 +59,7 @@ object StatusMonitor {
         loop = scope.launch {
             while (isActive) {
                 refresh()
+                _fresh.value = receivedAt != 0L && System.currentTimeMillis() - receivedAt < STALE_AFTER_MS
                 delay(60_000)
             }
         }
@@ -66,6 +73,8 @@ object StatusMonitor {
     suspend fun refresh() {
         try {
             _status.value = ApiClient.api.getStatus()
+            receivedAt = System.currentTimeMillis()
+            _fresh.value = true
             _unreachable.value = false
         } catch (e: HttpException) {
             // A server without /status (an older deploy) is no news.
@@ -83,17 +92,18 @@ object StatusMonitor {
 
     fun update(status: ServiceStatus) {
         _status.value = status
+        receivedAt = System.currentTimeMillis()
+        _fresh.value = true
         _unreachable.value = false
     }
 
-    private fun recentlyChecked(): Boolean {
-        val checked = parseTime(_status.value?.checkedAt) ?: return false
-        return Duration.between(checked, Instant.now()).seconds < 180
-    }
+    private fun recentlyChecked(): Boolean =
+        receivedAt != 0L && System.currentTimeMillis() - receivedAt < 180_000
 
     /** The sentence to show at the top of the inbox, if any. */
-    fun bannerText(status: ServiceStatus?, unreachable: Boolean): String? = when {
+    fun bannerText(status: ServiceStatus?, unreachable: Boolean, fresh: Boolean = _fresh.value): String? = when {
         unreachable -> "Can't reach Courier right now. Notifications may be delayed."
+        !fresh -> null
         !status?.banner.isNullOrBlank() -> status?.banner
         else -> null
     }
@@ -120,10 +130,6 @@ object StatusMonitor {
         }
     }
 }
-
-/** Go writes RFC 3339 times with or without fractional seconds; both parse here. */
-fun parseTime(s: String?): Instant? =
-    s?.let { runCatching { OffsetDateTime.parse(it).toInstant() }.getOrNull() }
 
 private fun stateColor(state: String?): Color = when (state) {
     "ok" -> Color(0xFF34C759)

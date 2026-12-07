@@ -82,13 +82,13 @@ func Build(in Inputs) Report {
 	}
 	add(redis, true, "Courier is having trouble right now. Notifications may be delayed.")
 
-	spacedustDown, jetstreamDown := false, false
+	// States of the two streams, for the both-down banner.
+	spacedustState, jetstreamState := OK, OK
 	if h := in.Spacedust; h != nil {
 		c := Component{ID: "spacedust", Name: "Spacedust (microcosm)",
 			Role: "Tells Courier the moment someone likes, replies to, reposts, quotes, mentions or follows you on Bluesky.", State: OK}
 		msg := ""
 		if !h.Connected {
-			spacedustDown = true
 			c.Since = h.DownSince
 			switch {
 			case in.StandbyCovering:
@@ -104,6 +104,7 @@ func Build(in Inputs) Report {
 				msg = "Bluesky notifications are delayed. They'll arrive once Courier reconnects."
 			}
 		}
+		spacedustState = c.State
 		add(c, true, msg)
 	}
 	if h := in.Jetstream; h != nil {
@@ -111,7 +112,6 @@ func Build(in Inputs) Report {
 			Role: "Carries activity from other apps (Tangled, Leaflet, events and more), new posts from blogs you follow, and your blocks. Also stands in for Spacedust when it's down.", State: OK}
 		msg := ""
 		if !h.Connected {
-			jetstreamDown = true
 			c.Since = h.DownSince
 			if in.Now.Sub(h.DownSince) < reconnecting {
 				c.State = Degraded
@@ -122,6 +122,7 @@ func Build(in Inputs) Report {
 				msg = "Notifications from apps other than Bluesky are delayed. They'll arrive once Courier reconnects."
 			}
 		}
+		jetstreamState = c.State
 		add(c, true, msg)
 	}
 
@@ -135,10 +136,10 @@ func Build(in Inputs) Report {
 		case h.Hosts > 0 && h.OpenHosts > 0:
 			// One PDS being down is normal on an open network: say so,
 			// without calling Courier degraded.
-			c.Detail = fmt.Sprintf("%d of %d recently used servers not answering; their posts show without previews for now.", h.OpenHosts, h.Hosts)
+			c.Detail = fmt.Sprintf("%d of the %d servers Courier has read from since it started aren't answering; posts on those show without previews for now.", h.OpenHosts, h.Hosts)
 		case h.Open:
 			c.State = Degraded
-			c.Since = h.LastFail
+			c.Since = h.Since
 			c.Detail = info.whenDown
 		}
 		add(c, false, "")
@@ -161,8 +162,9 @@ func Build(in Inputs) Report {
 	if worst != nil {
 		r.Banner = worst.message
 	}
-	// Both streams down outranks either one alone.
-	if spacedustDown && jetstreamDown && r.State == Down && redis.State == OK {
+	// Both streams down (past reconnecting, with no standby covering)
+	// outranks either one alone.
+	if spacedustState == Down && jetstreamState == Down && redis.State == OK {
 		r.Banner = "Courier can't reach the network right now. Notifications are delayed and will catch up when it's back."
 	}
 	return r
