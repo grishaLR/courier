@@ -287,6 +287,19 @@ struct PreferencesView: View {
             .scrollContentBackground(.hidden)
             .background(Color("BackgroundColor"))
             .environment(\.defaultMinListHeaderHeight, 0)
+            // With several accounts, which one these settings are for,
+            // pinned above the list.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if authManager.accounts.count > 1, let handle = authManager.handle {
+                    Text("Editing @\(handle)")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color("SecondaryText"))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(.bar)
+                        .accessibilityLabel("Editing preferences for @\(handle)")
+                }
+            }
             .navigationTitle("Preferences")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
