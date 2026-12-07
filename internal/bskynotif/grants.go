@@ -76,7 +76,7 @@ func lockKey(did string) string  { return "bsky_grant_lock:" + did }
 
 // Keys returns every key holding a user's grant data.
 func Keys(did string) []string {
-	return []string{grantKey(did), lockKey(did), seenKey(did), fetchKey(did)}
+	return []string{grantKey(did), lockKey(did), seenKey(did), fetchKey(did), expectKey(did), retryKey(did)}
 }
 
 func (g *Grants) Has(ctx context.Context, did string) bool {

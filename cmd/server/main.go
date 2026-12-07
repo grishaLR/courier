@@ -258,7 +258,7 @@ func main() {
 		// Bluesky events for a user with a grant: ask Bluesky what's new,
 		// so their mutes and filters apply.
 		if strings.HasPrefix(notif.Collection, "app.bsky.") && bskyFetcher.Handles(context.Background(), did) {
-			bskyFetcher.Trigger(did)
+			bskyFetcher.Trigger(did, notif.URI)
 			return
 		}
 
