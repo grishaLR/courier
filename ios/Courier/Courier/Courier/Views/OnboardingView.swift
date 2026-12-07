@@ -33,10 +33,14 @@ struct OnboardingView: View {
 
                 // Logo
                 VStack(spacing: 12) {
+                    // The app icon, shaped like one.
                     Image("Logo")
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 200, height: 200)
+                        .frame(width: 168, height: 168)
+                        .clipShape(RoundedRectangle(cornerRadius: 38, style: .continuous))
+                        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+                        .accessibilityHidden(true)
 
                     Text("Courier")
                         .font(.largeTitle.bold())
