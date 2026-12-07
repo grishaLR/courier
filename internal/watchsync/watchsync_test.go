@@ -137,12 +137,60 @@ func TestReconcileKeepsUsersRegisteredDuringIt(t *testing.T) {
 
 // Announcements a machine already agrees with (its own echoes) change nothing.
 func TestOwnEchoIsANoOp(t *testing.T) {
+	rdb := setup(t)
+	ctx := context.Background()
+	rdb.SAdd(ctx, Key, "did:plc:a")
 	m := &machine{set: map[string]bool{"did:plc:a": true}}
-	s := m.syncer(nil)
-	s.apply("add did:plc:a")
-	s.apply("remove did:plc:b")
-	s.apply("bogus")
+	s := m.syncer(rdb)
+	s.apply(ctx, "add did:plc:a")
+	s.apply(ctx, "remove did:plc:b")
+	s.apply(ctx, "bogus")
 	if m.adds != 0 || !slices.Equal(m.sorted(), []string{"did:plc:a"}) {
 		t.Fatalf("adds=%d set=%v", m.adds, m.sorted())
 	}
+}
+
+// A sign-out and a fresh sign-in announced by two machines can arrive in
+// either order; Redis decides, so the user ends up watched either way.
+func TestAnnouncementsOutOfOrder(t *testing.T) {
+	rdb := setup(t)
+	ctx := context.Background()
+	rdb.SAdd(ctx, Key, "did:plc:a") // the sign-in happened last
+	m := &machine{set: map[string]bool{}}
+	s := m.syncer(rdb)
+	s.apply(ctx, "add did:plc:a")
+	s.apply(ctx, "remove did:plc:a") // stale, arrives second
+	if !slices.Equal(m.sorted(), []string{"did:plc:a"}) {
+		t.Fatalf("got %v, want the user watched", m.sorted())
+	}
+}
+
+// A user who signs out here while a comparison runs isn't added back.
+func TestReconcileDoesNotReAddUsersSignedOutDuringIt(t *testing.T) {
+	rdb := setup(t)
+	ctx := context.Background()
+	rdb.SAdd(ctx, Key, "did:plc:a")
+	m := &machine{set: map[string]bool{}}
+	s := m.syncer(rdb)
+	watching := s.Watching
+	s.Watching = func(d string) bool {
+		// Signed out between SMembers and this check.
+		rdb.SRem(ctx, Key, "did:plc:a")
+		return watching(d)
+	}
+	s.Reconcile(ctx)
+	if m.adds != 0 {
+		t.Fatalf("added %d, want the signed-out user left alone", m.adds)
+	}
+}
+
+// A machine starting up compares at once, without waiting for the first tick.
+func TestRunComparesOnStart(t *testing.T) {
+	rdb := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rdb.SAdd(ctx, Key, "did:plc:a")
+	m := &machine{set: map[string]bool{}}
+	go m.syncer(rdb).Run(ctx) // Interval is an hour
+	waitFor(t, "the startup comparison", func() bool { return slices.Equal(m.sorted(), []string{"did:plc:a"}) })
 }

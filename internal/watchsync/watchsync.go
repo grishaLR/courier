@@ -16,7 +16,9 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Channel carries "add <did>" and "remove <did>".
+// Channel carries "add <did>" and "remove <did>". An announcement is only a
+// prompt to look the DID up in Redis, which decides: so announcements that
+// arrive out of order can't leave a machine wrong.
 const Channel = "watched_dids:changes"
 
 // Key is the Redis set of watched DIDs (see registry).
@@ -48,6 +50,13 @@ func Publish(ctx context.Context, rdb *redis.Client, op, did string) {
 func (s *Syncer) Run(ctx context.Context) {
 	sub := s.RDB.Subscribe(ctx, Channel)
 	defer sub.Close()
+	// Once subscribed, compare straight away: anything registered between
+	// loading the watched users at startup and now would otherwise wait for
+	// the first tick.
+	if _, err := sub.Receive(ctx); err != nil {
+		log.Printf("watchsync: subscribe: %v", err)
+	}
+	s.Reconcile(ctx)
 	msgs := sub.Channel()
 
 	interval := s.Interval
@@ -65,33 +74,34 @@ func (s *Syncer) Run(ctx context.Context) {
 			if !ok {
 				return
 			}
-			s.apply(m.Payload)
+			s.apply(ctx, m.Payload)
 		case <-t.C:
 			s.Reconcile(ctx)
 		}
 	}
 }
 
-func (s *Syncer) apply(payload string) {
+func (s *Syncer) apply(ctx context.Context, payload string) {
 	op, did, ok := strings.Cut(payload, " ")
-	if !ok || !strings.HasPrefix(did, "did:") {
+	if !ok || (op != "add" && op != "remove") || !strings.HasPrefix(did, "did:") {
 		return
 	}
-	switch op {
-	case "add":
-		if !s.Watching(did) {
-			s.Add(did)
-		}
-	case "remove":
-		if s.Watching(did) {
-			s.Remove(did)
-		}
+	watched, err := s.RDB.SIsMember(ctx, Key, did).Result()
+	if err != nil {
+		log.Printf("watchsync: look up %s: %v", did, err)
+		return // the next comparison catches up
+	}
+	switch {
+	case watched && !s.Watching(did):
+		s.Add(did)
+	case !watched && s.Watching(did):
+		s.Remove(did)
 	}
 }
 
-// Reconcile makes this machine's set match Redis. A DID missing from the
-// snapshot is checked again before it's removed, since it may have been
-// registered here after the snapshot was taken.
+// Reconcile makes this machine's set match Redis. Each difference from the
+// snapshot is checked again before it's acted on, since a user may have
+// registered or signed out here after the snapshot was taken.
 func (s *Syncer) Reconcile(ctx context.Context) {
 	remote, err := s.RDB.SMembers(ctx, Key).Result()
 	if err != nil {
@@ -102,10 +112,14 @@ func (s *Syncer) Reconcile(ctx context.Context) {
 	added := 0
 	for _, did := range remote {
 		inRedis[did] = true
-		if !s.Watching(did) {
-			s.Add(did)
-			added++
+		if s.Watching(did) {
+			continue
 		}
+		if still, err := s.RDB.SIsMember(ctx, Key, did).Result(); err != nil || !still {
+			continue
+		}
+		s.Add(did)
+		added++
 	}
 	removed := 0
 	for _, did := range s.Local() {
