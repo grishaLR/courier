@@ -30,6 +30,7 @@ type Client struct {
 	onCursor    func(int64)
 	collections []string
 	idleTimeout time.Duration
+	name        string
 	loop        *wsloop.Loop
 
 	// lastBase is the instance of the previous connection. lowerOK lets
@@ -59,6 +60,13 @@ func WithOnCursor(fn func(int64)) Option {
 	}
 }
 
+// WithName sets the name used in logs. Default "jetstream".
+func WithName(name string) Option {
+	return func(c *Client) {
+		c.name = name
+	}
+}
+
 // WithIdleTimeout reconnects when no event has arrived for d, even though
 // the connection still answers pings. Use it only for subscriptions that are
 // never quiet for that long.
@@ -78,12 +86,13 @@ func NewClient(urls []string, dids []string, onEvent func(*Event), opts ...Optio
 	c := &Client{
 		dids:    didSet,
 		onEvent: onEvent,
+		name:    "jetstream",
 	}
 	for _, opt := range opts {
 		opt(c)
 	}
 	c.loop = wsloop.New(wsloop.Config{
-		Name:        "jetstream",
+		Name:        c.name,
 		URLs:        urls,
 		BuildURL:    c.buildURL,
 		OnMessage:   c.handle,

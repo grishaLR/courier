@@ -29,6 +29,7 @@ import (
 	"github.com/grishalr/courier-social/internal/blocks"
 	"github.com/grishalr/courier-social/internal/bskynotif"
 	"github.com/grishalr/courier-social/internal/classifier"
+	"github.com/grishalr/courier-social/internal/failover"
 	"github.com/grishalr/courier-social/internal/hydrator"
 	"github.com/grishalr/courier-social/internal/inbound"
 	"github.com/grishalr/courier-social/internal/jetstream"
@@ -313,9 +314,11 @@ func main() {
 			return
 		}
 
-		// Dedup — only one machine should process each notification
+		// Dedup — only one machine should process each notification, and a
+		// standby replaying an outage mustn't repeat what Spacedust already
+		// delivered, so remember for longer than the longest replay.
 		dedupKey := fmt.Sprintf("dedup:%s:%s", did, notif.URI)
-		if !rdb.SetNX(context.Background(), dedupKey, "1", 60*time.Second).Val() {
+		if !rdb.SetNX(context.Background(), dedupKey, "1", dedupTTL).Val() {
 			log.Printf("🔍 dedup: skipping %s for %s", notif.URI, did)
 			return // another machine already processed this
 		}
@@ -516,6 +519,25 @@ func main() {
 		}
 	}
 
+	// classifyForWatched finds which watched users a commit is for and
+	// queues a notification for each.
+	classifyForWatched := func(event *jetstream.Event) {
+		didMu.RLock()
+		defer didMu.RUnlock()
+
+		if didSet[event.Did] {
+			return // skip own writes
+		}
+
+		for did := range didSet {
+			notif := classifier.Classify(event, did)
+			if notif == nil {
+				continue
+			}
+			enqueue(notif, nil)
+		}
+	}
+
 	// Jetstream event handler (legacy/fallback)
 	onJetstreamEvent := func(event *jetstream.Event) {
 		// A Courier user blocked or unblocked someone.
@@ -550,20 +572,7 @@ func main() {
 
 		// Scan all watched users to find who this event targets.
 		// In hybrid mode this only runs for non-bsky collections (bsky filtered above).
-		didMu.RLock()
-		defer didMu.RUnlock()
-
-		if didSet[event.Did] {
-			return // skip own writes
-		}
-
-		for did := range didSet {
-			notif := classifier.Classify(event, did)
-			if notif == nil {
-				continue
-			}
-			enqueue(notif, nil)
-		}
+		classifyForWatched(event)
 	}
 
 	// Spacedust event handler
@@ -592,6 +601,7 @@ func main() {
 	// Event source: Spacedust (default) or Jetstream (fallback)
 	var sdClient *spacedust.Client
 	var jsClient *jetstream.Client
+	var sdFailover *failover.Supervisor
 
 	if useSpacedust {
 		// Spacedust for all app interactions — sources derived from catalog
@@ -627,6 +637,34 @@ func main() {
 		log.Printf("jetstream: subscribing to %d blog/subscription collections (no DID filter)", len(jsCols))
 		jsClient = jetstream.NewClient(jetstreamURLs, nil, onJetstreamEvent, jsOpts...)
 		log.Println("event source: jetstream (blog + subscriptions)")
+
+		// While Spacedust is down, a second Jetstream subscription covers the
+		// collections only Spacedust was reading, replaying from the moment
+		// it dropped so the outage leaves no gap. Events it overlaps with
+		// Spacedust on either side are deduplicated downstream.
+		if standby := standbyCollections(registry.SpacedustSources(), jsCols); len(standby) > 0 {
+			sdFailover = &failover.Supervisor{
+				Name:    "spacedust",
+				Primary: sdClient.Health,
+				Start: func(since time.Time) func() {
+					sctx, stop := context.WithCancel(ctx)
+					fb := jetstream.NewClient(jetstreamURLs, nil,
+						func(e *jetstream.Event) {
+							if e.Commit != nil {
+								classifyForWatched(e)
+							}
+						},
+						jetstream.WithName("jetstream-standby"),
+						jetstream.WithCollections(standby),
+						jetstream.WithCursor(since.UnixMicro()),
+						jetstream.WithIdleTimeout(5*time.Minute),
+					)
+					go fb.Run(sctx)
+					return stop
+				},
+			}
+			log.Printf("failover: Jetstream standby covers %d collections if Spacedust goes down", len(standby))
+		}
 	} else {
 		var clientOpts []jetstream.Option
 		clientOpts = append(clientOpts, jetstream.WithOnCursor(onCursor))
@@ -903,6 +941,9 @@ func main() {
 			}
 		}()
 	}
+	if sdFailover != nil {
+		go sdFailover.Run(15*time.Second, ctx.Done())
+	}
 
 	srv := &http.Server{Addr: ":" + port, Handler: r}
 	go func() {
@@ -1060,6 +1101,11 @@ func pushThread(n *EnrichedNotification) string {
 // replay after reconnecting, a backdated or imported record) are still kept
 // in the history, without a push.
 const staleAfter = 30 * time.Minute
+
+// dedupTTL is how long a delivered notification is remembered: longer than
+// the Spacedust standby's longest replay (failover.Supervisor.MaxReplay,
+// 2h, plus its lead).
+const dedupTTL = 3 * time.Hour
 
 // recordTime is when a record says it was made: its createdAt, or a
 // document's publishedAt. ok is false when it says neither.
@@ -1372,6 +1418,26 @@ func collectionShortName(collection string) string {
 		return strings.Join(parts[len(parts)-2:], ".")
 	}
 	return collection
+}
+
+// standbyCollections is what a Jetstream standby must read to cover
+// Spacedust: the collections of its link sources ("collection:path") that
+// the main Jetstream subscription doesn't already read.
+func standbyCollections(spacedustSources, mainJetstream []string) []string {
+	have := make(map[string]bool, len(mainJetstream))
+	for _, c := range mainJetstream {
+		have[c] = true
+	}
+	var out []string
+	for _, src := range spacedustSources {
+		col, _, _ := strings.Cut(src, ":")
+		if col == "" || have[col] {
+			continue
+		}
+		have[col] = true
+		out = append(out, col)
+	}
+	return out
 }
 
 // envList splits a comma-separated variable, or returns fallback if unset.
