@@ -234,6 +234,15 @@ func (h *Handlers) UpdateDeviceToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var err error
+	if req.Platform == "" && isAPNsToken(req.DeviceToken) {
+		// iOS clients up to 1.0.7 send only the token. Keeping the
+		// account's stored platform sent an iPhone's APNs token to FCM
+		// whenever the account had last registered from Android: FCM
+		// rejects it, the token is cleared, and that iPhone gets no pushes
+		// while its inbox fills. An APNs token is plain hex, which an FCM
+		// token never is, so it says which platform it's for.
+		req.Platform = "ios"
+	}
 	if req.Platform == "" {
 		// Older clients send only a rotated token for their existing platform.
 		if req.DeviceToken == "" {
@@ -384,4 +393,19 @@ func jsonResp(w http.ResponseWriter, code int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
+}
+
+// isAPNsToken reports whether token looks like an APNs device token: hex,
+// an even number of digits (32 bytes today; Apple says the length may
+// change). FCM tokens carry ':' and base64url letters, so never match.
+func isAPNsToken(token string) bool {
+	if len(token) < 32 || len(token) > 200 || len(token)%2 != 0 {
+		return false
+	}
+	for _, c := range token {
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
