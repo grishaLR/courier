@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -70,7 +72,18 @@ func newFakeServer(t *testing.T) *fakeServer {
 				w.WriteHeader(401)
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"notifications": f.notifications})
+			// Newest first, paged like Bluesky: the cursor is an offset here.
+			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+			start, _ := strconv.Atoi(r.URL.Query().Get("cursor"))
+			if limit <= 0 {
+				limit = 50
+			}
+			end := min(start+limit, len(f.notifications))
+			resp := map[string]any{"notifications": f.notifications[min(start, end):end]}
+			if end < len(f.notifications) {
+				resp["cursor"] = strconv.Itoa(end)
+			}
+			json.NewEncoder(w).Encode(resp)
 		case "/token":
 			r.ParseForm()
 			if r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("refresh_token") != f.refreshToken {
@@ -304,5 +317,81 @@ func TestSweepSkipsUsersJustFetched(t *testing.T) {
 func TestSweepKeyIsCleanedUpOnRevoke(t *testing.T) {
 	if !slices.Contains(Keys("did:plc:x"), sweepKey("did:plc:x")) {
 		t.Fatal("Keys misses the sweep key")
+	}
+}
+
+// likes returns n unread likes, newest first, indexed from ago+n seconds
+// ago to ago seconds ago.
+func likes(prefix string, n int, ago time.Duration) []map[string]any {
+	out := make([]map[string]any, n)
+	for i := range n {
+		out[i] = notification("like", fmt.Sprintf("at://did:plc:them/app.bsky.feed.like/%s%d", prefix, i), ago+time.Duration(i)*time.Second, false, map[string]any{})
+	}
+	return out
+}
+
+// A burst larger than one page between fetches is delivered in full.
+func TestFetchPagesBackThroughABurst(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	// Signed in before the burst.
+	signIn(t, g, f, fullScope, 600)
+	g.rdb.Set(context.Background(), seenKey("did:plc:me"), time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano), 0)
+	f.notifications = likes("a", 250, 0)
+	fe, got := collect(g)
+	if err := fe.Fetch(context.Background(), "did:plc:me"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 250 {
+		t.Fatalf("delivered %d, want all 250", len(*got))
+	}
+	if n := requests(f); n != 3 {
+		t.Fatalf("%d pages, want 3", n)
+	}
+}
+
+// The next fetch stops where the last one got to, even if older items are
+// still unread (a user who never opens Bluesky).
+func TestFetchStopsAtTheLastFetch(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 600)
+	g.rdb.Set(context.Background(), seenKey("did:plc:me"), time.Now().Add(-20*time.Hour).UTC().Format(time.RFC3339Nano), 0)
+	f.notifications = likes("old", 400, 10*time.Minute) // all unread, from 10m to ~17m ago
+	fe, got := collect(g)
+	ctx := context.Background()
+	if err := fe.Fetch(ctx, "did:plc:me"); err != nil {
+		t.Fatal(err)
+	}
+	*got = nil
+	before := requests(f)
+	f.notifications = append(likes("new", 5, 0), f.notifications...)
+	if err := fe.Fetch(ctx, "did:plc:me"); err != nil {
+		t.Fatal(err)
+	}
+	if n := requests(f) - before; n != 1 {
+		t.Fatalf("second fetch read %d pages, want 1", n)
+	}
+	if len(*got) < 5 {
+		t.Fatalf("delivered %d, want the 5 new ones", len(*got))
+	}
+}
+
+// A runaway burst is capped at maxPages, newest first.
+func TestFetchPagingIsCapped(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 600)
+	g.rdb.Set(context.Background(), seenKey("did:plc:me"), time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano), 0)
+	f.notifications = likes("a", 800, 0)
+	fe, got := collect(g)
+	if err := fe.Fetch(context.Background(), "did:plc:me"); err != nil {
+		t.Fatal(err)
+	}
+	if n := requests(f); n != maxPages {
+		t.Fatalf("%d pages, want %d", n, maxPages)
+	}
+	if len(*got) != maxPages*pageLimit {
+		t.Fatalf("delivered %d, want %d", len(*got), maxPages*pageLimit)
 	}
 }
