@@ -4,8 +4,12 @@ import Foundation
 struct Account: Codable, Identifiable, Equatable {
     let did: String
     var handle: String
+    /// Bluesky profile picture, refreshed from the profile on launch.
+    var avatar: String?
 
     var id: String { did }
+
+    var avatarURL: URL? { avatar.flatMap(URL.init(string:)) }
 }
 
 /// The accounts signed in on this phone, Bluesky-app style: each keeps its
@@ -20,6 +24,9 @@ final class AuthManager: ObservableObject {
     /// The active account.
     @Published var did: String?
     @Published var handle: String?
+
+    /// The active account, for views that need more than its DID.
+    var activeAccount: Account? { accounts.first { $0.did == did } }
 
     private(set) var sessionToken: String?
     private let defaults = UserDefaults.standard
@@ -41,6 +48,23 @@ final class AuthManager: ObservableObject {
         }
         let active = accounts.first { $0.did == defaults.string(forKey: activeKey) } ?? accounts.first
         activate(active)
+        Task { await refreshProfiles() }
+    }
+
+    /// Updates each account's handle and avatar from its profile. Failures
+    /// keep what was saved: the avatar is decoration.
+    func refreshProfiles() async {
+        for account in accounts {
+            guard let profile = await ProfileService.fetch(did: account.did),
+                  let i = accounts.firstIndex(where: { $0.did == account.did }) else { continue }
+            var updated = accounts[i]
+            updated.avatar = profile.avatar ?? updated.avatar
+            if let h = profile.handle, h != "handle.invalid" { updated.handle = h }
+            guard updated != accounts[i] else { continue }
+            accounts[i] = updated
+            if updated.did == did { handle = updated.handle }
+        }
+        saveAccounts()
     }
 
     /// Before multiple accounts, the one session was stored under fixed keys.
@@ -99,6 +123,7 @@ final class AuthManager: ObservableObject {
 
         await APIClient.shared.setSessionToken(result.sessionToken)
         activate(account)
+        Task { await refreshProfiles() }
 
         // Register the device for this account with its own session.
         if let token = PushManager.shared.deviceToken {

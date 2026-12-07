@@ -36,7 +36,7 @@ struct AccountMenu: View {
                 }
             }
         } label: {
-            Image(systemName: authManager.accounts.count > 1 ? "person.2.circle" : "person.crop.circle")
+            AccountAvatar(account: authManager.activeAccount, size: 30)
         }
         .accessibilityLabel("Accounts")
         .sheet(isPresented: $showAddAccount) {
@@ -57,5 +57,38 @@ struct AccountMenu: View {
                  ? "You'll stop getting notifications for this account. Your other accounts stay signed in."
                  : "You'll stop getting notifications.")
         }
+    }
+}
+
+/// An account's profile picture in a circle, or a person symbol when there
+/// is none or it hasn't loaded.
+struct AccountAvatar: View {
+    let account: Account?
+    var size: CGFloat = 30
+
+    var body: some View {
+        Group {
+            if let url = account?.avatarURL {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        placeholder
+                    }
+                }
+            } else {
+                placeholder
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .accessibilityHidden(true)
+    }
+
+    private var placeholder: some View {
+        Image(systemName: "person.crop.circle.fill")
+            .resizable()
+            .scaledToFit()
+            .foregroundStyle(Color.accentColor)
     }
 }
