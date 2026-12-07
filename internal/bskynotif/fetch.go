@@ -85,7 +85,7 @@ func (f *Fetcher) Trigger(did, uri string) {
 
 // Retries for records Bluesky hasn't listed yet, after a fetch that missed
 // them: waits between fetches.
-var retryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second}
+var retryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second}
 
 func (f *Fetcher) scheduleFetch(did string, after time.Duration) {
 	time.AfterFunc(after, func() {
