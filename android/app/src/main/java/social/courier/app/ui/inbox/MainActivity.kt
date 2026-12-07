@@ -119,13 +119,15 @@ class MainActivity : ComponentActivity() {
      * the active one is what the inbox and preferences show.
      */
     @Composable
-    private fun AccountSwitcher() {
+    private fun AccountSwitcher(editing: Boolean = false) {
         var open by remember { mutableStateOf(false) }
         val accounts = remember(open) { authManager.accounts }
         val active = authManager.did
         Box {
             Text(
-                "@${authManager.handle ?: active ?: ""} ▾",
+                // On Preferences, with several accounts: whose settings these are.
+                (if (editing && accounts.size > 1) "Editing " else "") +
+                    "@${authManager.handle ?: active ?: ""} ▾",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.clickable { open = true },
@@ -284,7 +286,7 @@ class MainActivity : ComponentActivity() {
                     title = {
                         Column {
                             Text(if (currentTab == AppTab.Inbox) "Inbox" else "Preferences")
-                            AccountSwitcher()
+                            AccountSwitcher(editing = currentTab == AppTab.Preferences)
                         }
                     },
                     navigationIcon = {
