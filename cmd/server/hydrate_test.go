@@ -67,8 +67,11 @@ func TestMissingProfileIsMarkedThenFilledBySweep(t *testing.T) {
 		t.Fatalf("marked users %v", users)
 	}
 
+	// The first sweep released its lock when it finished.
+	if rdb.Exists(context.Background(), "hydrate_sweep").Val() != 0 {
+		t.Fatal("sweep lock held after the sweep")
+	}
 	down.Store(false)
-	rdb.Del(context.Background(), "hydrate_sweep")
 	sweepIncomplete(rdb, d)
 	raw, _ := d.reg.FindNotification(context.Background(), "did:plc:me", e.URI)
 	var got EnrichedNotification

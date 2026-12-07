@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"os"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/grishalr/courier-social/api/handlers"
@@ -93,13 +95,26 @@ func rehydrate(ctx context.Context, d hydrateDeps, e *EnrichedNotification) bool
 	return true
 }
 
+// sweepLockTTL bounds how long a machine that died mid-sweep holds the
+// lock; a sweep releases it when it finishes.
+const sweepLockTTL = 15 * time.Minute
+
+// releaseScript deletes the lock only if it's still this sweep's.
+var releaseScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0
+`)
+
 // sweepIncomplete retries every user's incomplete notifications from the
-// last sweepFor. One machine sweeps at a time.
+// last sweepFor. One machine sweeps at a time, holding the lock until it
+// finishes.
 func sweepIncomplete(rdb *redis.Client, d hydrateDeps) {
 	ctx := context.Background()
-	if !rdb.SetNX(ctx, "hydrate_sweep", "1", sweepEvery-10*time.Second).Val() {
+	token := strconv.FormatInt(time.Now().UnixNano(), 36) + os.Getenv("FLY_MACHINE_ID")
+	if !rdb.SetNX(ctx, "hydrate_sweep", token, sweepLockTTL).Val() {
 		return
 	}
+	defer releaseScript.Run(ctx, rdb, []string{"hydrate_sweep"}, token)
 	dids, err := d.reg.IncompleteUsers(ctx)
 	if err != nil {
 		return
@@ -110,6 +125,7 @@ func sweepIncomplete(rdb *redis.Client, d hydrateDeps) {
 }
 
 func sweepUser(ctx context.Context, d hydrateDeps, did string) {
+	started := time.Now()
 	raws, err := d.reg.GetNotifications(ctx, did)
 	if err != nil {
 		return
@@ -140,10 +156,9 @@ func sweepUser(ctx context.Context, d hydrateDeps, did string) {
 		log.Printf("hydrate: filled in %d notifications for %s (%d still missing details)", filled, did, left)
 	}
 	if left == 0 {
-		// A notification stored since GetNotifications is marked again by
-		// its own store, unless it lands between the read and this
-		// removal; then the app's "Load details" still fills it in.
-		d.reg.UnmarkIncomplete(ctx, did)
+		// Unless marked again since this read: a notification stored
+		// meanwhile keeps its mark.
+		d.reg.UnmarkIncomplete(ctx, did, started)
 	}
 }
 

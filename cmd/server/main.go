@@ -117,8 +117,6 @@ func main() {
 		actionCounts = counts.New(rdb, services, u)
 	}
 	linkResolver.SlingshotURL = slingshotURL
-	// Accounts each user blocked on Bluesky: their notifications are dropped
-	// on every app.
 	// Fill in notifications stored without some details (a service was
 	// down) once it's back.
 	go func() {
@@ -128,6 +126,8 @@ func main() {
 		}
 	}()
 
+	// Accounts each user blocked on Bluesky: their notifications are dropped
+	// on every app.
 	blockStore := blocks.New(rdb, linkResolver.PDS, netguard.NewClient(15*time.Second))
 	// Until a user's list has loaded (their PDS unreachable), Constellation
 	// says whether they've blocked an account.
