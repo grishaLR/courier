@@ -124,6 +124,16 @@ func NewClient(urls []string, dids []string, onEvent func(*Event), opts ...Optio
 	return c
 }
 
+// Sources returns the link sources this client subscribes to
+// ("collection:path"): the catalog's, or DefaultSources without one.
+func (c *Client) Sources() []string {
+	out := make([]string, len(c.sources))
+	for i, src := range c.sources {
+		out[i] = string(src)
+	}
+	return out
+}
+
 func (c *Client) buildURL(base string) string {
 	u, err := url.Parse(base)
 	if err != nil {

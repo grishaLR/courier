@@ -29,6 +29,7 @@ import (
 	"github.com/grishalr/courier-social/internal/blocks"
 	"github.com/grishalr/courier-social/internal/bskynotif"
 	"github.com/grishalr/courier-social/internal/classifier"
+	"github.com/grishalr/courier-social/internal/failover"
 	"github.com/grishalr/courier-social/internal/hydrator"
 	"github.com/grishalr/courier-social/internal/inbound"
 	"github.com/grishalr/courier-social/internal/jetstream"
@@ -49,13 +50,26 @@ func main() {
 	// Comma-separated lists, tried in order; a URL that keeps failing hands
 	// over to the next. The Jetstream list runs from Bluesky's instances
 	// near Fly's iad region to independent ones run by microcosm.
+	// Public Jetstreams, nearest to Fly's iad first, alternating operators
+	// so moving to the next one also gets away from an operator's outage.
+	// All checked live and replaying from a cursor (Dec 2026); the list of
+	// instances and their health is kept at https://pulsar.feeds.blue.
 	jetstreamURLs := envList("JETSTREAM_URL",
-		"wss://jetstream2.us-east.bsky.network/subscribe",
-		"wss://jetstream1.us-east.bsky.network/subscribe",
-		"wss://jetstream.fire.hose.cam/subscribe",
-		"wss://jetstream1.us-west.bsky.network/subscribe",
-		"wss://jetstream2.us-west.bsky.network/subscribe",
-		"wss://jetstream2.fr.hose.cam/subscribe",
+		"wss://jetstream2.us-east.bsky.network/subscribe",  // Bluesky, Virginia
+		"wss://jetstream1.us-east.fire.hose.cam/subscribe", // microcosm, US east
+		"wss://nyc.firehose.stream/subscribe",              // firehose.stream, Virginia
+		"wss://jetstream1.us-east.bsky.network/subscribe",  // Bluesky, Virginia
+		"wss://jetstream.fire.hose.cam/subscribe",          // microcosm, Montreal
+		"wss://jet.firehose.stream/subscribe",              // firehose.stream
+		"wss://jetstream1.eurosky.network/subscribe",       // Eurosky
+		"wss://jetstream.waow.tech/subscribe",              // waow.tech, Germany; keeps an archive
+		"wss://jetstream1.us-west.bsky.network/subscribe",  // Bluesky, California
+		"wss://sfo.firehose.stream/subscribe",              // firehose.stream, Oregon
+		"wss://jetstream2.fr.hose.cam/subscribe",           // microcosm, Germany
+		"wss://frankfurt.firehose.stream/subscribe",        // firehose.stream, Frankfurt
+		"wss://jetstream2.us-west.bsky.network/subscribe",  // Bluesky, California
+		"wss://london.firehose.stream/subscribe",           // firehose.stream, London
+		"wss://chennai.firehose.stream/subscribe",          // firehose.stream, Mumbai
 	)
 	spacedustURLs := envList("SPACEDUST_URL", "wss://spacedust.microcosm.blue/subscribe")
 	useSpacedust := env("USE_SPACEDUST", "true") == "true"
@@ -313,9 +327,11 @@ func main() {
 			return
 		}
 
-		// Dedup — only one machine should process each notification
+		// Dedup — only one machine should process each notification, and a
+		// standby replaying an outage mustn't repeat what Spacedust already
+		// delivered, so remember for longer than the longest replay.
 		dedupKey := fmt.Sprintf("dedup:%s:%s", did, notif.URI)
-		if !rdb.SetNX(context.Background(), dedupKey, "1", 60*time.Second).Val() {
+		if !rdb.SetNX(context.Background(), dedupKey, "1", dedupTTL).Val() {
 			log.Printf("🔍 dedup: skipping %s for %s", notif.URI, did)
 			return // another machine already processed this
 		}
@@ -445,6 +461,14 @@ func main() {
 			log.Printf("⚠️ notif queue full, dropping %s for %s", notif.URI, notif.ForDID)
 		}
 	}
+	// enqueueWait waits for queue space instead of dropping: for a replay,
+	// which arrives far faster than live traffic and can't be fetched again.
+	enqueueWait := func(ctx context.Context, notif *classifier.Notification) {
+		select {
+		case notifQueue <- notifJob{notif: notif}:
+		case <-ctx.Done():
+		}
+	}
 
 	// Blog post notification processing — when a subscribed author publishes a new document
 	processBlogPost := func(event *jetstream.Event, platform string) {
@@ -516,6 +540,26 @@ func main() {
 		}
 	}
 
+	// classifyForWatched queues a notification for every watched user a
+	// commit is for. It skips only a user's own writes, as Spacedust does,
+	// so one Courier user acting on another's content still notifies them.
+	// With wait set (a standby replaying an outage) it waits for queue space
+	// instead of dropping, until ctx is done.
+	classifyForWatched := func(ctx context.Context, event *jetstream.Event, wait bool) {
+		notifs := classifier.ClassifyWatched(event, func(did string) bool {
+			didMu.RLock()
+			defer didMu.RUnlock()
+			return didSet[did]
+		})
+		for _, notif := range notifs {
+			if wait {
+				enqueueWait(ctx, notif)
+			} else {
+				enqueue(notif, nil)
+			}
+		}
+	}
+
 	// Jetstream event handler (legacy/fallback)
 	onJetstreamEvent := func(event *jetstream.Event) {
 		// A Courier user blocked or unblocked someone.
@@ -550,20 +594,7 @@ func main() {
 
 		// Scan all watched users to find who this event targets.
 		// In hybrid mode this only runs for non-bsky collections (bsky filtered above).
-		didMu.RLock()
-		defer didMu.RUnlock()
-
-		if didSet[event.Did] {
-			return // skip own writes
-		}
-
-		for did := range didSet {
-			notif := classifier.Classify(event, did)
-			if notif == nil {
-				continue
-			}
-			enqueue(notif, nil)
-		}
+		classifyForWatched(ctx, event, false)
 	}
 
 	// Spacedust event handler
@@ -592,6 +623,7 @@ func main() {
 	// Event source: Spacedust (default) or Jetstream (fallback)
 	var sdClient *spacedust.Client
 	var jsClient *jetstream.Client
+	var sdFailover *failover.Supervisor
 
 	if useSpacedust {
 		// Spacedust for all app interactions — sources derived from catalog
@@ -627,6 +659,43 @@ func main() {
 		log.Printf("jetstream: subscribing to %d blog/subscription collections (no DID filter)", len(jsCols))
 		jsClient = jetstream.NewClient(jetstreamURLs, nil, onJetstreamEvent, jsOpts...)
 		log.Println("event source: jetstream (blog + subscriptions)")
+
+		// While Spacedust is down, a second Jetstream subscription covers the
+		// collections only Spacedust was reading, replaying from the moment
+		// it dropped so the outage leaves no gap. Events it overlaps with
+		// Spacedust on either side are deduplicated downstream.
+		standby := standbyCollections(sdClient.Sources(), jsCols)
+		if len(standby) == 0 {
+			log.Println("failover: no Jetstream standby (every Spacedust collection is already on Jetstream)")
+		} else {
+			sdFailover = &failover.Supervisor{
+				Name:    "spacedust",
+				Primary: sdClient.Health,
+				Start: func(since time.Time) (func(), func() time.Time) {
+					sctx, cancel := context.WithCancel(ctx)
+					fb := jetstream.NewClient(jetstreamURLs, nil,
+						func(e *jetstream.Event) {
+							if e.Commit != nil {
+								classifyForWatched(sctx, e, true)
+							}
+						},
+						jetstream.WithName("jetstream-standby"),
+						jetstream.WithCollections(standby),
+						jetstream.WithCursor(since.UnixMicro()),
+						jetstream.WithIdleTimeout(5*time.Minute),
+					)
+					done := make(chan struct{})
+					go func() { fb.Run(sctx); close(done) }()
+					// Wait for it to finish, so a quick stop and start
+					// never runs two standbys.
+					return func() { cancel(); <-done }, fb.Position
+				},
+			}
+			// Covers Spacedust disconnecting, not a Spacedust that stays
+			// connected but stops sending: a filtered stream can be quiet
+			// for a long time, so silence alone isn't a reliable sign yet.
+			log.Printf("failover: Jetstream standby covers %d collections if Spacedust disconnects", len(standby))
+		}
 	} else {
 		var clientOpts []jetstream.Option
 		clientOpts = append(clientOpts, jetstream.WithOnCursor(onCursor))
@@ -903,6 +972,9 @@ func main() {
 			}
 		}()
 	}
+	if sdFailover != nil {
+		go sdFailover.Run(15*time.Second, ctx.Done())
+	}
 
 	srv := &http.Server{Addr: ":" + port, Handler: r}
 	go func() {
@@ -1060,6 +1132,11 @@ func pushThread(n *EnrichedNotification) string {
 // replay after reconnecting, a backdated or imported record) are still kept
 // in the history, without a push.
 const staleAfter = 30 * time.Minute
+
+// dedupTTL is how long a delivered notification is remembered: longer than
+// the Spacedust standby's longest replay (failover.Supervisor.MaxReplay,
+// 2h, plus its lead).
+const dedupTTL = 3 * time.Hour
 
 // recordTime is when a record says it was made: its createdAt, or a
 // document's publishedAt. ok is false when it says neither.
@@ -1372,6 +1449,26 @@ func collectionShortName(collection string) string {
 		return strings.Join(parts[len(parts)-2:], ".")
 	}
 	return collection
+}
+
+// standbyCollections is what a Jetstream standby must read to cover
+// Spacedust: the collections of its link sources ("collection:path") that
+// the main Jetstream subscription doesn't already read.
+func standbyCollections(spacedustSources, mainJetstream []string) []string {
+	have := make(map[string]bool, len(mainJetstream))
+	for _, c := range mainJetstream {
+		have[c] = true
+	}
+	var out []string
+	for _, src := range spacedustSources {
+		col, _, _ := strings.Cut(src, ":")
+		if col == "" || have[col] {
+			continue
+		}
+		have[col] = true
+		out = append(out, col)
+	}
+	return out
 }
 
 // envList splits a comma-separated variable, or returns fallback if unset.

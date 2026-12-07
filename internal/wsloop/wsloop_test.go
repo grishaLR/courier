@@ -203,6 +203,36 @@ func TestSlowHandlerIsNotAStall(t *testing.T) {
 	}
 }
 
+// A handler blocked for longer than IdleTimeout (a full queue) must not
+// count as an idle stream.
+func TestBlockedHandlerIsNotIdle(t *testing.T) {
+	s := newServer(t, func(c *websocket.Conn) {
+		go func() {
+			for {
+				if c.WriteMessage(websocket.TextMessage, []byte("x")) != nil {
+					return
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}()
+		readAll(c)
+	})
+	cfg := fast(s.wsURL())
+	cfg.IdleTimeout = 150 * time.Millisecond
+	var calls atomic.Int32
+	cfg.OnMessage = func([]byte) {
+		if calls.Add(1) == 1 {
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
+	l := New(cfg)
+	run(t, l)
+	waitFor(t, "messages after the blocked one", func() bool { return calls.Load() >= 5 })
+	if n := s.conns.Load(); n != 1 {
+		t.Fatalf("got %d connections, want 1", n)
+	}
+}
+
 func TestMovesToNextURLWhenOneKeepsFailing(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

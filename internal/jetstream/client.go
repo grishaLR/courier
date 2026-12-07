@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/grishalr/courier-social/internal/wsloop"
@@ -30,6 +31,8 @@ type Client struct {
 	onCursor    func(int64)
 	collections []string
 	idleTimeout time.Duration
+	name        string
+	position    atomic.Int64 // time_us of the latest event handled
 	loop        *wsloop.Loop
 
 	// lastBase is the instance of the previous connection. lowerOK lets
@@ -59,6 +62,23 @@ func WithOnCursor(fn func(int64)) Option {
 	}
 }
 
+// Position is the time of the latest event handled, by the instance's clock;
+// zero before the first. Safe to call from any goroutine.
+func (c *Client) Position() time.Time {
+	us := c.position.Load()
+	if us == 0 {
+		return time.Time{}
+	}
+	return time.UnixMicro(us)
+}
+
+// WithName sets the name used in logs. Default "jetstream".
+func WithName(name string) Option {
+	return func(c *Client) {
+		c.name = name
+	}
+}
+
 // WithIdleTimeout reconnects when no event has arrived for d, even though
 // the connection still answers pings. Use it only for subscriptions that are
 // never quiet for that long.
@@ -78,12 +98,13 @@ func NewClient(urls []string, dids []string, onEvent func(*Event), opts ...Optio
 	c := &Client{
 		dids:    didSet,
 		onEvent: onEvent,
+		name:    "jetstream",
 	}
 	for _, opt := range opts {
 		opt(c)
 	}
 	c.loop = wsloop.New(wsloop.Config{
-		Name:        "jetstream",
+		Name:        c.name,
 		URLs:        urls,
 		BuildURL:    c.buildURL,
 		OnMessage:   c.handle,
@@ -124,11 +145,14 @@ func (c *Client) Run(ctx context.Context) error {
 func (c *Client) handle(msg []byte) {
 	var event Event
 	if err := json.Unmarshal(msg, &event); err != nil {
-		log.Printf("jetstream: unmarshal error: %v", err)
+		log.Printf("%s: unmarshal error: %v", c.name, err)
 		return
 	}
 	// Replayed events after a reconnect are older than the cursor; keep
 	// the cursor where it was so it doesn't creep back on every reconnect.
+	if event.TimeUS > c.position.Load() {
+		c.position.Store(event.TimeUS)
+	}
 	if event.TimeUS > c.cursor || (event.TimeUS > 0 && c.lowerOK) {
 		c.cursor = event.TimeUS
 		c.lowerOK = false
