@@ -180,6 +180,9 @@ func (f *Fetcher) Fetch(ctx context.Context, did string) error {
 		return err
 	}
 	f.markFetched(ctx, did)
+	// complete is false when a page failed: what lies between the pages
+	// read and the last fetch is unread, so the bookmark must stay put.
+	complete := true
 	for page := 1; resp.Cursor != "" && len(resp.Notifications) > 0; page++ {
 		last := resp.Notifications[len(resp.Notifications)-1]
 		if at, err := time.Parse(time.RFC3339Nano, last.IndexedAt); err != nil || !at.After(stop) {
@@ -192,6 +195,7 @@ func (f *Fetcher) Fetch(ctx context.Context, did string) error {
 		next, err := f.list(ctx, did, resp.Cursor, false)
 		if err != nil {
 			log.Printf("bskynotif: %s: page %d: %v", did, page+1, err)
+			complete = false
 			break // deliver what we have
 		}
 		resp.Cursor = next.Cursor
@@ -220,14 +224,19 @@ func (f *Fetcher) Fetch(ctx context.Context, did string) error {
 		it.IndexedAt = at
 		items = append(items, it)
 	}
-	var newest time.Time
-	for _, n := range resp.Notifications {
-		if at, err := time.Parse(time.RFC3339Nano, n.IndexedAt); err == nil && at.After(newest) {
-			newest = at
+	// Move the bookmark only when paging reached it, ran out, or hit the
+	// cap. After a failed page the next fetch pages back over the same
+	// stretch; whatever this fetch delivered is deduplicated downstream.
+	if complete {
+		var newest time.Time
+		for _, n := range resp.Notifications {
+			if at, err := time.Parse(time.RFC3339Nano, n.IndexedAt); err == nil && at.After(newest) {
+				newest = at
+			}
 		}
-	}
-	if old, ok := f.timeAt(ctx, upToKey(did)); !newest.IsZero() && (!ok || newest.After(old)) {
-		f.grants.rdb.Set(ctx, upToKey(did), newest.UTC().Format(time.RFC3339Nano), maxAge)
+		if old, ok := f.timeAt(ctx, upToKey(did)); !newest.IsZero() && (!ok || newest.After(old)) {
+			f.grants.rdb.Set(ctx, upToKey(did), newest.UTC().Format(time.RFC3339Nano), maxAge)
+		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].IndexedAt.Before(items[j].IndexedAt) })
 	log.Printf("bskynotif: %s: %d listed, %d new", did, len(resp.Notifications), len(items))

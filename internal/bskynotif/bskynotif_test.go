@@ -48,6 +48,7 @@ type fakeServer struct {
 	refreshToken  string // the one the token endpoint accepts
 	refreshes     int
 	lists         int // listNotifications calls
+	failPages     int // fail this many requests for a later page (with a cursor)
 }
 
 func requests(f *fakeServer) int {
@@ -70,6 +71,11 @@ func newFakeServer(t *testing.T) *fakeServer {
 			}
 			if r.Header.Get("Authorization") != "DPoP "+f.accessToken {
 				w.WriteHeader(401)
+				return
+			}
+			if r.URL.Query().Get("cursor") != "" && f.failPages > 0 {
+				f.failPages--
+				http.Error(w, "upstream failure", 502)
 				return
 			}
 			// Newest first, paged like Bluesky: the cursor is an offset here.
@@ -357,7 +363,13 @@ func TestFetchStopsAtTheLastFetch(t *testing.T) {
 	f := newFakeServer(t)
 	signIn(t, g, f, fullScope, 600)
 	g.rdb.Set(context.Background(), seenKey("did:plc:me"), time.Now().Add(-20*time.Hour).UTC().Format(time.RFC3339Nano), 0)
-	f.notifications = likes("old", 400, 10*time.Minute) // all unread, from 10m to ~17m ago
+	// All unread, 10s apart from 10m back, so the first page ends well
+	// past the bookmark less pageOverlap.
+	f.notifications = make([]map[string]any, 400)
+	for i := range f.notifications {
+		f.notifications[i] = notification("like", fmt.Sprintf("at://did:plc:them/app.bsky.feed.like/old%d", i),
+			10*time.Minute+time.Duration(i)*10*time.Second, false, map[string]any{})
+	}
 	fe, got := collect(g)
 	ctx := context.Background()
 	if err := fe.Fetch(ctx, "did:plc:me"); err != nil {
@@ -374,6 +386,49 @@ func TestFetchStopsAtTheLastFetch(t *testing.T) {
 	}
 	if len(*got) < 5 {
 		t.Fatalf("delivered %d, want the 5 new ones", len(*got))
+	}
+}
+
+// A later page that fails leaves the bookmark where it was, so the next
+// fetch pages back over the burst and nothing in it is lost.
+func TestFailedPageKeepsTheBookmark(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 600)
+	g.rdb.Set(context.Background(), seenKey("did:plc:me"), time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano), 0)
+	fe, got := collect(g)
+	ctx := context.Background()
+
+	// A first fetch sets the bookmark half an hour back.
+	f.notifications = likes("old", 10, 30*time.Minute)
+	if err := fe.Fetch(ctx, "did:plc:me"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A burst of 250 arrives; page 2 fails once.
+	f.notifications = append(likes("burst", 250, 0), f.notifications...)
+	f.mu.Lock()
+	f.failPages = 1
+	f.mu.Unlock()
+	*got = nil
+	if err := fe.Fetch(ctx, "did:plc:me"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != pageLimit {
+		t.Fatalf("delivered %d after the failed page, want the first page (%d)", len(*got), pageLimit)
+	}
+	if err := fe.Fetch(ctx, "did:plc:me"); err != nil {
+		t.Fatal(err)
+	}
+
+	delivered := map[string]bool{}
+	for _, it := range *got {
+		delivered[it.Notif.URI] = true
+	}
+	for i := range 250 {
+		if uri := fmt.Sprintf("at://did:plc:them/app.bsky.feed.like/burst%d", i); !delivered[uri] {
+			t.Fatalf("%s was never delivered", uri)
+		}
 	}
 }
 
