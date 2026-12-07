@@ -64,6 +64,20 @@ func TestClassifyWatchedBetweenCourierUsers(t *testing.T) {
 	}
 }
 
+// A like or repost made through Carol's repost of Bob's post carries a via
+// URI for the repost: it's for Bob, not Carol.
+func TestLikeThroughRepostIsForTheAuthorOnly(t *testing.T) {
+	watched := func(d string) bool { return d == bob || d == carol }
+	for _, col := range []string{"app.bsky.feed.like", "app.bsky.feed.repost"} {
+		rec := `{"subject":{"uri":"at://` + bob + `/app.bsky.feed.post/1","cid":"x"},` +
+			`"via":{"uri":"at://` + carol + `/app.bsky.feed.repost/2","cid":"y"}}`
+		got := ClassifyWatched(commit(alice, col, rec), watched)
+		if len(got) != 1 || got[0].ForDID != bob {
+			t.Fatalf("%s: got %+v, want one for bob only", col, got)
+		}
+	}
+}
+
 func TestClassifyWatchedSkipsOwnAndUnwatched(t *testing.T) {
 	watched := func(d string) bool { return d == alice }
 	// Alice replying to herself, and to Carol (not watched): nothing.
@@ -76,7 +90,7 @@ func TestClassifyWatchedSkipsOwnAndUnwatched(t *testing.T) {
 }
 
 func BenchmarkClassifyWatched1000Users(b *testing.B) {
-	set := map[string]bool{}
+	set := map[string]bool{bob: true, alice: true} // the reply and mention both match
 	for i := range 1000 {
 		set[fmt.Sprintf("did:plc:user%021d", i)] = true
 	}

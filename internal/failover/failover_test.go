@@ -12,6 +12,7 @@ type harness struct {
 	health  wsloop.Health
 	starts  []time.Time
 	stopped int
+	pos     time.Time // how far the standby's replay has got
 	s       *Supervisor
 }
 
@@ -20,9 +21,9 @@ func newHarness() *harness {
 	h.s = &Supervisor{
 		Name:    "test",
 		Primary: func() wsloop.Health { return h.health },
-		Start: func(since time.Time) func() {
+		Start: func(since time.Time) (func(), func() time.Time) {
 			h.starts = append(h.starts, since)
-			return func() { h.stopped++ }
+			return func() { h.stopped++ }, func() time.Time { return h.pos }
 		},
 		Now: func() time.Time { return h.now },
 	}
@@ -75,6 +76,7 @@ func TestStopsOnlyAfterPrimaryIsBackForUpAfter(t *testing.T) {
 
 	back := h.now
 	h.up(back)
+	h.pos = back.Add(time.Hour) // caught up; tested separately
 	h.now = back.Add(time.Minute)
 	h.s.Tick()
 	if h.stopped != 0 {
@@ -85,6 +87,35 @@ func TestStopsOnlyAfterPrimaryIsBackForUpAfter(t *testing.T) {
 	h.s.Tick()
 	if h.stopped != 1 {
 		t.Fatalf("stopped %d times, want 1", h.stopped)
+	}
+}
+
+// The primary resumes from its reconnect, so the standby must not stop
+// until its replay has passed that point, however long that takes.
+func TestStandbyRunsUntilReplayCatchesUp(t *testing.T) {
+	h := newHarness()
+	h.down(h.now.Add(-2 * time.Hour))
+	h.s.Tick()
+
+	back := h.now
+	h.up(back)
+	h.pos = back.Add(-90 * time.Minute) // still replaying the outage
+	h.now = back.Add(10 * time.Minute)
+	h.s.Tick()
+	if h.stopped != 0 {
+		t.Fatal("stopped while the replay was behind")
+	}
+
+	h.pos = back.Add(10 * time.Second) // past the reconnect, not by the margin
+	h.s.Tick()
+	if h.stopped != 0 {
+		t.Fatal("stopped before the replay passed the reconnect by the margin")
+	}
+
+	h.pos = back.Add(31 * time.Second)
+	h.s.Tick()
+	if h.stopped != 1 {
+		t.Fatalf("stopped %d times, want 1 once caught up", h.stopped)
 	}
 }
 

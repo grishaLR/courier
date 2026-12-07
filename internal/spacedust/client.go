@@ -102,16 +102,6 @@ func WithSources(sources []Source) Option {
 // NewClient subscribes to the first of urls that works. A filtered
 // subscription can be quiet for minutes, so there is no idle timeout:
 // pings detect a dead connection.
-// Sources returns the link sources this client subscribes to
-// ("collection:path"): the catalog's, or DefaultSources without one.
-func (c *Client) Sources() []string {
-	out := make([]string, len(c.sources))
-	for i, src := range c.sources {
-		out[i] = string(src)
-	}
-	return out
-}
-
 func NewClient(urls []string, dids []string, onEvent func(*Event), opts ...Option) *Client {
 	didSet := make(map[string]bool, len(dids))
 	for _, d := range dids {
@@ -132,6 +122,16 @@ func NewClient(urls []string, dids []string, onEvent func(*Event), opts ...Optio
 		OnMessage: c.handle,
 	})
 	return c
+}
+
+// Sources returns the link sources this client subscribes to
+// ("collection:path"): the catalog's, or DefaultSources without one.
+func (c *Client) Sources() []string {
+	out := make([]string, len(c.sources))
+	for i, src := range c.sources {
+		out[i] = string(src)
+	}
+	return out
 }
 
 func (c *Client) buildURL(base string) string {

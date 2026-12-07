@@ -40,7 +40,8 @@ type Config struct {
 	ReadTimeout time.Duration
 	// IdleTimeout, if set, reconnects when no data message has arrived for
 	// this long even though pings still work. Only for streams that are
-	// never legitimately quiet.
+	// never legitimately quiet. Time spent in OnMessage doesn't count, so a
+	// handler waiting on a full queue isn't taken for a stuck stream.
 	IdleTimeout time.Duration
 	// MinBackoff and MaxBackoff bound the wait between failed attempts.
 	// Defaults 1s and 60s.
@@ -259,6 +260,7 @@ func (l *Loop) session(ctx context.Context, base string) outcome {
 	// The watchdog pings, enforces the idle timeout and closes the
 	// connection when ctx is done. Closing unblocks ReadMessage below.
 	var idle atomic.Bool
+	var inHandler atomic.Bool
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -272,7 +274,7 @@ func (l *Loop) session(ctx context.Context, base string) outcome {
 				conn.Close()
 				return
 			case <-ticker.C:
-				if l.cfg.IdleTimeout > 0 && time.Since(time.Unix(0, sessionData.Load())) > l.cfg.IdleTimeout {
+				if l.cfg.IdleTimeout > 0 && !inHandler.Load() && time.Since(time.Unix(0, sessionData.Load())) > l.cfg.IdleTimeout {
 					idle.Store(true)
 					conn.Close()
 					return
@@ -308,7 +310,11 @@ func (l *Loop) session(ctx context.Context, base string) outcome {
 		now := time.Now().UnixNano()
 		sessionData.Store(now)
 		l.lastData.Store(now)
+		inHandler.Store(true)
 		l.cfg.OnMessage(msg)
+		// Idle time counts from when the handler is done.
+		sessionData.Store(time.Now().UnixNano())
+		inHandler.Store(false)
 	}
 }
 

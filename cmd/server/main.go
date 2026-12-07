@@ -658,7 +658,7 @@ func main() {
 			sdFailover = &failover.Supervisor{
 				Name:    "spacedust",
 				Primary: sdClient.Health,
-				Start: func(since time.Time) func() {
+				Start: func(since time.Time) (func(), func() time.Time) {
 					sctx, cancel := context.WithCancel(ctx)
 					fb := jetstream.NewClient(jetstreamURLs, nil,
 						func(e *jetstream.Event) {
@@ -675,7 +675,7 @@ func main() {
 					go func() { fb.Run(sctx); close(done) }()
 					// Wait for it to finish, so a quick stop and start
 					// never runs two standbys.
-					return func() { cancel(); <-done }
+					return func() { cancel(); <-done }, fb.Position
 				},
 			}
 			// Covers Spacedust disconnecting, not a Spacedust that stays

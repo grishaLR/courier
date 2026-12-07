@@ -71,18 +71,21 @@ func Classify(event *jetstream.Event, watchedDID string) *Notification {
 	}
 
 	switch c.Collection {
+	// Likes and reposts match on subject.uri only, as Spacedust does: one
+	// made through a repost also carries a "via" URI for that repost, and
+	// the reposter isn't the one being liked.
 	case "app.bsky.feed.like":
-		if refersTo(c.Record, watchedDID) {
+		if subject := extractSubjectURI(c.Record); uriAuthorityIs(subject, watchedDID) {
 			base.Type = Like
-			base.SubjectURI = extractSubjectURI(c.Record)
+			base.SubjectURI = subject
 			return base
 		}
 	case "app.bsky.feed.post":
 		return classifyPost(c.Record, watchedDID, base)
 	case "app.bsky.feed.repost":
-		if refersTo(c.Record, watchedDID) {
+		if subject := extractSubjectURI(c.Record); uriAuthorityIs(subject, watchedDID) {
 			base.Type = Repost
-			base.SubjectURI = extractSubjectURI(c.Record)
+			base.SubjectURI = subject
 			return base
 		}
 	case "app.bsky.graph.follow":
@@ -229,6 +232,11 @@ func inferTypeFromCollection(collection string) NotificationType {
 // refersTo scans raw JSON for any at:// URI containing the given DID.
 func refersTo(record json.RawMessage, did string) bool {
 	return strings.Contains(string(record), "at://"+did)
+}
+
+// uriAuthorityIs reports whether an at:// URI belongs to did.
+func uriAuthorityIs(uri, did string) bool {
+	return strings.HasPrefix(uri, "at://"+did+"/") || uri == "at://"+did
 }
 
 // subjectIs checks if a record's "subject" field equals the given DID.
