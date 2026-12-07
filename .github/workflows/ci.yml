@@ -55,6 +55,21 @@ jobs:
     needs: changes
     if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-latest
+    # The Redis-backed tests (appicons, blocks, bskynotif, pushlimit,
+    # registry) skip without REDIS_TEST_ADDR, which would leave CI green
+    # without running them. This Redis is throwaway: the tests FLUSHDB.
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      REDIS_TEST_ADDR: localhost:6379
     steps:
       - uses: actions/checkout@v6
 
@@ -75,7 +90,8 @@ jobs:
         run: go vet ./...
 
       - name: Test
-        run: go test -race ./...
+        # -p 1: the Redis-backed packages share one database.
+        run: go test -race -p 1 ./...
 
       - name: Build
         run: go build ./...
