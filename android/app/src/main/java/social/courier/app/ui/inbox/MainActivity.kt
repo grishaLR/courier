@@ -75,6 +75,9 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        /** Set by a notification tap: the account it was for. */
+        const val EXTRA_FOR_DID = "social.courier.app.FOR_DID"
+
         fun isConnectCallback(uri: Uri): Boolean =
             uri.scheme == "social.courier" && uri.path == "/connect/callback"
 
@@ -211,7 +214,16 @@ class MainActivity : ComponentActivity() {
         }
         // After a rotation the activity is recreated with the same intent;
         // its result was already shown.
-        if (savedInstanceState == null) handleConnectCallback(intent)
+        if (savedInstanceState == null) {
+            intent?.getStringExtra(EXTRA_FOR_DID)?.let { authManager.switchTo(it) }
+            handleConnectCallback(intent)
+        }
+        // Opened from a notification after signing out of everything.
+        if (!authManager.isAuthenticated) {
+            startActivity(Intent(this, OnboardingActivity::class.java))
+            finish()
+            return
+        }
         setContent {
             CourierTheme(themeManager) {
                 AppShell()

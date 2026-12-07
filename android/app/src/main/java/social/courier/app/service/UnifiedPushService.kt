@@ -58,6 +58,7 @@ class UnifiedPushService : PushService() {
                 appName = json.optString("appName"),
                 quiet = json.optString("quiet") == "1",
                 forHandle = json.optString("forHandle"),
+                forDid = json.optString("forDid"),
             )
         }
     }

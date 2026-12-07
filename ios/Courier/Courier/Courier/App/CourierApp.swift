@@ -91,6 +91,11 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     // Handle notification tap — prefer server-resolved deep link over raw AT URI
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let userInfo = response.notification.request.content.userInfo
+        // A push for another account on this phone: show that account's
+        // inbox when the user comes back to Courier.
+        if let forDid = userInfo["forDid"] as? String, !forDid.isEmpty {
+            await AuthManager.shared.switchTo(did: forDid)
+        }
         if let deepLink = userInfo["deepLink"] as? String,
            !deepLink.isEmpty,
            let url = URL(string: deepLink) {

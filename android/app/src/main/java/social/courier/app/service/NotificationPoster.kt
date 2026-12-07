@@ -1,5 +1,6 @@
 package social.courier.app.service
 
+import social.courier.app.ui.inbox.MainActivity
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -36,20 +37,32 @@ object NotificationPoster {
         appName: String = "",
         quiet: Boolean = false,
         forHandle: String = "",
+        forDid: String = "",
     ) {
         val link = deepLink.takeIf { it.startsWith("https://") }
             ?: uri.takeIf { it.isNotEmpty() }?.let(::deepLinkFromURI)
 
-        val intent = if (link != null) {
-            Intent(Intent.ACTION_VIEW, Uri.parse(link))
+        // Its own id, so each notification keeps its own tap action (with a
+        // shared request code, every tap opened the newest notification).
+        val id = System.currentTimeMillis().toInt()
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        // Courier's inbox, switched to the account this is for.
+        val inbox = if (forDid.isNotEmpty()) {
+            Intent(context, MainActivity::class.java)
+                .putExtra(MainActivity.EXTRA_FOR_DID, forDid)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         } else {
             context.packageManager.getLaunchIntentForPackage(context.packageName)
         }
-
-        val pendingIntent = PendingIntent.getActivity(
-            context, 0, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val pendingIntent = when {
+            link == null -> PendingIntent.getActivity(context, id, inbox, flags)
+            // Several accounts on the phone: switch Courier to this one
+            // underneath, then open the post.
+            forHandle.isNotEmpty() && inbox != null -> PendingIntent.getActivities(
+                context, id, arrayOf(inbox, Intent(Intent.ACTION_VIEW, Uri.parse(link))), flags
+            )
+            else -> PendingIntent.getActivity(context, id, Intent(Intent.ACTION_VIEW, Uri.parse(link)), flags)
+        }
 
         // The server's body is "<who> <did what>", then optionally a preview
         // of the post. With an avatar, the first line becomes the title and
@@ -84,7 +97,7 @@ object NotificationPoster {
         val notification = builder.build()
 
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(System.currentTimeMillis().toInt(), notification)
+        manager.notify(id, notification)
     }
 
     /**
