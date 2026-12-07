@@ -28,6 +28,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -52,6 +55,9 @@ import social.courier.app.model.NotificationType
 import social.courier.app.service.NotificationStream
 import social.courier.app.service.PushTransport
 import org.unifiedpush.android.connector.UnifiedPush
+import social.courier.app.ui.common.AccountAvatar
+import social.courier.app.ui.common.OrbitLoader
+import social.courier.app.ui.common.ProfileStore
 import social.courier.app.ui.onboarding.OnboardingActivity
 import social.courier.app.ui.theme.AppTheme
 import social.courier.app.ui.theme.CourierTheme
@@ -119,23 +125,22 @@ class MainActivity : ComponentActivity() {
      * the active one is what the inbox and preferences show.
      */
     @Composable
-    private fun AccountSwitcher(editing: Boolean = false) {
+    private fun AccountMenu() {
         var open by remember { mutableStateOf(false) }
+        var confirmSignOut by remember { mutableStateOf(false) }
         val accounts = remember(open) { authManager.accounts }
         val active = authManager.did
+        val handle = authManager.handle ?: active ?: ""
+        val scope = rememberCoroutineScope()
         Box {
-            Text(
-                // On Preferences, with several accounts: whose settings these are.
-                (if (editing && accounts.size > 1) "Editing " else "") +
-                    "@${authManager.handle ?: active ?: ""} ▾",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.clickable { open = true },
-            )
+            IconButton(onClick = { open = true }) {
+                AccountAvatar(did = active, size = 32.dp)
+            }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 accounts.forEach { account ->
                     DropdownMenuItem(
                         text = { Text("@${account.handle ?: account.did}") },
+                        leadingIcon = { AccountAvatar(did = account.did, size = 24.dp) },
                         trailingIcon = if (account.did == active) {
                             { Icon(Icons.Default.Check, "Active") }
                         } else null,
@@ -147,7 +152,6 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 }
-                HorizontalDivider()
                 DropdownMenuItem(
                     text = { Text("Add account") },
                     leadingIcon = { Icon(Icons.Default.Add, null) },
@@ -159,7 +163,47 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                 )
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("Sign out of @$handle", color = MaterialTheme.colorScheme.error) },
+                    leadingIcon = { Icon(Icons.Default.ExitToApp, null, tint = MaterialTheme.colorScheme.error) },
+                    onClick = {
+                        open = false
+                        confirmSignOut = true
+                    },
+                )
             }
+        }
+        if (confirmSignOut) {
+            AlertDialog(
+                onDismissRequest = { confirmSignOut = false },
+                title = { Text("Sign out of @$handle?") },
+                text = {
+                    Text(
+                        if (authManager.accounts.size > 1)
+                            "You'll stop getting notifications for this account. Your other accounts stay signed in."
+                        else "You'll stop getting notifications."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmSignOut = false
+                        scope.launch {
+                            // Signs out the active account only; with
+                            // another one left, show that one's inbox.
+                            if (authManager.signOut()) {
+                                recreate()
+                            } else {
+                                startActivity(Intent(this@MainActivity, OnboardingActivity::class.java))
+                                finish()
+                            }
+                        }
+                    }) { Text("Sign out", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") }
+                },
+            )
         }
     }
 
@@ -216,6 +260,10 @@ class MainActivity : ComponentActivity() {
         }
         // After a rotation the activity is recreated with the same intent;
         // its result was already shown.
+        ProfileStore.load(this)
+        lifecycleScope.launch {
+            ProfileStore.refresh(applicationContext, authManager.accounts.map { it.did })
+        }
         if (savedInstanceState == null) {
             intent?.getStringExtra(EXTRA_FOR_DID)?.let { authManager.switchTo(it) }
             handleConnectCallback(intent)
@@ -283,12 +331,7 @@ class MainActivity : ComponentActivity() {
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = {
-                        Column {
-                            Text(if (currentTab == AppTab.Inbox) "Inbox" else "Preferences")
-                            AccountSwitcher(editing = currentTab == AppTab.Preferences)
-                        }
-                    },
+                    title = { Text(if (currentTab == AppTab.Inbox) "Inbox" else "Preferences") },
                     navigationIcon = {
                         if (currentTab == AppTab.Inbox) {
                             IconButton(onClick = {
@@ -305,22 +348,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
-                    actions = {
-                        IconButton(onClick = {
-                            scope.launch {
-                                // Signs out the active account only; with
-                                // another one left, show that one's inbox.
-                                if (authManager.signOut()) {
-                                    recreate()
-                                } else {
-                                    startActivity(Intent(this@MainActivity, OnboardingActivity::class.java))
-                                    finish()
-                                }
-                            }
-                        }) {
-                            Icon(Icons.Default.ExitToApp, "Sign out")
-                        }
-                    },
+                    actions = { AccountMenu() },
                 )
             },
             bottomBar = {
@@ -401,9 +429,7 @@ class MainActivity : ComponentActivity() {
             }
 
             when {
-                isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
+                isLoading -> OrbitLoader(did = authManager.did, label = "Loading notifications")
                 filtered.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Default.Notifications, null, modifier = Modifier.size(48.dp))
@@ -819,24 +845,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** The sections of Preferences. Only one is open at a time. */
+    enum class PrefSection { Appearance, Delivery, Connected, Blogs, YourApps, Discover }
+
     @Composable
     fun PreferencesContent(padding: PaddingValues) {
         var yourApps by remember { mutableStateOf(listOf<AppGroup>()) }
         var discoverApps by remember { mutableStateOf(listOf<AppGroup>()) }
-        var appPrefs by remember { mutableStateOf(mutableMapOf<String, Boolean>()) }
+        var appPrefs by remember { mutableStateOf(mapOf<String, Boolean>()) }
         var blogSubs by remember { mutableStateOf(listOf<BlogSub>()) }
         var isLoading by remember { mutableStateOf(true) }
-        var isSaving by remember { mutableStateOf(false) }
         var isRefreshingBlogs by remember { mutableStateOf(false) }
-
-        var appearanceExpanded by remember { mutableStateOf(false) }
-        var yourAppsExpanded by remember { mutableStateOf(false) }
-        var discoverAppsExpanded by remember { mutableStateOf(false) }
-        var blogSubsExpanded by remember { mutableStateOf(false) }
         var selectedTheme by remember { mutableStateOf(themeManager.theme.value) }
-        var deliveryExpanded by remember { mutableStateOf(false) }
-        var connectedExpanded by remember { mutableStateOf(false) }
-        var expandedCategories by remember { mutableStateOf(mutableSetOf<String>()) }
+        var open by remember { mutableStateOf<PrefSection?>(null) }
+        // Bumped on every app change; saving waits for a pause.
+        var appEdits by remember { mutableStateOf(0) }
 
         val scope = rememberCoroutineScope()
 
@@ -866,351 +889,343 @@ class MainActivity : ComponentActivity() {
             isLoading = false
         }
 
-        if (isLoading) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+        // App toggles and additions save themselves, as on iOS.
+        LaunchedEffect(appEdits) {
+            if (appEdits == 0) return@LaunchedEffect
+            kotlinx.coroutines.delay(600)
+            val token = authManager.sessionToken ?: return@LaunchedEffect
+            runCatching { ApiClient.api.setAppPrefs("Bearer $token", appPrefs) }.onFailure {
+                Toast.makeText(this@MainActivity, "Couldn't save. Check your connection.", Toast.LENGTH_SHORT).show()
             }
+        }
+
+        if (isLoading) {
+            OrbitLoader(
+                did = authManager.did,
+                label = "Loading preferences",
+                modifier = Modifier.padding(padding),
+            )
             return
+        }
+
+        fun toggle(section: PrefSection) {
+            open = if (open == section) null else section
         }
 
         LazyColumn(
             modifier = Modifier.padding(padding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
-                Text(
-                    "@${authManager.handle ?: authManager.did ?: ""}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 8.dp),
-                )
-            }
+            item { AccountCard() }
 
-            // Appearance
             item {
-                TopLevelSection(
-                    title = "Appearance",
-                    count = 0,
-                    expanded = appearanceExpanded,
-                    onToggle = { appearanceExpanded = !appearanceExpanded },
-                )
-            }
-            if (appearanceExpanded) {
-                item {
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        AppTheme.entries.forEachIndexed { index, theme ->
-                            SegmentedButton(
-                                selected = selectedTheme == theme,
-                                onClick = {
-                                    selectedTheme = theme
-                                    themeManager.setTheme(theme)
-                                },
-                                shape = SegmentedButtonDefaults.itemShape(index, AppTheme.entries.size),
-                            ) {
-                                Text(theme.name)
+                PrefCard {
+                    SectionHeader("Appearance", Icons.Default.Palette, Color(0xFF5E5CE6), open == PrefSection.Appearance) {
+                        toggle(PrefSection.Appearance)
+                    }
+                    if (open == PrefSection.Appearance) {
+                        SingleChoiceSegmentedButtonRow(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        ) {
+                            AppTheme.entries.forEachIndexed { index, theme ->
+                                SegmentedButton(
+                                    selected = selectedTheme == theme,
+                                    onClick = {
+                                        selectedTheme = theme
+                                        themeManager.setTheme(theme)
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(index, AppTheme.entries.size),
+                                ) { Text(theme.name) }
                             }
                         }
                     }
                 }
             }
 
-            // Push delivery (FCM by default, UnifiedPush optional)
             item {
-                TopLevelSection(
-                    title = "Push Delivery",
-                    count = 0,
-                    expanded = deliveryExpanded,
-                    onToggle = { deliveryExpanded = !deliveryExpanded },
-                )
-            }
-            if (deliveryExpanded) {
-                item { PushDeliverySettings() }
+                PrefCard {
+                    SectionHeader("Push Delivery", Icons.Default.Notifications, Color(0xFFFF2D55), open == PrefSection.Delivery) {
+                        toggle(PrefSection.Delivery)
+                    }
+                    if (open == PrefSection.Delivery) {
+                        Box(Modifier.padding(horizontal = 8.dp)) { PushDeliverySettings() }
+                    }
+                }
             }
 
-            // Apps whose notifications reach Courier by push (e.g. Colibri)
             item {
-                TopLevelSection(
-                    title = "Connected Apps",
-                    count = 0,
-                    expanded = connectedExpanded,
-                    onToggle = { connectedExpanded = !connectedExpanded },
-                )
-            }
-            if (connectedExpanded) {
-                item { ConnectedAppsSettings() }
+                PrefCard {
+                    SectionHeader("Connected Apps", Icons.Default.Link, Color(0xFF30B0C7), open == PrefSection.Connected) {
+                        toggle(PrefSection.Connected)
+                    }
+                    if (open == PrefSection.Connected) {
+                        Box(Modifier.padding(horizontal = 8.dp)) { ConnectedAppsSettings() }
+                    }
+                }
             }
 
-            // Blog Subscriptions
             item {
-                TopLevelSection(
-                    title = "Blog Subscriptions",
-                    count = blogSubs.size,
-                    expanded = blogSubsExpanded,
-                    onToggle = { blogSubsExpanded = !blogSubsExpanded },
-                    trailingAction = if (blogSubsExpanded) ({
+                PrefCard {
+                    SectionHeader(
+                        "Blog Subscriptions", Icons.Default.Article, Color(0xFFFF9500),
+                        open == PrefSection.Blogs, count = blogSubs.size,
+                    ) { toggle(PrefSection.Blogs) }
+                    if (open == PrefSection.Blogs) {
+                        if (blogSubs.isEmpty()) {
+                            Text(
+                                "No blog subscriptions found. Follow publications on Bluesky and tap Refresh.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                        blogSubs.forEach { sub ->
+                            RowDivider()
+                            BlogSubRow(
+                                sub = sub,
+                                onToggle = { enabled ->
+                                    blogSubs = blogSubs.map {
+                                        if (it.publicationUri == sub.publicationUri) it.copy(enabled = enabled) else it
+                                    }
+                                    scope.launch {
+                                        runCatching {
+                                            authManager.sessionToken?.let { token ->
+                                                ApiClient.api.setBlogPref("Bearer $token", BlogPrefRequest(sub.publicationUri, enabled))
+                                            }
+                                        }
+                                    }
+                                },
+                                onTap = {
+                                    sub.webUrl?.let { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
+                                },
+                            )
+                        }
+                        RowDivider()
                         TextButton(
                             onClick = {
                                 scope.launch {
                                     isRefreshingBlogs = true
                                     val bearer = "Bearer ${authManager.sessionToken}"
-                                    blogSubs = runCatching {
-                                        ApiClient.api.refreshBlogSubs(bearer)
-                                    }.getOrDefault(blogSubs)
+                                    blogSubs = runCatching { ApiClient.api.refreshBlogSubs(bearer) }.getOrDefault(blogSubs)
                                     isRefreshingBlogs = false
                                 }
                             },
                             enabled = !isRefreshingBlogs,
-                        ) { Text(if (isRefreshingBlogs) "…" else "Refresh", style = MaterialTheme.typography.bodySmall) }
-                    }) else null,
-                )
-            }
-            if (blogSubsExpanded) {
-                if (blogSubs.isEmpty()) {
-                    item {
-                        Text(
-                            "No blog subscriptions found. Follow publications on Bluesky and tap Refresh.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                } else {
-                    items(blogSubs, key = { "blog-${it.publicationUri}" }) { sub ->
-                        BlogSubRow(
-                            sub = sub,
-                            onToggle = { enabled ->
-                                blogSubs = blogSubs.map {
-                                    if (it.publicationUri == sub.publicationUri) it.copy(enabled = enabled) else it
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        ) {
+                            Icon(Icons.Default.Refresh, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                when {
+                                    isRefreshingBlogs -> "Refreshing…"
+                                    blogSubs.isEmpty() -> "Discover Subscriptions"
+                                    else -> "Refresh"
                                 }
-                                scope.launch {
-                                    runCatching {
-                                        authManager.sessionToken?.let { token ->
-                                            ApiClient.api.setBlogPref("Bearer $token", BlogPrefRequest(sub.publicationUri, enabled))
-                                        }
-                                    }
-                                }
-                            },
-                            onTap = {
-                                sub.webUrl?.let { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
-                            },
-                        )
+                            )
+                        }
                     }
                 }
             }
 
-            // Apps You're On
-            item {
-                val total = yourApps.sumOf { it.apps.size }
-                TopLevelSection(
-                    title = "Apps You're On",
-                    count = total,
-                    expanded = yourAppsExpanded,
-                    onToggle = { yourAppsExpanded = !yourAppsExpanded },
-                )
-            }
-            if (yourAppsExpanded) {
-                items(yourApps, key = { "your-${it.category}" }) { group ->
-                    CategorySection(
-                        group = group,
-                        expanded = group.category in expandedCategories,
-                        onToggleExpand = {
-                            expandedCategories = expandedCategories.toMutableSet().apply {
-                                if (group.category in this) remove(group.category) else add(group.category)
-                            }
-                        },
-                    ) { app ->
-                        AppToggleRow(
-                            app = app,
-                            isEnabled = appPrefs[app.collectionPrefix] ?: true,
-                            onToggle = { appPrefs = appPrefs.toMutableMap().apply { put(app.collectionPrefix, it) } },
-                            onTap = { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(app.appUrl))) },
-                        )
-                    }
-                }
-
+            if (yourApps.isNotEmpty()) {
                 item {
-                    Spacer(Modifier.height(4.dp))
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                isSaving = true
-                                try {
-                                    authManager.sessionToken?.let { ApiClient.api.setAppPrefs("Bearer $it", appPrefs) }
-                                    Toast.makeText(this@MainActivity, "Saved", Toast.LENGTH_SHORT).show()
-                                } catch (e: Exception) {
-                                    Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
+                    PrefCard {
+                        SectionHeader(
+                            "Apps You're On", Icons.Default.Apps, Color(0xFF007AFF),
+                            open == PrefSection.YourApps, count = yourApps.sumOf { it.apps.size },
+                        ) { toggle(PrefSection.YourApps) }
+                        if (open == PrefSection.YourApps) {
+                            yourApps.forEach { group ->
+                                CategoryLabel(group.category)
+                                group.apps.forEach { app ->
+                                    AppToggleRow(
+                                        app = app,
+                                        isEnabled = appPrefs[app.collectionPrefix] ?: true,
+                                        onToggle = {
+                                            appPrefs = appPrefs + (app.collectionPrefix to it)
+                                            appEdits++
+                                        },
+                                        onTap = { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(app.appUrl))) },
+                                    )
+                                    if (app != group.apps.last()) RowDivider(start = 64.dp)
                                 }
-                                isSaving = false
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !isSaving,
-                    ) {
-                        Text(if (isSaving) "Saving…" else "Save")
+                            Spacer(Modifier.height(8.dp))
+                        }
                     }
                 }
             }
 
-            // Apps You Could Be On
-            item {
-                val total = discoverApps.sumOf { it.apps.size }
-                TopLevelSection(
-                    title = "Apps You Could Be On",
-                    count = total,
-                    expanded = discoverAppsExpanded,
-                    onToggle = { discoverAppsExpanded = !discoverAppsExpanded },
-                )
-            }
-            if (discoverAppsExpanded) {
-                items(discoverApps, key = { "discover-${it.category}" }) { group ->
-                    CategorySection(
-                        group = group,
-                        expanded = group.category in expandedCategories,
-                        onToggleExpand = {
-                            expandedCategories = expandedCategories.toMutableSet().apply {
-                                if (group.category in this) remove(group.category) else add(group.category)
-                            }
-                        },
-                    ) { app ->
-                        AppAddRow(
-                            app = app,
-                            onAdd = {
-                                appPrefs = appPrefs.toMutableMap().apply { put(app.collectionPrefix, true) }
-                                val existingIdx = yourApps.indexOfFirst { it.category == app.category }
-                                yourApps = if (existingIdx >= 0) {
-                                    yourApps.toMutableList().apply {
-                                        set(existingIdx, AppGroup(app.category, get(existingIdx).apps + app))
-                                    }
-                                } else {
-                                    yourApps + AppGroup(app.category, listOf(app))
+            if (discoverApps.isNotEmpty()) {
+                item {
+                    PrefCard {
+                        SectionHeader(
+                            "Apps You Could Be On", Icons.Default.AutoAwesome, Color(0xFF34C759),
+                            open == PrefSection.Discover, count = discoverApps.sumOf { it.apps.size },
+                        ) { toggle(PrefSection.Discover) }
+                        if (open == PrefSection.Discover) {
+                            discoverApps.forEach { group ->
+                                CategoryLabel(group.category)
+                                group.apps.forEach { app ->
+                                    AppAddRow(
+                                        app = app,
+                                        onAdd = {
+                                            appPrefs = appPrefs + (app.collectionPrefix to true)
+                                            appEdits++
+                                            val existingIdx = yourApps.indexOfFirst { it.category == app.category }
+                                            yourApps = if (existingIdx >= 0) {
+                                                yourApps.toMutableList().apply {
+                                                    set(existingIdx, AppGroup(app.category, get(existingIdx).apps + app))
+                                                }
+                                            } else {
+                                                yourApps + AppGroup(app.category, listOf(app))
+                                            }
+                                            discoverApps = discoverApps.map { g ->
+                                                AppGroup(g.category, g.apps.filter { it.collectionPrefix != app.collectionPrefix })
+                                            }.filter { it.apps.isNotEmpty() }
+                                        },
+                                        onTap = { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(app.appUrl))) },
+                                    )
+                                    if (app != group.apps.last()) RowDivider(start = 64.dp)
                                 }
-                                discoverApps = discoverApps.map { g ->
-                                    AppGroup(g.category, g.apps.filter { it.collectionPrefix != app.collectionPrefix })
-                                }.filter { it.apps.isNotEmpty() }
-                            },
-                            onTap = { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(app.appUrl))) },
-                        )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
                     }
                 }
             }
 
-            item { Spacer(Modifier.height(16.dp)) }
+            item { Spacer(Modifier.height(8.dp)) }
+        }
+    }
+
+    /** Which account these settings belong to. */
+    @Composable
+    fun AccountCard() {
+        val handle = authManager.handle ?: authManager.did ?: ""
+        PrefCard {
+            Row(
+                Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AccountAvatar(did = authManager.did, size = 44.dp)
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("@$handle", style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    Text(
+                        if (authManager.accounts.size > 1) "Settings for this account. Switch accounts at the top right."
+                        else "Settings for this account",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 
     @Composable
-    fun TopLevelSection(
+    fun PrefCard(content: @Composable ColumnScope.() -> Unit) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth().animateContentSize(),
+        ) {
+            Column(content = content)
+        }
+    }
+
+    /** The tappable first row of a card. Opening one section closes the open one. */
+    @Composable
+    fun SectionHeader(
         title: String,
-        count: Int,
+        icon: ImageVector,
+        tint: Color,
         expanded: Boolean,
+        count: Int = 0,
         onToggle: () -> Unit,
-        trailingAction: (@Composable () -> Unit)? = null,
     ) {
+        val rotation by androidx.compose.animation.core.animateFloatAsState(
+            if (expanded) 90f else 0f, label = "chevron",
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onToggle)
-                .padding(vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                if (count > 0) {
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Text(
-                            "$count",
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                }
+            Box(
+                Modifier.size(30.dp).clip(RoundedCornerShape(7.dp)).background(tint),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, tint = Color.White, modifier = Modifier.size(18.dp))
             }
-            trailingAction?.invoke()
+            Spacer(Modifier.width(12.dp))
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                modifier = Modifier.weight(1f),
+            )
+            if (count > 0) {
+                Text(
+                    "$count",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             Icon(
-                if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
-                contentDescription = null,
+                Icons.Default.KeyboardArrowRight,
+                contentDescription = if (expanded) "Collapse" else "Expand",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.graphicsLayer { rotationZ = rotation },
             )
         }
-        HorizontalDivider()
     }
 
     @Composable
-    fun CategorySection(
-        group: AppGroup,
-        expanded: Boolean,
-        onToggleExpand: () -> Unit,
-        content: @Composable (AppInfo) -> Unit,
-    ) {
-        Card(modifier = Modifier.fillMaxWidth().animateContentSize()) {
-            Column {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onToggleExpand)
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(group.category, style = MaterialTheme.typography.titleSmall)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "${group.apps.size}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Icon(
-                            if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-                if (expanded) {
-                    HorizontalDivider()
-                    group.apps.forEach { app ->
-                        content(app)
-                        if (app != group.apps.last()) HorizontalDivider(modifier = Modifier.padding(start = 54.dp))
-                    }
-                }
-            }
-        }
+    fun CategoryLabel(category: String) {
+        Text(
+            category.uppercase(),
+            style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.6.sp, fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
+        )
+    }
+
+    @Composable
+    fun RowDivider(start: androidx.compose.ui.unit.Dp = 16.dp) {
+        HorizontalDivider(
+            modifier = Modifier.padding(start = start),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+        )
     }
 
     @Composable
     fun BlogSubRow(sub: BlogSub, onToggle: (Boolean) -> Unit, onTap: () -> Unit) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!sub.iconUrl.isNullOrEmpty()) {
                 AsyncImage(
                     model = sub.iconUrl,
-                    contentDescription = sub.blogName,
-                    modifier = Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)),
+                    contentDescription = null,
+                    modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)),
                     contentScale = ContentScale.Crop,
                 )
             } else {
-                Surface(modifier = Modifier.size(28.dp), shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(sub.blogName.take(1), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
+                InitialTile(sub.blogName)
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f).clickable(onClick = onTap)) {
-                Text(sub.blogName, style = MaterialTheme.typography.bodyMedium)
-                Text(sub.platform, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(sub.blogName.ifEmpty { "Untitled Blog" }, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                Text(
+                    sub.platform.replaceFirstChar { it.uppercase() },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Switch(checked = sub.enabled, onCheckedChange = onToggle)
         }
@@ -1223,13 +1238,14 @@ class MainActivity : ComponentActivity() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AppIcon(app)
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f).clickable(onClick = onTap)) {
-                Text(app.appName, style = MaterialTheme.typography.bodyMedium)
-                app.description?.let {
+                Text(app.appName, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                app.description?.takeIf { it.isNotEmpty() }?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
             }
+            Spacer(Modifier.width(8.dp))
             Switch(checked = isEnabled, onCheckedChange = onToggle)
         }
     }
@@ -1241,16 +1257,19 @@ class MainActivity : ComponentActivity() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AppIcon(app)
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f).clickable(onClick = onTap)) {
-                Text(app.appName, style = MaterialTheme.typography.bodyMedium)
-                app.description?.let {
+                Text(app.appName, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                app.description?.takeIf { it.isNotEmpty() }?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
             }
-            IconButton(onClick = onAdd) {
-                Icon(Icons.Default.KeyboardArrowRight, "Add", tint = MaterialTheme.colorScheme.primary)
-            }
+            Spacer(Modifier.width(8.dp))
+            FilledTonalButton(
+                onClick = onAdd,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier.height(32.dp).semantics { contentDescription = "Add ${app.appName}" },
+            ) { Text("Add") }
         }
     }
 
@@ -1259,15 +1278,24 @@ class MainActivity : ComponentActivity() {
         if (!app.faviconUrl.isNullOrEmpty()) {
             AsyncImage(
                 model = app.faviconUrl,
-                contentDescription = app.appName,
-                modifier = Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)),
+                contentDescription = null,
+                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)),
                 contentScale = ContentScale.Crop,
             )
         } else {
-            Surface(modifier = Modifier.size(28.dp), shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(app.appName.take(1), style = MaterialTheme.typography.bodySmall)
-                }
+            InitialTile(app.appName)
+        }
+    }
+
+    @Composable
+    fun InitialTile(name: String) {
+        Surface(
+            modifier = Modifier.size(36.dp),
+            shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(name.take(1).uppercase(), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
