@@ -35,6 +35,7 @@ object NotificationPoster {
         appFavicon: String = "",
         appName: String = "",
         quiet: Boolean = false,
+        forHandle: String = "",
     ) {
         val link = deepLink.takeIf { it.startsWith("https://") }
             ?: uri.takeIf { it.isNotEmpty() }?.let(::deepLinkFromURI)
@@ -72,10 +73,14 @@ object NotificationPoster {
             builder.setContentText(shownText)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(shownText))
         }
-        if (rich) {
-            builder.setLargeIcon(icon)
-            if (appName.isNotEmpty()) builder.setSubText(appName)
-        }
+        if (rich) builder.setLargeIcon(icon)
+        // The header: which app, and with several accounts on the phone,
+        // which account it's for ("Bluesky · @alt.example").
+        val header = listOfNotNull(
+            appName.takeIf { rich && it.isNotEmpty() },
+            forHandle.takeIf { it.isNotEmpty() }?.let { "@$it" },
+        ).joinToString(" · ")
+        if (header.isNotEmpty()) builder.setSubText(header)
         val notification = builder.build()
 
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
