@@ -19,7 +19,7 @@ import (
 const appView = "did:web:api.bsky.app#bsky_appview"
 
 // debounce collects a burst of events (a post going viral) into one fetch.
-const debounce = 1500 * time.Millisecond
+var debounce = 1500 * time.Millisecond
 
 // MaxAge is the oldest notification a fetch delivers; deliver functions
 // must remember what they delivered for at least this long.
@@ -28,6 +28,10 @@ const maxAge = 23 * time.Hour
 // seenKey holds when the user signed in with the grant.
 func seenKey(did string) string  { return "bsky_seen:" + did }
 func fetchKey(did string) string { return "bsky_fetch:" + did }
+
+// expectKey holds records that triggered a fetch and haven't been listed.
+func expectKey(did string) string { return "bsky_expect:" + did }
+func retryKey(did string) string  { return "bsky_retry:" + did }
 
 // Item is one notification from Bluesky, mapped for Courier.
 type Item struct {
@@ -62,18 +66,61 @@ func (f *Fetcher) Handles(ctx context.Context, did string) bool {
 
 // Trigger schedules a fetch for did shortly, unless one is already
 // scheduled on any machine.
-func (f *Fetcher) Trigger(did string) {
-	ok, err := f.grants.rdb.SetNX(context.Background(), fetchKey(did), "1", debounce).Result()
+//
+// uri is the record that caused the event (a like, a reply). Bluesky can
+// take a few seconds to index it; until a fetch has seen it, fetches are
+// retried, a few times.
+func (f *Fetcher) Trigger(did, uri string) {
+	ctx := context.Background()
+	if uri != "" {
+		f.grants.rdb.SAdd(ctx, expectKey(did), uri)
+		f.grants.rdb.Expire(ctx, expectKey(did), time.Minute)
+	}
+	ok, err := f.grants.rdb.SetNX(ctx, fetchKey(did), "1", debounce).Result()
 	if err != nil || !ok {
 		return
 	}
-	time.AfterFunc(debounce, func() {
+	f.scheduleFetch(did, debounce)
+}
+
+// Retries for records Bluesky hasn't listed yet, after a fetch that missed
+// them: waits between fetches.
+var retryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second}
+
+func (f *Fetcher) scheduleFetch(did string, after time.Duration) {
+	time.AfterFunc(after, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := f.Fetch(ctx, did); err != nil && err != ErrNoGrant {
 			log.Printf("bskynotif: fetch for %s: %v", did, err)
 		}
+		f.retryMissing(ctx, did)
 	})
+}
+
+// retryMissing schedules another fetch if a record that triggered one
+// still hasn't shown up in Bluesky's list, up to len(retryDelays) times.
+func (f *Fetcher) retryMissing(ctx context.Context, did string) {
+	rdb := f.grants.rdb
+	if n, err := rdb.SCard(ctx, expectKey(did)).Result(); err != nil || n == 0 {
+		rdb.Del(ctx, retryKey(did))
+		return
+	}
+	attempt, err := rdb.Incr(ctx, retryKey(did)).Result()
+	if err != nil {
+		return
+	}
+	rdb.Expire(ctx, retryKey(did), time.Minute)
+	if int(attempt) > len(retryDelays) {
+		missing, _ := rdb.SMembers(ctx, expectKey(did)).Result()
+		log.Printf("bskynotif: %s: Bluesky never listed %v", did, missing)
+		rdb.Del(ctx, expectKey(did), retryKey(did))
+		return
+	}
+	// Only one machine schedules each retry.
+	if ok, _ := rdb.SetNX(ctx, fetchKey(did), "1", retryDelays[attempt-1]).Result(); ok {
+		f.scheduleFetch(did, retryDelays[attempt-1])
+	}
 }
 
 type listResponse struct {
@@ -111,6 +158,14 @@ func (f *Fetcher) Fetch(ctx context.Context, did string) error {
 		}
 	}
 
+	listed := make([]any, 0, len(resp.Notifications))
+	for _, n := range resp.Notifications {
+		listed = append(listed, n.URI)
+	}
+	if len(listed) > 0 {
+		f.grants.rdb.SRem(ctx, expectKey(did), listed...)
+	}
+
 	var items []*Item
 	for _, n := range resp.Notifications {
 		at, err := time.Parse(time.RFC3339Nano, n.IndexedAt)
@@ -126,6 +181,7 @@ func (f *Fetcher) Fetch(ctx context.Context, did string) error {
 		items = append(items, it)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].IndexedAt.Before(items[j].IndexedAt) })
+	log.Printf("bskynotif: %s: %d listed, %d new", did, len(resp.Notifications), len(items))
 	for _, it := range items {
 		f.deliver(ctx, it)
 	}

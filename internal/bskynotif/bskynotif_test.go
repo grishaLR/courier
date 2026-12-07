@@ -218,3 +218,37 @@ func TestRevokeDeletesEverything(t *testing.T) {
 		t.Fatalf("%d keys left", n)
 	}
 }
+
+func TestFetchRetriesUntilBlueskyListsTheEvent(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 600)
+	debounce, retryDelays = 20*time.Millisecond, []time.Duration{50 * time.Millisecond, 50 * time.Millisecond, 50 * time.Millisecond}
+	defer func() {
+		debounce, retryDelays = 1500*time.Millisecond, []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second}
+	}()
+	time.Sleep(5 * time.Millisecond)
+
+	const like = "at://did:plc:them/app.bsky.feed.like/late"
+	delivered := make(chan *Item, 4)
+	fe := NewFetcher(g, func(_ context.Context, it *Item) { delivered <- it })
+	// Bluesky hasn't indexed the like yet when the first fetch runs.
+	fe.Trigger("did:plc:me", like)
+	time.Sleep(40 * time.Millisecond)
+	f.mu.Lock()
+	f.notifications = []map[string]any{notification("like", like, 0, false, map[string]any{})}
+	f.mu.Unlock()
+
+	select {
+	case it := <-delivered:
+		if it.Notif.URI != like {
+			t.Fatalf("delivered %s", it.Notif.URI)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the late like was never delivered")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := g.rdb.Exists(context.Background(), expectKey("did:plc:me"), retryKey("did:plc:me")).Val(); n != 0 {
+		t.Fatal("retry state left behind")
+	}
+}
