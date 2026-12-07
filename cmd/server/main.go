@@ -173,19 +173,26 @@ func main() {
 			WebPushKeys: webPushKeys(user),
 			Category:    string(enriched.Type),
 			Data: map[string]string{
-				"type":          string(enriched.Type),
-				"uri":           enriched.URI,
-				"fromDid":       enriched.FromDID,
-				"fromAvatar":    enriched.FromAvatar,
-				"appFavicon":    enriched.AppFavicon,
-				"appName":       pushAppName(enriched),
-				"fromName":      enriched.FromName,
-				"fromHandle":    enriched.FromHandle,
-				"deepLink":      enriched.DeepLink,
-				"subjectText":   enriched.SubjectText,
-				push.DataThread: pushThread(enriched),
+				"type":        string(enriched.Type),
+				"uri":         enriched.URI,
+				"fromDid":     enriched.FromDID,
+				"fromAvatar":  enriched.FromAvatar,
+				"appFavicon":  enriched.AppFavicon,
+				"appName":     pushAppName(enriched),
+				"fromName":    enriched.FromName,
+				"fromHandle":  enriched.FromHandle,
+				"deepLink":    enriched.DeepLink,
+				"subjectText": enriched.SubjectText,
+				// Per account: one phone can be signed in to several.
+				push.DataThread: user.DID + "|" + pushThread(enriched),
 			},
 		}
+		// With several accounts on the phone, say which one this is for.
+		if user.Handle != "" && reg.AccountsOnDevice(context.Background(), user.DeviceToken) > 1 {
+			pushNotif.Data["forHandle"] = user.Handle
+		}
+		// Which account it's for, so tapping it can switch to that account.
+		pushNotif.Data["forDid"] = user.DID
 		if quietPush(enriched.Type) {
 			pushNotif.Data[push.DataQuiet] = "1"
 		}

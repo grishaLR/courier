@@ -54,7 +54,14 @@ func appPrefsKey(did string) string      { return "app_prefs:" + did }
 func preferredAppsKey(did string) string { return "preferred_apps:" + did }
 func pinnedAppsKey(did string) string    { return "pinned_apps:" + did }
 func userCatalogKey(did string) string   { return "user_catalog:" + did }
-func tokenKey(token string) string       { return "token:" + token }
+
+// tokenKey indexes a device token to the accounts it receives pushes for:
+// a set, since one phone can be signed in to many accounts.
+func tokenKey(token string) string { return "token_dids:" + token }
+
+// legacyTokenKey is the old one-account index (a string), still read and
+// cleaned up until its entries expire.
+func legacyTokenKey(token string) string { return "token:" + token }
 
 const userPrefsTTL = 365 * 24 * time.Hour
 const tokenTTL = 60 * 24 * time.Hour
@@ -208,10 +215,27 @@ func (r *Registry) Register(ctx context.Context, u *User) error {
 	})
 	pipe.SAdd(ctx, "watched_dids", u.DID)
 	if u.DeviceToken != "" {
-		pipe.Set(ctx, tokenKey(u.DeviceToken), u.DID, tokenTTL)
+		indexToken(ctx, pipe, u.DeviceToken, u.DID)
 	}
 	_, err := pipe.Exec(ctx)
 	return err
+}
+
+func indexToken(ctx context.Context, pipe redis.Pipeliner, token, did string) {
+	pipe.SAdd(ctx, tokenKey(token), did)
+	pipe.Expire(ctx, tokenKey(token), tokenTTL)
+}
+
+// AccountsOnDevice returns how many accounts receive pushes on a device.
+func (r *Registry) AccountsOnDevice(ctx context.Context, token string) int {
+	if token == "" {
+		return 0
+	}
+	n, err := r.rdb.SCard(ctx, tokenKey(token)).Result()
+	if err != nil {
+		return 1
+	}
+	return int(n)
 }
 
 // Unregister deletes everything stored for did: its registration, device
@@ -227,11 +251,11 @@ func (r *Registry) Unregister(ctx context.Context, did string) error {
 }
 
 // KEYS: user, then every other key to delete. ARGV: did.
-// The token index goes only if it still names did: another account may have
-// registered the same device since.
+// The device stays indexed for the other accounts signed in on it.
 var unregisterScript = redis.NewScript(`
 local token = redis.call('HGET', KEYS[1], 'deviceToken')
 if token and token ~= '' then
+	redis.call('SREM', 'token_dids:' .. token, ARGV[1])
 	local tk = 'token:' .. token
 	if redis.call('GET', tk) == ARGV[1] then
 		redis.call('DEL', tk)
@@ -271,10 +295,13 @@ func (r *Registry) UpdatePreferences(ctx context.Context, did string, prefs Pref
 }
 
 func (r *Registry) UpdateDeviceToken(ctx context.Context, did string, token string) error {
+	pipe := r.rdb.Pipeline()
 	if token != "" {
-		r.rdb.Set(ctx, tokenKey(token), did, tokenTTL)
+		indexToken(ctx, pipe, token, did)
 	}
-	return r.rdb.HSet(ctx, userKey(did), "deviceToken", token).Err()
+	pipe.HSet(ctx, userKey(did), "deviceToken", token)
+	_, err := pipe.Exec(ctx)
+	return err
 }
 
 // UpdatePushTarget replaces the user's whole delivery target: token or endpoint,
@@ -283,7 +310,7 @@ func (r *Registry) UpdateDeviceToken(ctx context.Context, did string, token stri
 func (r *Registry) UpdatePushTarget(ctx context.Context, did, token, platform, p256dh, auth string) error {
 	pipe := r.rdb.Pipeline()
 	if token != "" {
-		pipe.Set(ctx, tokenKey(token), did, tokenTTL)
+		indexToken(ctx, pipe, token, did)
 	}
 	pipe.HSet(ctx, userKey(did), map[string]interface{}{
 		"deviceToken": token,
@@ -303,33 +330,51 @@ func (r *Registry) IsWatched(ctx context.Context, did string) (bool, error) {
 	return r.rdb.SIsMember(ctx, "watched_dids", did).Result()
 }
 
-// RemoveByToken clears the device token for a user with a bad push token.
-// Does NOT unregister — keeps the user and DID in the watcher so they can
-// re-register their token next time they open the app.
+// RemoveByToken stops pushes to a device token for every account on it
+// (the token is dead, or the phone signed out). Does NOT unregister: the
+// accounts stay watched so they can re-register their token next time the
+// app opens.
 func (r *Registry) RemoveByToken(ctx context.Context, token string) error {
 	if token == "" {
 		return nil
 	}
-	did, err := r.rdb.Get(ctx, tokenKey(token)).Result()
-	if err == redis.Nil {
-		return nil // token not in reverse index — already cleaned up or pre-dates index
-	}
+	dids, err := r.rdb.SMembers(ctx, tokenKey(token)).Result()
 	if err != nil {
 		return err
 	}
-	log.Printf("cleared bad token for %s (%s…)", did, tokenPrefix(token))
+	if legacy, err := r.rdb.Get(ctx, legacyTokenKey(token)).Result(); err == nil {
+		dids = append(dids, legacy)
+	}
+	for _, did := range dids {
+		if err := r.RemoveTokenFor(ctx, token, did); err != nil {
+			return err
+		}
+	}
+	return r.rdb.Del(ctx, tokenKey(token), legacyTokenKey(token)).Err()
+}
+
+// RemoveTokenFor stops pushes to a device token for one account (that
+// account signed out on the phone).
+func (r *Registry) RemoveTokenFor(ctx context.Context, token, did string) error {
+	if token == "" || did == "" {
+		return nil
+	}
+	log.Printf("cleared token for %s (%s…)", did, tokenPrefix(token))
 	// Only clear if it is still the user's current token: they may have
 	// re-registered or switched transports since the failed send was queued.
 	// The check and the clear run as one script so a fresh registration can't
 	// land between them.
-	return removeTokenScript.Run(ctx, r.rdb, []string{userKey(did), tokenKey(token)}, token).Err()
+	return removeTokenScript.Run(ctx, r.rdb, []string{userKey(did), tokenKey(token), legacyTokenKey(token)}, token, did).Err()
 }
 
 var removeTokenScript = redis.NewScript(`
 if redis.call('HGET', KEYS[1], 'deviceToken') == ARGV[1] then
 	redis.call('HSET', KEYS[1], 'deviceToken', '', 'pushP256dh', '', 'pushAuth', '')
 end
-redis.call('DEL', KEYS[2])
+redis.call('SREM', KEYS[2], ARGV[2])
+if redis.call('GET', KEYS[3]) == ARGV[2] then
+	redis.call('DEL', KEYS[3])
+end
 return 0
 `)
 

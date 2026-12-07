@@ -95,7 +95,56 @@ func TestUnregisterKeepsTokenNowOwnedByAnotherAccount(t *testing.T) {
 	if err := r.Unregister(ctx, "did:plc:a"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := r.rdb.Get(ctx, tokenKey("shared")).Result(); got != "did:plc:b" {
+	if got, _ := r.rdb.SMembers(ctx, tokenKey("shared")).Result(); len(got) != 1 || got[0] != "did:plc:b" {
 		t.Fatalf("token index = %q, want did:plc:b", got)
+	}
+}
+
+func TestOneDeviceManyAccounts(t *testing.T) {
+	ctx := context.Background()
+	r := testRegistry(t)
+	for _, did := range []string{"did:plc:a", "did:plc:b", "did:plc:c"} {
+		r.Register(ctx, &User{DID: did, DeviceToken: "phone", Platform: "ios"})
+	}
+	if n := r.AccountsOnDevice(ctx, "phone"); n != 3 {
+		t.Fatalf("accounts on device = %d", n)
+	}
+	// One account signs out on the phone: the others keep their pushes.
+	if err := r.RemoveTokenFor(ctx, "phone", "did:plc:b"); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := r.GetUser(ctx, "did:plc:b"); u.DeviceToken != "" {
+		t.Fatal("b still has the token")
+	}
+	if u, _ := r.GetUser(ctx, "did:plc:a"); u.DeviceToken != "phone" {
+		t.Fatal("a lost the token")
+	}
+	if n := r.AccountsOnDevice(ctx, "phone"); n != 2 {
+		t.Fatalf("accounts on device = %d", n)
+	}
+	// The token goes bad: every account on it is cleared.
+	if err := r.RemoveByToken(ctx, "phone"); err != nil {
+		t.Fatal(err)
+	}
+	for _, did := range []string{"did:plc:a", "did:plc:c"} {
+		if u, _ := r.GetUser(ctx, did); u.DeviceToken != "" {
+			t.Fatalf("%s still has the token", did)
+		}
+	}
+}
+
+func TestLegacyTokenIndexIsCleared(t *testing.T) {
+	ctx := context.Background()
+	r := testRegistry(t)
+	r.rdb.HSet(ctx, userKey("did:plc:old"), "did", "did:plc:old", "deviceToken", "t")
+	r.rdb.Set(ctx, legacyTokenKey("t"), "did:plc:old", 0)
+	if err := r.RemoveByToken(ctx, "t"); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := r.GetUser(ctx, "did:plc:old"); u.DeviceToken != "" {
+		t.Fatal("legacy-indexed token not cleared")
+	}
+	if n, _ := r.rdb.Exists(ctx, legacyTokenKey("t")).Result(); n != 0 {
+		t.Fatal("legacy index left behind")
 	}
 }

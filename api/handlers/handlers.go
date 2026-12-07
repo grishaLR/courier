@@ -202,12 +202,20 @@ func (h *Handlers) UpdatePreferences(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) ReleaseDeviceToken(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DeviceToken string `json:"deviceToken"`
+		// DID, when set, releases the device for that account only: the
+		// phone signed out of one of several accounts. Without it, every
+		// account on the device stops pushing to it.
+		DID string `json:"did,omitempty"`
 	}
-	if err := decodeBody(r, &req); err != nil || req.DeviceToken == "" || len(req.DeviceToken) > 2048 {
+	if err := decodeBody(r, &req); err != nil || req.DeviceToken == "" || len(req.DeviceToken) > 2048 || len(req.DID) > 2048 {
 		httpError(w, http.StatusBadRequest, "deviceToken is required")
 		return
 	}
-	if err := h.reg.RemoveByToken(r.Context(), req.DeviceToken); err != nil {
+	release := h.reg.RemoveByToken
+	if req.DID != "" {
+		release = func(ctx context.Context, token string) error { return h.reg.RemoveTokenFor(ctx, token, req.DID) }
+	}
+	if err := release(r.Context(), req.DeviceToken); err != nil {
 		httpError(w, http.StatusInternalServerError, "failed to release token")
 		return
 	}
