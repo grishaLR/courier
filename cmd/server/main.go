@@ -320,10 +320,6 @@ func main() {
 			ectx, cancel := context.WithTimeout(ctx, enrichBudget)
 			enriched := enrichNotification(ectx, notif, profile, nil, linkResolver, reg)
 			cancel()
-			if it.Text != "" {
-				// The reply, mention or quote itself, rather than your post.
-				enriched.SubjectText = it.Text
-			}
 			reg.StoreNotification(ctx, did, enriched)
 			log.Printf("📬 bsky %s from %s → %s", notif.Type, notif.FromDID, did)
 			notifHub.Broadcast(did, enriched)
@@ -1476,7 +1472,7 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 	case classifier.Mention:
 		return "Mentioned" + titleSuffix, fmt.Sprintf("%s mentioned you%s", name, preview)
 	case classifier.Quote:
-		return "Quoted" + titleSuffix, fmt.Sprintf("%s quoted your post", name)
+		return "Quoted" + titleSuffix, fmt.Sprintf("%s quoted your post%s", name, preview)
 	case classifier.Star:
 		return "New Star" + titleSuffix, fmt.Sprintf("%s starred your repo%s", name, preview)
 	case classifier.Reaction:
@@ -1610,6 +1606,17 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 	if lr != nil {
 		textURI := ""
 		switch {
+		case theirPost(notif):
+			// Their words, not your post: what they replied, quoted or
+			// mentioned you with. From the event when it came with the
+			// record (an image-only post has no text: nothing to fetch);
+			// fetched otherwise (Spacedust sends only the link). If that
+			// fails, no preview: your own post would read as theirs.
+			if len(notif.Record) > 0 {
+				subjectText = lr.RecordText(ctx, notif.Collection, notif.Record)
+			} else {
+				textURI = notif.URI
+			}
 		case notif.Type == classifier.BlogPost:
 			// Blog posts: the document IS the content — fetch title from the notification's own URI
 			textURI = notif.URI
@@ -1633,7 +1640,9 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 		linkURI := notif.URI
 		switch notif.Type {
 		case classifier.Reply, classifier.Quote, classifier.Mention, classifier.Repost, classifier.Like, classifier.Favorite:
-			if notif.SubjectURI != "" {
+			// A Bluesky reply, quote or mention opens their post, which
+			// is what the push shows; the rest open what they acted on.
+			if notif.SubjectURI != "" && !theirPost(notif) {
 				linkURI = notif.SubjectURI
 			}
 		}
@@ -1665,6 +1674,18 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 	e.SubjectText = subjectText
 	e.DeepLink = deepLink
 	return e
+}
+
+// theirPost reports whether the push is about a Bluesky post someone wrote
+// to you (a reply, quote or mention): it shows and opens their post. Other
+// apps' replies (Tangled, Grain and Arabica comments) keep showing what
+// was commented on.
+func theirPost(n *classifier.Notification) bool {
+	switch n.Type {
+	case classifier.Reply, classifier.Quote, classifier.Mention:
+		return n.Collection == "app.bsky.feed.post"
+	}
+	return false
 }
 
 func replaceDeepLinkDomain(deepLink, preferredAppURL string) string {

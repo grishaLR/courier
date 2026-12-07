@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -355,9 +356,25 @@ func (r *Resolver) FetchRecordText(ctx context.Context, atURI string) string {
 	if record == nil {
 		return ""
 	}
+	return r.recordText(ctx, parsed.Collection, record)
+}
 
+// RecordText is FetchRecordText for a record already in hand (one that came
+// with the event), so nothing is fetched for it.
+func (r *Resolver) RecordText(ctx context.Context, collection string, raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var record map[string]interface{}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return ""
+	}
+	return r.recordText(ctx, collection, record)
+}
+
+func (r *Resolver) recordText(ctx context.Context, collection string, record map[string]interface{}) string {
 	// App-specific rich previews
-	if text := r.richPreview(ctx, parsed.Collection, record); text != "" {
+	if text := r.richPreview(ctx, collection, record); text != "" {
 		return truncate(text, 150)
 	}
 
