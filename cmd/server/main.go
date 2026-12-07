@@ -50,13 +50,26 @@ func main() {
 	// Comma-separated lists, tried in order; a URL that keeps failing hands
 	// over to the next. The Jetstream list runs from Bluesky's instances
 	// near Fly's iad region to independent ones run by microcosm.
+	// Public Jetstreams, nearest to Fly's iad first, alternating operators
+	// so moving to the next one also gets away from an operator's outage.
+	// All checked live and replaying from a cursor (Dec 2026); the list of
+	// instances and their health is kept at https://pulsar.feeds.blue.
 	jetstreamURLs := envList("JETSTREAM_URL",
-		"wss://jetstream2.us-east.bsky.network/subscribe",
-		"wss://jetstream1.us-east.bsky.network/subscribe",
-		"wss://jetstream.fire.hose.cam/subscribe",
-		"wss://jetstream1.us-west.bsky.network/subscribe",
-		"wss://jetstream2.us-west.bsky.network/subscribe",
-		"wss://jetstream2.fr.hose.cam/subscribe",
+		"wss://jetstream2.us-east.bsky.network/subscribe",  // Bluesky, Virginia
+		"wss://jetstream1.us-east.fire.hose.cam/subscribe", // microcosm, US east
+		"wss://nyc.firehose.stream/subscribe",              // firehose.stream, Virginia
+		"wss://jetstream1.us-east.bsky.network/subscribe",  // Bluesky, Virginia
+		"wss://jetstream.fire.hose.cam/subscribe",          // microcosm, Montreal
+		"wss://jet.firehose.stream/subscribe",              // firehose.stream
+		"wss://jetstream1.eurosky.network/subscribe",       // Eurosky
+		"wss://jetstream.waow.tech/subscribe",              // waow.tech, Germany; keeps an archive
+		"wss://jetstream1.us-west.bsky.network/subscribe",  // Bluesky, California
+		"wss://sfo.firehose.stream/subscribe",              // firehose.stream, Oregon
+		"wss://jetstream2.fr.hose.cam/subscribe",           // microcosm, Germany
+		"wss://frankfurt.firehose.stream/subscribe",        // firehose.stream, Frankfurt
+		"wss://jetstream2.us-west.bsky.network/subscribe",  // Bluesky, California
+		"wss://london.firehose.stream/subscribe",           // firehose.stream, London
+		"wss://chennai.firehose.stream/subscribe",          // firehose.stream, Mumbai
 	)
 	spacedustURLs := envList("SPACEDUST_URL", "wss://spacedust.microcosm.blue/subscribe")
 	useSpacedust := env("USE_SPACEDUST", "true") == "true"
