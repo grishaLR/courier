@@ -40,6 +40,10 @@ type Notification struct {
 	URI        string           `json:"uri"`
 	SubjectURI string           `json:"subjectUri,omitempty"`
 	Record     json.RawMessage  `json:"record,omitempty"`
+	// Source is where in the action record the subject sits, as
+	// Constellation names it ("app.bsky.feed.like:subject.uri"). Spacedust
+	// says; for other paths it's found in Record.
+	Source string `json:"source,omitempty"`
 }
 
 // Classify takes a Jetstream event and the DID of the user being watched.

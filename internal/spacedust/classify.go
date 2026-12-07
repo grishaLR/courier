@@ -16,6 +16,7 @@ func ClassifyLink(event *Event) *classifier.Notification {
 		Collection: collection,
 		URI:        link.SourceRecord,
 		SubjectURI: link.Subject,
+		Source:     link.Source,
 	}
 
 	switch {

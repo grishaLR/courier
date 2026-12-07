@@ -30,6 +30,7 @@ import (
 	"github.com/grishalr/courier-social/internal/blocks"
 	"github.com/grishalr/courier-social/internal/bskynotif"
 	"github.com/grishalr/courier-social/internal/classifier"
+	"github.com/grishalr/courier-social/internal/counts"
 	"github.com/grishalr/courier-social/internal/failover"
 	"github.com/grishalr/courier-social/internal/hydrator"
 	"github.com/grishalr/courier-social/internal/inbound"
@@ -109,6 +110,10 @@ func main() {
 	hyd := hydrator.New(rdb, bskyAPIURL, services)
 	hyd.SlingshotURL = slingshotURL
 	linkResolver := resolver.New(rdb, services)
+	// Counts for "Alice and 14 others": "off" turns them off.
+	if u := env("CONSTELLATION_URL", "https://constellation.microcosm.blue"); u != "off" {
+		actionCounts = counts.New(rdb, services, u)
+	}
 	linkResolver.SlingshotURL = slingshotURL
 	// Accounts each user blocked on Bluesky: their notifications are dropped
 	// on every app.
@@ -1339,6 +1344,52 @@ func appIcon(app *registry.CatalogApp) string {
 // publicAPIURL is this server's public address.
 var publicAPIURL = env("PUBLIC_API_URL", "https://api.courier.social")
 
+// actionCounts counts actions on a record; nil when off.
+var actionCounts *counts.Counter
+
+// countable reports whether a notification's push reads well as "Alice and
+// 14 others …": a reaction to a record, not a reply or quote with its own
+// words.
+func countable(t classifier.NotificationType) bool {
+	switch t {
+	case classifier.Like, classifier.Favorite, classifier.Repost, classifier.Star, classifier.Reaction:
+		return true
+	}
+	return false
+}
+
+// addCount sets e.Count from the cached count of notif's kind of action on
+// its subject, and refreshes that count in the background. It never waits
+// on Constellation.
+func addCount(ctx context.Context, notif *classifier.Notification, e *EnrichedNotification) {
+	if actionCounts == nil || !countable(notif.Type) || !strings.HasPrefix(notif.SubjectURI, "at://") {
+		return
+	}
+	source := notif.Source
+	if source == "" {
+		source = counts.Source(notif.Collection, notif.Record, notif.SubjectURI)
+	}
+	if source == "" {
+		return
+	}
+	if n, ok := actionCounts.Note(ctx, notif.SubjectURI, source, notif.URI); ok {
+		e.Count = n
+	}
+	actionCounts.Refresh(notif.SubjectURI, source)
+}
+
+// who is the actor in a push: "Alice", or "Alice and 14 others" when count
+// people (Alice included) have done the same.
+func who(name string, count int) string {
+	switch {
+	case count == 2:
+		return name + " and 1 other"
+	case count > 2:
+		return fmt.Sprintf("%s and %d others", name, count-1)
+	}
+	return name
+}
+
 // quietPush reports whether a notification only says someone noticed you.
 // Those arrive silently, without lighting the screen; replies, mentions and
 // messages still interrupt.
@@ -1457,13 +1508,13 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 
 	switch classifier.NotificationType(n.Type) {
 	case classifier.Like:
-		return "New Like" + titleSuffix, fmt.Sprintf("%s liked your %s%s", name, noun, preview)
+		return "New Like" + titleSuffix, fmt.Sprintf("%s liked your %s%s", who(name, n.Count), noun, preview)
 	case classifier.Favorite:
-		return "New Favorite" + titleSuffix, fmt.Sprintf("%s favorited your %s%s", name, noun, preview)
+		return "New Favorite" + titleSuffix, fmt.Sprintf("%s favorited your %s%s", who(name, n.Count), noun, preview)
 	case classifier.Reply:
 		return "New Reply" + titleSuffix, fmt.Sprintf("%s replied to you%s", name, preview)
 	case classifier.Repost:
-		return "Reposted" + titleSuffix, fmt.Sprintf("%s reposted your %s%s", name, noun, preview)
+		return "Reposted" + titleSuffix, fmt.Sprintf("%s reposted your %s%s", who(name, n.Count), noun, preview)
 	case classifier.Follow:
 		return "New Follower" + titleSuffix, fmt.Sprintf("%s followed you", name)
 	case classifier.Mention:
@@ -1471,9 +1522,9 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 	case classifier.Quote:
 		return "Quoted" + titleSuffix, fmt.Sprintf("%s quoted your post%s", name, preview)
 	case classifier.Star:
-		return "New Star" + titleSuffix, fmt.Sprintf("%s starred your repo%s", name, preview)
+		return "New Star" + titleSuffix, fmt.Sprintf("%s starred your repo%s", who(name, n.Count), preview)
 	case classifier.Reaction:
-		return "New Reaction" + titleSuffix, fmt.Sprintf("%s reacted to your post%s", name, preview)
+		return "New Reaction" + titleSuffix, fmt.Sprintf("%s reacted to your post%s", who(name, n.Count), preview)
 	case classifier.Issue:
 		return "New Issue" + titleSuffix, fmt.Sprintf("%s opened an issue%s", name, preview)
 	case classifier.PullRequest:
@@ -1547,6 +1598,9 @@ type EnrichedNotification struct {
 	AppFavicon  string                      `json:"appFavicon,omitempty"`
 	SubjectText string                      `json:"subjectText,omitempty"`
 	CreatedAt   string                      `json:"createdAt"`
+	// Count is how many people (this one included) did the same to the
+	// subject, when known; see addCount.
+	Count int `json:"count,omitempty"`
 }
 
 // enrichBudget is the most enrichment may delay a push. Whatever isn't
@@ -1670,6 +1724,7 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 	}
 	e.SubjectText = subjectText
 	e.DeepLink = deepLink
+	addCount(ctx, notif, e)
 	return e
 }
 
