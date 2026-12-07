@@ -29,6 +29,9 @@ type BlogSub struct {
 
 // Manager handles blog subscription discovery, storage, and lookup.
 type Manager struct {
+	// ResolvePDS, when set, finds a DID's PDS (the shared resolver, with
+	// its caches and fallbacks); otherwise the DID document is read here.
+	ResolvePDS func(ctx context.Context, did string) string
 	rdb        *redis.Client
 	httpClient *http.Client
 
@@ -667,6 +670,9 @@ func extractDomain(u string) string {
 
 // resolvePDS finds the PDS endpoint for a DID.
 func (m *Manager) resolvePDS(ctx context.Context, did string) string {
+	if m.ResolvePDS != nil {
+		return m.ResolvePDS(ctx, did)
+	}
 	// Check Redis cache first
 	cacheKey := "pds:" + did
 	if pds, err := m.rdb.Get(ctx, cacheKey).Result(); err == nil {

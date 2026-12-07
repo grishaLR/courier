@@ -68,10 +68,43 @@ func IsNotFound(err error) bool {
 	return se.Code == http.StatusBadRequest && json.Unmarshal([]byte(se.Body), &body) == nil && body.Error == "RecordNotFound"
 }
 
+// IsRecordNotFound reports whether err is atproto's RecordNotFound (a 400):
+// the record doesn't exist. Unlike IsNotFound, a bare 404 isn't: from an
+// XRPC service that means a wrong route.
+func IsRecordNotFound(err error) bool {
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusBadRequest {
+		return false
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	return json.Unmarshal([]byte(se.Body), &body) == nil && body.Error == "RecordNotFound"
+}
+
+// Unreachable reports whether err means the service couldn't give an
+// answer (skipped while its breaker is open, a network error or timeout,
+// a 5xx or 429), as opposed to answering with a 4xx. A fallback may stand
+// in for the first, not the second.
+func Unreachable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var se *StatusError
+	if errors.As(err, &se) {
+		return se.Code >= 500 || se.Code == http.StatusTooManyRequests
+	}
+	return true
+}
+
 // Config tunes the client. Zero values take the defaults.
 type Config struct {
 	// Timeout per call. Default 3s.
 	Timeout time.Duration
+	// Timeouts overrides Timeout for some services. Default: Slingshot and
+	// the AppView 1s, since each is tried before a fallback within one
+	// enrichment budget (1.5s).
+	Timeouts map[string]time.Duration
 	// MaxBody is the most read from one response. Default 2 MiB.
 	MaxBody int64
 	// FailuresToOpen is how many failures in a row open a breaker.
@@ -101,6 +134,9 @@ type Client struct {
 func New(cfg Config) *Client {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 3 * time.Second
+	}
+	if cfg.Timeouts == nil {
+		cfg.Timeouts = map[string]time.Duration{Slingshot: time.Second, AppView: time.Second}
 	}
 	if cfg.MaxBody <= 0 {
 		cfg.MaxBody = 2 << 20
@@ -150,7 +186,11 @@ func (c *Client) Get(ctx context.Context, service, rawURL string) ([]byte, error
 
 	parent := ctx
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
+	limit := c.cfg.Timeout
+	if t, ok := c.cfg.Timeouts[service]; ok {
+		limit = t
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -162,7 +202,7 @@ func (c *Client) Get(ctx context.Context, service, rawURL string) ([]byte, error
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		if c.noVerdict(parent, start) {
+		if c.noVerdict(parent, start, limit) {
 			b.release()
 			return nil, err
 		}
@@ -172,7 +212,7 @@ func (c *Client) Get(ctx context.Context, service, rawURL string) ([]byte, error
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, c.cfg.MaxBody+1))
 	if err != nil {
-		if c.noVerdict(parent, start) {
+		if c.noVerdict(parent, start, limit) {
 			b.release()
 		} else {
 			b.done(c.cfg, err)
@@ -201,12 +241,12 @@ func (c *Client) Get(ctx context.Context, service, rawURL string) ([]byte, error
 // it had waited long. A caller deadline that ran out after a real wait
 // (min(1s, half the time limit)) counts: callers with short budgets, like
 // enrichment, would otherwise never let a hanging service open its breaker.
-func (c *Client) noVerdict(parent context.Context, start time.Time) bool {
+func (c *Client) noVerdict(parent context.Context, start time.Time, limit time.Duration) bool {
 	switch {
 	case parent.Err() == nil:
 		return false
 	case errors.Is(parent.Err(), context.DeadlineExceeded):
-		return time.Since(start) < min(time.Second, c.cfg.Timeout/2)
+		return time.Since(start) < min(time.Second, limit/2)
 	default:
 		return true
 	}

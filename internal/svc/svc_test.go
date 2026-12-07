@@ -276,6 +276,28 @@ func TestOnlyRecordNotFoundIsNotFound(t *testing.T) {
 	}
 }
 
+func TestUnreachable(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{ErrOpen, true},
+		{context.DeadlineExceeded, true},
+		{&StatusError{Code: 502}, true},
+		{&StatusError{Code: 429}, true},
+		{&StatusError{Code: 400, Body: `{"error":"AccountTakedown"}`}, false},
+		{&StatusError{Code: 404}, false},
+	} {
+		if got := Unreachable(tc.err); got != tc.want {
+			t.Errorf("%v: got %v", tc.err, got)
+		}
+	}
+	if IsRecordNotFound(&StatusError{Code: 404}) || !IsRecordNotFound(&StatusError{Code: 400, Body: `{"error":"RecordNotFound"}`}) {
+		t.Error("IsRecordNotFound")
+	}
+}
+
 func TestIdleHostBreakersArePruned(t *testing.T) {
 	c := New(Config{})
 	c.breaker(PDS+":down.example").done(c.cfg, nil)
@@ -290,5 +312,17 @@ func TestIdleHostBreakersArePruned(t *testing.T) {
 	c.mu.Unlock()
 	if n > maxBreakers || !kept {
 		t.Fatalf("%d breakers, open one kept: %v", n, kept)
+	}
+}
+
+func TestPerServiceTimeout(t *testing.T) {
+	s := newServer(t)
+	s.delay.Store(int64(300 * time.Millisecond))
+	c := New(Config{HTTP: s.Client(), Timeout: time.Second, Timeouts: map[string]time.Duration{Slingshot: 50 * time.Millisecond}})
+	if _, err := c.Get(context.Background(), Slingshot, s.URL); err == nil {
+		t.Fatal("slingshot: no timeout")
+	}
+	if _, err := c.Get(context.Background(), AppView, s.URL); err != nil {
+		t.Fatalf("appview: %v", err)
 	}
 }

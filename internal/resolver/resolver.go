@@ -2,8 +2,10 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -24,6 +26,9 @@ type Resolver struct {
 	rdb    *redis.Client
 	sc     *svc.Client
 	plcURL string
+	// SlingshotURL is microcosm's record and identity cache, tried before
+	// PLC and PDSes. Empty skips it.
+	SlingshotURL string
 
 	// Cache PDS endpoints: DID → PDS URL
 	pdsMu    sync.RWMutex
@@ -35,8 +40,9 @@ type Resolver struct {
 
 func New(rdb *redis.Client, sc *svc.Client) *Resolver {
 	return &Resolver{
-		rdb:      rdb,
-		plcURL:   "https://plc.directory",
+		rdb:    rdb,
+		plcURL: "https://plc.directory",
+		// SlingshotURL is set by the caller (SLINGSHOT_URL).
 		sc:       sc,
 		pdsCache: make(map[string]string),
 		catalog:  make(map[string]AppCatalogEntry),
@@ -569,22 +575,106 @@ func truncate(s string, max int) string {
 	return s
 }
 
-// fetchRecord fetches an AT record from the owner's PDS.
+// fetchRecord fetches an AT record: from Slingshot first, then from the
+// owner's PDS. Slingshot reads through to the PDS, so its "not found" is
+// the PDS's answer and isn't asked again. While Slingshot's breaker is
+// open its attempt fails at once and the PDS is asked directly.
 func (r *Resolver) fetchRecord(ctx context.Context, parsed *ATURI) map[string]interface{} {
-	pds := r.resolvePDS(ctx, parsed.DID)
-	if pds == "" {
-		return nil
+	q := url.Values{"repo": {parsed.DID}, "collection": {parsed.Collection}, "rkey": {parsed.RKey}}.Encode()
+	var value map[string]interface{}
+	get := func(ctx context.Context, service, base string) error {
+		var result struct {
+			Value map[string]interface{} `json:"value"`
+		}
+		err := r.sc.GetJSON(ctx, service, strings.TrimRight(base, "/")+"/xrpc/com.atproto.repo.getRecord?"+q, &result)
+		// Gone, or never existed: stop here. From Slingshot only atproto's
+		// RecordNotFound says so; a bare 404 there is a wrong route (a
+		// misconfigured SLINGSHOT_URL), so the PDS is still asked.
+		final := svc.IsNotFound(err)
+		if service == svc.Slingshot {
+			final = svc.IsRecordNotFound(err)
+			if !final && isStatus(err, http.StatusNotFound) {
+				slingshot404.Do(func() {
+					log.Printf("⚠️ slingshot: 404 for getRecord at %s; is SLINGSHOT_URL right? Falling back to PDSes.", r.SlingshotURL)
+				})
+			}
+		}
+		if final {
+			return nil
+		}
+		if err == nil {
+			value = result.Value
+		}
+		return err
 	}
-	u := strings.TrimRight(pds, "/") + "/xrpc/com.atproto.repo.getRecord?" + url.Values{
-		"repo": {parsed.DID}, "collection": {parsed.Collection}, "rkey": {parsed.RKey},
-	}.Encode()
-	var result struct {
-		Value map[string]interface{} `json:"value"`
+	svc.First(ctx,
+		func(ctx context.Context) error {
+			if r.SlingshotURL == "" {
+				return errNoSlingshot
+			}
+			return get(ctx, svc.Slingshot, r.SlingshotURL)
+		},
+		func(ctx context.Context) error {
+			pds := r.resolvePDS(ctx, parsed.DID)
+			if pds == "" {
+				return errNoPDS
+			}
+			return get(ctx, svc.PDS, pds)
+		},
+	)
+	return value
+}
+
+// slingshot404 logs a misconfigured Slingshot once, not on every lookup.
+var slingshot404 sync.Once
+
+func isStatus(err error, code int) bool {
+	var se *svc.StatusError
+	return errors.As(err, &se) && se.Code == code
+}
+
+var (
+	errNoSlingshot = errors.New("no Slingshot configured")
+	errNoPDS       = errors.New("PDS unknown")
+)
+
+// miniDoc is Slingshot's summary of an identity: the handle (checked both
+// ways) and the PDS.
+type miniDoc struct {
+	DID    string `json:"did"`
+	Handle string `json:"handle"`
+	PDS    string `json:"pds"`
+}
+
+// slingshotIdentity resolves a DID through Slingshot and caches what it
+// learns: the PDS and the handle.
+func (r *Resolver) slingshotIdentity(ctx context.Context, did string) (*miniDoc, error) {
+	if r.SlingshotURL == "" {
+		return nil, errNoSlingshot
 	}
-	if err := r.sc.GetJSON(ctx, svc.PDS, u, &result); err != nil {
-		return nil
+	var doc miniDoc
+	u := strings.TrimRight(r.SlingshotURL, "/") + "/xrpc/com.bad-example.identity.resolveMiniDoc?" + url.Values{"identifier": {did}}.Encode()
+	if err := r.sc.GetJSON(ctx, svc.Slingshot, u, &doc); err != nil {
+		return nil, err
 	}
-	return result.Value
+	if doc.DID != did || !strings.HasPrefix(doc.PDS, "https://") {
+		return nil, fmt.Errorf("slingshot: unusable identity for %s", did)
+	}
+	r.cachePDS(ctx, did, doc.PDS)
+	if validHandle(doc.Handle) {
+		r.cacheSet(ctx, "handle:"+did, doc.Handle, 4*time.Hour)
+	}
+	return &doc, nil
+}
+
+// validHandle rules out the placeholder for a handle that doesn't verify.
+func validHandle(h string) bool { return h != "" && h != "handle.invalid" }
+
+func (r *Resolver) cachePDS(ctx context.Context, did, pds string) {
+	r.pdsMu.Lock()
+	r.pdsCache[did] = pds
+	r.pdsMu.Unlock()
+	r.cacheSet(ctx, "pds:"+did, pds, 24*time.Hour)
 }
 
 // PDS returns the PDS endpoint for a DID, or "" when it can't be resolved.
@@ -608,6 +698,29 @@ func (r *Resolver) resolvePDS(ctx context.Context, did string) string {
 		return pds
 	}
 
+	var found string
+	svc.First(ctx,
+		func(ctx context.Context) error {
+			doc, err := r.slingshotIdentity(ctx, did)
+			if err == nil {
+				found = doc.PDS
+			}
+			return err
+		},
+		func(ctx context.Context) error {
+			found = r.pdsFromDIDDoc(ctx, did)
+			if found == "" {
+				return errNoPDS
+			}
+			return nil
+		},
+	)
+	return found
+}
+
+// pdsFromDIDDoc reads the PDS from the DID document itself: PLC, or the
+// domain of a did:web.
+func (r *Resolver) pdsFromDIDDoc(ctx context.Context, did string) string {
 	var docURL string
 	if strings.HasPrefix(did, "did:plc:") {
 		docURL = fmt.Sprintf("%s/%s", r.plcURL, did)
@@ -636,10 +749,7 @@ func (r *Resolver) resolvePDS(ctx context.Context, did string) string {
 
 	for _, entry := range doc.Service {
 		if entry.Type == "AtprotoPersonalDataServer" {
-			r.pdsMu.Lock()
-			r.pdsCache[did] = entry.ServiceEndpoint
-			r.pdsMu.Unlock()
-			r.cacheSet(ctx, cacheKey, entry.ServiceEndpoint, 24*time.Hour)
+			r.cachePDS(ctx, did, entry.ServiceEndpoint)
 			return entry.ServiceEndpoint
 		}
 	}
@@ -647,25 +757,44 @@ func (r *Resolver) resolvePDS(ctx context.Context, did string) string {
 	return ""
 }
 
-// resolveHandle resolves a DID to a handle via the public API.
+// resolveHandle resolves a DID to a handle: Slingshot first (which checks
+// the handle both ways), then Bluesky's API.
 func (r *Resolver) resolveHandle(ctx context.Context, did string) string {
 	cacheKey := "handle:" + did
 	if handle, err := r.rdb.Get(ctx, cacheKey).Result(); err == nil {
 		return handle
 	}
 
-	u := "https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?" + url.Values{"actor": {did}}.Encode()
-	var result struct {
-		Handle string `json:"handle"`
-	}
-	if err := r.sc.GetJSON(ctx, svc.AppView, u, &result); err != nil {
-		return ""
-	}
-
-	if result.Handle != "" {
-		r.cacheSet(ctx, cacheKey, result.Handle, 4*time.Hour)
-	}
-	return result.Handle
+	var handle string
+	svc.First(ctx,
+		func(ctx context.Context) error {
+			doc, err := r.slingshotIdentity(ctx, did)
+			if err != nil {
+				return err
+			}
+			if !validHandle(doc.Handle) {
+				return errors.New("no valid handle")
+			}
+			handle = doc.Handle
+			return nil
+		},
+		func(ctx context.Context) error {
+			u := "https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?" + url.Values{"actor": {did}}.Encode()
+			var result struct {
+				Handle string `json:"handle"`
+			}
+			if err := r.sc.GetJSON(ctx, svc.AppView, u, &result); err != nil {
+				return err
+			}
+			if !validHandle(result.Handle) {
+				return errors.New("no valid handle")
+			}
+			handle = result.Handle
+			r.cacheSet(ctx, cacheKey, handle, 4*time.Hour)
+			return nil
+		},
+	)
+	return handle
 }
 
 // cacheSet writes a looked-up value outside the caller's budget, so a
