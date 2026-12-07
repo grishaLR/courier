@@ -50,7 +50,9 @@ actor APIClient {
         let status: String
     }
 
-    func register(handle: String?, did: String?, deviceToken: String, platform: String = "ios", preferences: Preferences? = nil) async throws -> RegisterResponse {
+    /// Registers the device for an account. `sessionToken` names the account's
+    /// session when it isn't the active one (adding an account).
+    func register(handle: String?, did: String?, deviceToken: String, platform: String = "ios", preferences: Preferences? = nil, sessionToken: String? = nil) async throws -> RegisterResponse {
         var body: [String: Any] = [
             "deviceToken": deviceToken,
             "platform": platform
@@ -61,7 +63,7 @@ actor APIClient {
             let data = try JSONEncoder().encode(preferences)
             body["preferences"] = try JSONSerialization.jsonObject(with: data)
         }
-        return try await post("/register", body: body)
+        return try await post("/register", body: body, sessionToken: sessionToken)
     }
 
     func updatePreferences(did: String, preferences: Preferences) async throws {
@@ -72,8 +74,10 @@ actor APIClient {
         try checkResponse(response)
     }
 
-    func updateDeviceToken(token: String) async throws {
-        var req = try makeRequest("/device-token", method: "PUT")
+    /// Updates the device token for the account whose session is `sessionToken`
+    /// (default: the active one).
+    func updateDeviceToken(token: String, sessionToken: String? = nil) async throws {
+        var req = try makeRequest("/device-token", method: "PUT", sessionToken: sessionToken)
         req.httpBody = try JSONSerialization.data(withJSONObject: ["deviceToken": token])
         let (_, response) = try await session.data(for: req)
         try checkResponse(response)
@@ -87,10 +91,13 @@ actor APIClient {
     }
 
     /// Stops pushes to a device token without a session: the sign-out
-    /// fallback for when DELETE /unregister fails.
-    func releaseDeviceToken(_ token: String) async throws {
+    /// fallback for when DELETE /unregister fails. With `did`, only that
+    /// account's pushes stop; the phone's other accounts keep theirs.
+    func releaseDeviceToken(_ token: String, did: String? = nil) async throws {
         var req = try makeRequest("/device-token/release", method: "POST")
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["deviceToken": token])
+        var body = ["deviceToken": token]
+        if let did { body["did"] = did }
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (_, response) = try await session.data(for: req)
         try checkResponse(response)
     }
@@ -236,8 +243,8 @@ actor APIClient {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    private func post<T: Decodable>(_ path: String, body: Any) async throws -> T {
-        var req = try makeRequest(path, method: "POST")
+    private func post<T: Decodable>(_ path: String, body: Any, sessionToken: String? = nil) async throws -> T {
+        var req = try makeRequest(path, method: "POST", sessionToken: sessionToken)
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await session.data(for: req)
         try checkResponse(response)
@@ -250,14 +257,14 @@ actor APIClient {
         _sessionToken = token
     }
 
-    func makeRequest(_ path: String, method: String) throws -> URLRequest {
+    func makeRequest(_ path: String, method: String, sessionToken: String? = nil) throws -> URLRequest {
         guard let url = URL(string: path, relativeTo: baseURL) else {
             throw APIError.invalidURL
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let token = _sessionToken {
+        if let token = sessionToken ?? _sessionToken {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         return req
