@@ -2,6 +2,7 @@ package registry
 
 import (
 	"encoding/json"
+	"net/url"
 	"os"
 	"strings"
 )
@@ -166,6 +167,27 @@ func CatalogByCollection() map[string]CatalogApp {
 		m[app.CollectionPrefix] = app
 	}
 	return m
+}
+
+// AppHost is the host of an app's URL, which identifies its icon.
+func AppHost(app *CatalogApp) string {
+	u, err := url.Parse(app.AppURL)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Host)
+}
+
+// CatalogByHost finds the catalog app whose URL has the given host.
+func CatalogByHost(host string) (*CatalogApp, bool) {
+	host = strings.ToLower(host)
+	for _, app := range CatalogAll() {
+		if AppHost(&app) == host {
+			a := app
+			return &a, true
+		}
+	}
+	return nil, false
 }
 
 // SpacedustSources returns the union of all SpacedustSources across the catalog.
