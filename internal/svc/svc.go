@@ -68,12 +68,42 @@ func IsNotFound(err error) bool {
 	return se.Code == http.StatusBadRequest && json.Unmarshal([]byte(se.Body), &body) == nil && body.Error == "RecordNotFound"
 }
 
+// IsRecordNotFound reports whether err is atproto's RecordNotFound (a 400):
+// the record doesn't exist. Unlike IsNotFound, a bare 404 isn't: from an
+// XRPC service that means a wrong route.
+func IsRecordNotFound(err error) bool {
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusBadRequest {
+		return false
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	return json.Unmarshal([]byte(se.Body), &body) == nil && body.Error == "RecordNotFound"
+}
+
+// Unreachable reports whether err means the service couldn't give an
+// answer (skipped while its breaker is open, a network error or timeout,
+// a 5xx or 429), as opposed to answering with a 4xx. A fallback may stand
+// in for the first, not the second.
+func Unreachable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var se *StatusError
+	if errors.As(err, &se) {
+		return se.Code >= 500 || se.Code == http.StatusTooManyRequests
+	}
+	return true
+}
+
 // Config tunes the client. Zero values take the defaults.
 type Config struct {
 	// Timeout per call. Default 3s.
 	Timeout time.Duration
-	// Timeouts overrides Timeout for some services. Default: Slingshot
-	// 1s, since it's tried before a fallback within one budget.
+	// Timeouts overrides Timeout for some services. Default: Slingshot and
+	// the AppView 1s, since each is tried before a fallback within one
+	// enrichment budget (1.5s).
 	Timeouts map[string]time.Duration
 	// MaxBody is the most read from one response. Default 2 MiB.
 	MaxBody int64
@@ -106,7 +136,7 @@ func New(cfg Config) *Client {
 		cfg.Timeout = 3 * time.Second
 	}
 	if cfg.Timeouts == nil {
-		cfg.Timeouts = map[string]time.Duration{Slingshot: time.Second}
+		cfg.Timeouts = map[string]time.Duration{Slingshot: time.Second, AppView: time.Second}
 	}
 	if cfg.MaxBody <= 0 {
 		cfg.MaxBody = 2 << 20

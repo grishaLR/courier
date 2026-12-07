@@ -16,13 +16,21 @@ import (
 
 const did = "did:plc:abc123"
 
+var takenDown atomic.Bool
+
 func setup(t *testing.T) (*Hydrator, *miniredis.Miniredis, *atomic.Bool) {
 	appviewDown := &atomic.Bool{}
+	takenDown.Store(false)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/appview/"):
 			if appviewDown.Load() {
 				w.WriteHeader(502)
+				return
+			}
+			if takenDown.Load() {
+				w.WriteHeader(400)
+				w.Write([]byte(`{"error":"AccountTakedown","message":"Account has been suspended"}`))
 				return
 			}
 			w.Write([]byte(`{"handle":"alice.test","displayName":"Alice (appview)","avatar":"https://cdn.bsky.app/img/avatar/x"}`))
@@ -71,6 +79,19 @@ func TestProfileFallsBackToSlingshot(t *testing.T) {
 	down.Store(false)
 	if p, _ := h.GetProfile(context.Background(), did); p.DisplayName != "Alice (appview)" {
 		t.Fatalf("after recovery %+v", p)
+	}
+}
+
+// The API answering "taken down" is an answer: no profile is rebuilt from
+// the account's own records.
+func TestTakenDownAccountGetsNoFallback(t *testing.T) {
+	h, mr, _ := setup(t)
+	takenDown.Store(true)
+	if p, err := h.GetProfile(context.Background(), did); err == nil {
+		t.Fatalf("got %+v", p)
+	}
+	if mr.Exists(cacheKey(did)) {
+		t.Fatal("cached a profile")
 	}
 }
 

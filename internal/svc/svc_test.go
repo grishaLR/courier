@@ -276,6 +276,28 @@ func TestOnlyRecordNotFoundIsNotFound(t *testing.T) {
 	}
 }
 
+func TestUnreachable(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{ErrOpen, true},
+		{context.DeadlineExceeded, true},
+		{&StatusError{Code: 502}, true},
+		{&StatusError{Code: 429}, true},
+		{&StatusError{Code: 400, Body: `{"error":"AccountTakedown"}`}, false},
+		{&StatusError{Code: 404}, false},
+	} {
+		if got := Unreachable(tc.err); got != tc.want {
+			t.Errorf("%v: got %v", tc.err, got)
+		}
+	}
+	if IsRecordNotFound(&StatusError{Code: 404}) || !IsRecordNotFound(&StatusError{Code: 400, Body: `{"error":"RecordNotFound"}`}) {
+		t.Error("IsRecordNotFound")
+	}
+}
+
 func TestIdleHostBreakersArePruned(t *testing.T) {
 	c := New(Config{})
 	c.breaker(PDS+":down.example").done(c.cfg, nil)

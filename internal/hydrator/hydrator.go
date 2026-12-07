@@ -58,6 +58,12 @@ func (h *Hydrator) GetProfile(ctx context.Context, did string) (*ActorProfile, e
 	ttl := profileTTL
 	profile, err := h.fetchProfile(ctx, did)
 	if err != nil {
+		// Only when Bluesky's API couldn't answer. A 4xx is its answer
+		// (taken down, deactivated, not found): building a profile from
+		// the account's own records would bring back what it hides.
+		if !svc.Unreachable(err) {
+			return nil, err
+		}
 		fallback, ferr := h.slingshotProfile(ctx, did)
 		if ferr != nil {
 			return nil, err

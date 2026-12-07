@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -586,8 +587,20 @@ func (r *Resolver) fetchRecord(ctx context.Context, parsed *ATURI) map[string]in
 			Value map[string]interface{} `json:"value"`
 		}
 		err := r.sc.GetJSON(ctx, service, strings.TrimRight(base, "/")+"/xrpc/com.atproto.repo.getRecord?"+q, &result)
-		if svc.IsNotFound(err) {
-			return nil // gone, or never existed: stop here
+		// Gone, or never existed: stop here. From Slingshot only atproto's
+		// RecordNotFound says so; a bare 404 there is a wrong route (a
+		// misconfigured SLINGSHOT_URL), so the PDS is still asked.
+		final := svc.IsNotFound(err)
+		if service == svc.Slingshot {
+			final = svc.IsRecordNotFound(err)
+			if !final && isStatus(err, http.StatusNotFound) {
+				slingshot404.Do(func() {
+					log.Printf("⚠️ slingshot: 404 for getRecord at %s; is SLINGSHOT_URL right? Falling back to PDSes.", r.SlingshotURL)
+				})
+			}
+		}
+		if final {
+			return nil
 		}
 		if err == nil {
 			value = result.Value
@@ -610,6 +623,14 @@ func (r *Resolver) fetchRecord(ctx context.Context, parsed *ATURI) map[string]in
 		},
 	)
 	return value
+}
+
+// slingshot404 logs a misconfigured Slingshot once, not on every lookup.
+var slingshot404 sync.Once
+
+func isStatus(err error, code int) bool {
+	var se *svc.StatusError
+	return errors.As(err, &se) && se.Code == code
 }
 
 var (

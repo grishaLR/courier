@@ -25,6 +25,9 @@ type fakeNet struct {
 	calls []string
 	// recordFound: the record exists.
 	recordFound bool
+	// wrongRoute: Slingshot answers every path with a plain 404, as a
+	// misconfigured SLINGSHOT_URL does.
+	wrongRoute bool
 }
 
 func newFakeNet(t *testing.T) *fakeNet {
@@ -35,7 +38,13 @@ func newFakeNet(t *testing.T) *fakeNet {
 		f.calls = append(f.calls, who+" "+rest)
 		down := f.down[who]
 		found := f.recordFound
+		wrongRoute := f.wrongRoute
 		f.mu.Unlock()
+		if who == "slingshot" && wrongRoute {
+			w.WriteHeader(404)
+			w.Write([]byte("not found"))
+			return
+		}
 		if down {
 			w.WriteHeader(500)
 			return
@@ -138,6 +147,16 @@ func TestNotFoundOnSlingshotIsFinal(t *testing.T) {
 	}
 	if calls := f.take(); len(calls) != 1 {
 		t.Fatalf("calls %v, want Slingshot only", calls)
+	}
+}
+
+// A wrong SLINGSHOT_URL (a plain 404) doesn't stop the PDS being asked.
+func TestSlingshot404FallsThrough(t *testing.T) {
+	f := newFakeNet(t)
+	r, _ := newTestResolver(t, f)
+	f.wrongRoute = true
+	if got := record(r); got != "from pds" {
+		t.Fatalf("got %q", got)
 	}
 }
 
