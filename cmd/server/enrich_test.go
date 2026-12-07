@@ -64,3 +64,16 @@ func TestClientIPKey(t *testing.T) {
 		t.Fatalf("on Fly: %q", k)
 	}
 }
+
+func TestPublicStatusCORS(t *testing.T) {
+	h := publicStatusCORS(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests) // as the rate limit answers
+	}))
+	for path, want := range map[string]string{"/status": "*", "/register": ""} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != want {
+			t.Errorf("%s: %q, want %q", path, got, want)
+		}
+	}
+}

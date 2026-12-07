@@ -1077,6 +1077,16 @@ func main() {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestLogger(redactingLogFormatter{&middleware.DefaultLogFormatter{Logger: log.New(os.Stdout, "", log.LstdFlags)}}))
 	r.Use(middleware.Recoverer)
+	// CORS before the rate limit, so even a rate-limited answer (429)
+	// carries its headers: the status page must be able to tell "slow down"
+	// from "not answering".
+	r.Use(cors.Handler(cors.Options{
+		AllowedOrigins:   []string{"https://courier.social", "https://www.courier.social", "http://localhost:*"},
+		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowedHeaders:   []string{"Content-Type", "X-DID", "Authorization"},
+		AllowCredentials: true,
+	}))
+	r.Use(publicStatusCORS)
 	// Apps push every user's notifications from their own servers, so a
 	// per-IP limit would cap all relayed pushes together. Inbound pushes are
 	// limited per subscription instead (see the route below).
@@ -1091,12 +1101,6 @@ func main() {
 			limited.ServeHTTP(w, r)
 		})
 	})
-	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins:   []string{"https://courier.social", "https://www.courier.social", "http://localhost:*"},
-		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Content-Type", "X-DID", "Authorization"},
-		AllowCredentials: true,
-	}))
 
 	// ── Public API (no auth required) ──────────────────────
 	r.Group(func(r chi.Router) {
@@ -1136,13 +1140,6 @@ func main() {
 		r.Get("/status", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "public, max-age=5")
-			// Public and without credentials: readable from any page, so
-			// the status page works from its backup outside courier.social
-			// (and anyone can build on it). courier.social itself already
-			// got its origin from the CORS middleware.
-			if w.Header().Get("Access-Control-Allow-Origin") == "" {
-				w.Header().Set("Access-Control-Allow-Origin", "*")
-			}
 			json.NewEncoder(w).Encode(statusReport())
 		})
 
@@ -1826,4 +1823,18 @@ func clientIPKey(r *http.Request) (string, error) {
 		return r.RemoteAddr, nil
 	}
 	return host, nil
+}
+
+// publicStatusCORS lets any page read /status: it's public and needs no
+// credentials, and the status page's backup lives outside courier.social
+// (anyone can build on it too). It runs before the rate limit, so a 429
+// is readable as well. courier.social already got its own origin from the
+// CORS middleware.
+func publicStatusCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/status" && w.Header().Get("Access-Control-Allow-Origin") == "" {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		}
+		next.ServeHTTP(w, r)
+	})
 }

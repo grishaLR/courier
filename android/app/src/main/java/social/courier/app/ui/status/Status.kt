@@ -274,11 +274,15 @@ private fun Summary(status: ServiceStatus?, unreachable: Boolean) {
         unreachable -> S(Icons.Default.WifiOff, stateColor("degraded"), "Can't reach Courier",
             "Either this device is offline or Courier is down. Notifications may be delayed.")
         status == null -> S(Icons.Default.HourglassEmpty, Color.Gray, "Checking…", "")
+        // The overall state covers delivery only; a service that adds names or previews can be down while notifications still arrive on time.
+        status.state == "ok" && status.components.any { it.state != "ok" } ->
+            S(Icons.Default.Warning, stateColor("degraded"), "Notifications are arriving", "Some may be missing names or previews for now.")
         status.state == "ok" -> S(Icons.Default.CheckCircle, stateColor("ok"), "Everything's working",
             "Notifications are arriving as they happen.")
         status.state == "down" -> S(Icons.Default.Error, stateColor("down"), "Notifications are delayed", status.banner.orEmpty())
-        else -> S(Icons.Default.Warning, stateColor("degraded"), "Partly working",
-            status.banner ?: "Some details may be missing from notifications.")
+        !status.banner.isNullOrBlank() -> S(Icons.Default.Warning, stateColor("degraded"), "Notifications may be late", status.banner)
+        else -> S(Icons.Default.Sync, stateColor("degraded"), "Reconnecting",
+            "Nothing is lost: anything missed is replayed when the connection is back.")
     }
     Card {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.Top) {

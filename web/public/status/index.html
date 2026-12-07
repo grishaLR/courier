@@ -17,8 +17,8 @@
 <style>
   :root {
     --bg: #e9e7e7; --card: #f5f3f3; --text: #100f0f; --muted: #706a6a;
-    --border: #d4d2d2; --link: #fe0075;
-    --ok: #1f8a4c; --degraded: #b86e00; --down: #c62828;
+    --border: #d4d2d2; --link: #c4005a;
+    --ok: #17703d; --degraded: #8a5300; --down: #c62828;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -106,7 +106,10 @@
   const BACKUP = 'https://grishalr.github.io/courier/';
   // The note is read from GitHub directly, so it can be changed by a
   // commit even while courier.social and its deploys are down.
-  const NOTICE = ['https://raw.githubusercontent.com/grishaLR/courier/main/web/public/status/notice.json', 'notice.json'];
+  // GitHub caches it for about 5 minutes, so a new note takes that long
+  // to show. The second choice is this host's own copy.
+  const NOTICE = ['https://raw.githubusercontent.com/grishaLR/courier/main/web/public/status/notice.json',
+    location.hostname.endsWith('github.io') ? 'notice.json' : '/status/notice.json'];
   const EVERY = 30000;
 
   const $ = (id) => document.getElementById(id);
@@ -129,9 +132,14 @@
 
   function render(s) {
     const banner = s.banner || '';
-    if (s.state === 'ok') summary('ok', "Everything's working", 'Notifications are arriving as they happen.');
+    // The overall state covers delivery only; a service that adds names or
+    // previews can be down while notifications still arrive on time.
+    const someDown = (s.components || []).some((c) => c.state !== 'ok');
+    if (s.state === 'ok' && !someDown) summary('ok', "Everything's working", 'Notifications are arriving as they happen.');
+    else if (s.state === 'ok') summary('degraded', 'Notifications are arriving', 'Some may be missing names or previews for now.');
     else if (s.state === 'down') summary('down', 'Notifications are delayed', banner);
-    else summary('degraded', banner ? 'Notifications may be late' : 'Partly working', banner || 'Notifications are arriving; some may be missing names or previews.');
+    else if (banner) summary('degraded', 'Notifications may be late', banner);
+    else summary('degraded', 'Reconnecting', 'Nothing is lost: anything missed is replayed when the connection is back.');
 
     const list = $('list');
     list.replaceChildren(...(s.components || []).map((c) => {
@@ -166,6 +174,12 @@
   async function check() {
     try {
       const r = await fetch(API, { cache: 'no-store' });
+      if (r.status === 429) {
+        // Too many checks from this network (an office, say): that's an
+        // answer, not an outage. Keep what was shown and try again later.
+        $('meta').textContent = 'Too many checks from your network; trying again shortly.';
+        return;
+      }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       render(await r.json());
       lastOK = Date.now();
