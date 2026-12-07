@@ -34,7 +34,7 @@ func TestEnrichmentIsBoundedBySlowServices(t *testing.T) {
 	e := enrichNotification(ctx, &classifier.Notification{
 		Type: classifier.Like, FromDID: "did:plc:them", ForDID: "did:plc:me",
 		Collection: "app.bsky.feed.like", URI: "at://did:plc:them/app.bsky.feed.like/1",
-	}, nil, hyd, nil, nil)
+	}, nil, hyd, nil, nil, nil)
 	if took := time.Since(start); took > time.Second {
 		t.Fatalf("enrichment took %s, want it cut off at the budget", took)
 	}

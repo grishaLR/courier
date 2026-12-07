@@ -54,7 +54,7 @@ func reply(record string) *classifier.Notification {
 
 func TestReplyShowsTheirTextFromTheEvent(t *testing.T) {
 	lr, fetches := textResolver(t)
-	e := enrichNotification(context.Background(), reply(`{"text":"great point"}`), nil, nil, lr, nil)
+	e := enrichNotification(context.Background(), reply(`{"text":"great point"}`), nil, nil, lr, nil, nil)
 	if e.SubjectText != "great point" {
 		t.Fatalf("got %q", e.SubjectText)
 	}
@@ -67,7 +67,7 @@ func TestReplyShowsTheirTextFromTheEvent(t *testing.T) {
 // it replied to.
 func TestReplyFetchesTheirTextWhenNotInTheEvent(t *testing.T) {
 	lr, _ := textResolver(t)
-	e := enrichNotification(context.Background(), reply(""), nil, nil, lr, nil)
+	e := enrichNotification(context.Background(), reply(""), nil, nil, lr, nil, nil)
 	if e.SubjectText != "theirs" {
 		t.Fatalf("got %q", e.SubjectText)
 	}
@@ -82,7 +82,7 @@ func TestQuoteAndMentionShowTheirText(t *testing.T) {
 	for _, typ := range []classifier.NotificationType{classifier.Quote, classifier.Mention} {
 		n := reply(`{"text":"look at this"}`)
 		n.Type = typ
-		e := enrichNotification(context.Background(), n, nil, nil, lr, nil)
+		e := enrichNotification(context.Background(), n, nil, nil, lr, nil, nil)
 		e.FromName = "Alice"
 		if _, body := formatPush(e); !strings.HasSuffix(body, "\nlook at this") {
 			t.Fatalf("%s: body %q", typ, body)
@@ -95,7 +95,7 @@ func TestLikeStillShowsYourPost(t *testing.T) {
 	lr, _ := textResolver(t)
 	n := reply("")
 	n.Type, n.Collection, n.URI = classifier.Like, "app.bsky.feed.like", "at://did:plc:them/app.bsky.feed.like/l1"
-	if e := enrichNotification(context.Background(), n, nil, nil, lr, nil); e.SubjectText != "yours" {
+	if e := enrichNotification(context.Background(), n, nil, nil, lr, nil, nil); e.SubjectText != "yours" {
 		t.Fatalf("got %q", e.SubjectText)
 	}
 }
@@ -107,7 +107,7 @@ func TestTangledCommentKeepsTheSubjectPreview(t *testing.T) {
 	n.Collection = "sh.tangled.repo.issue.comment"
 	n.URI = "at://did:plc:them/sh.tangled.repo.issue.comment/c1"
 	n.SubjectURI = "at://did:plc:me/sh.tangled.repo.issue/i1"
-	if e := enrichNotification(context.Background(), n, nil, nil, lr, nil); e.SubjectText != "yours" {
+	if e := enrichNotification(context.Background(), n, nil, nil, lr, nil, nil); e.SubjectText != "yours" {
 		t.Fatalf("got %q", e.SubjectText)
 	}
 }
@@ -116,7 +116,7 @@ func TestTangledCommentKeepsTheSubjectPreview(t *testing.T) {
 // it again won't change that.
 func TestTextlessReplyIsNotFetchedAgain(t *testing.T) {
 	lr, fetches := textResolver(t)
-	e := enrichNotification(context.Background(), reply(`{"text":"","embed":{"$type":"app.bsky.embed.images"}}`), nil, nil, lr, nil)
+	e := enrichNotification(context.Background(), reply(`{"text":"","embed":{"$type":"app.bsky.embed.images"}}`), nil, nil, lr, nil, nil)
 	if e.SubjectText != "" || fetches.Load() != 0 {
 		t.Fatalf("text %q, %d fetches", e.SubjectText, fetches.Load())
 	}
@@ -136,7 +136,7 @@ func TestBlueskyPostsOpenTheirPost(t *testing.T) {
 	} {
 		n := reply(`{"text":"hi"}`)
 		n.Type, n.SubjectURI = tc.typ, tc.subject
-		e := enrichNotification(context.Background(), n, nil, nil, lr, nil)
+		e := enrichNotification(context.Background(), n, nil, nil, lr, nil, nil)
 		if !strings.HasSuffix(e.DeepLink, "/post/r1") {
 			t.Errorf("%s: deep link %q", tc.typ, e.DeepLink)
 		}
@@ -144,7 +144,7 @@ func TestBlueskyPostsOpenTheirPost(t *testing.T) {
 	// A like still opens your post.
 	n := reply("")
 	n.Type, n.Collection, n.URI = classifier.Like, "app.bsky.feed.like", "at://did:plc:them/app.bsky.feed.like/l1"
-	if e := enrichNotification(context.Background(), n, nil, nil, lr, nil); !strings.HasSuffix(e.DeepLink, "/post/p1") {
+	if e := enrichNotification(context.Background(), n, nil, nil, lr, nil, nil); !strings.HasSuffix(e.DeepLink, "/post/p1") {
 		t.Errorf("like: deep link %q", e.DeepLink)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -30,6 +31,7 @@ import (
 	"github.com/grishalr/courier-social/internal/blocks"
 	"github.com/grishalr/courier-social/internal/bskynotif"
 	"github.com/grishalr/courier-social/internal/classifier"
+	"github.com/grishalr/courier-social/internal/counts"
 	"github.com/grishalr/courier-social/internal/failover"
 	"github.com/grishalr/courier-social/internal/hydrator"
 	"github.com/grishalr/courier-social/internal/inbound"
@@ -109,6 +111,11 @@ func main() {
 	hyd := hydrator.New(rdb, bskyAPIURL, services)
 	hyd.SlingshotURL = slingshotURL
 	linkResolver := resolver.New(rdb, services)
+	// Counts for "Alice and 14 others": "off" turns them off.
+	var actionCounts *counts.Counter
+	if u := env("CONSTELLATION_URL", "https://constellation.microcosm.blue"); u != "off" {
+		actionCounts = counts.New(rdb, services, u)
+	}
 	linkResolver.SlingshotURL = slingshotURL
 	// Accounts each user blocked on Bluesky: their notifications are dropped
 	// on every app.
@@ -318,7 +325,7 @@ func main() {
 			}
 			profile := &hydrator.ActorProfile{DisplayName: it.AuthorName, Handle: it.AuthorAlias, Avatar: it.AuthorPic}
 			ectx, cancel := context.WithTimeout(ctx, enrichBudget)
-			enriched := enrichNotification(ectx, notif, profile, nil, linkResolver, reg)
+			enriched := enrichNotification(ectx, notif, profile, nil, linkResolver, reg, actionCounts)
 			cancel()
 			reg.StoreNotification(ctx, did, enriched)
 			log.Printf("📬 bsky %s from %s → %s", notif.Type, notif.FromDID, did)
@@ -384,7 +391,7 @@ func main() {
 		}
 
 		ectx, cancel := context.WithTimeout(context.Background(), enrichBudget)
-		enriched := enrichNotification(ectx, notif, nil, hyd, linkResolver, reg)
+		enriched := enrichNotification(ectx, notif, nil, hyd, linkResolver, reg, actionCounts)
 		cancel()
 
 		reg.StoreNotification(context.Background(), did, enriched)
@@ -428,7 +435,7 @@ func main() {
 		}
 
 		ectx, cancel := context.WithTimeout(context.Background(), enrichBudget)
-		enriched := enrichNotification(ectx, notif, nil, hyd, linkResolver, reg)
+		enriched := enrichNotification(ectx, notif, nil, hyd, linkResolver, reg, actionCounts)
 		cancel()
 
 		// Override app name/icon with publication info
@@ -1339,6 +1346,73 @@ func appIcon(app *registry.CatalogApp) string {
 // publicAPIURL is this server's public address.
 var publicAPIURL = env("PUBLIC_API_URL", "https://api.courier.social")
 
+// countable reports whether a notification's push reads well as "Alice and
+// 14 others …": a reaction to a record, not a reply or quote with its own
+// words.
+func countable(t classifier.NotificationType) bool {
+	switch t {
+	case classifier.Like, classifier.Favorite, classifier.Repost, classifier.Star, classifier.Reaction:
+		return true
+	}
+	return false
+}
+
+// countFor is how old a subject may be for its pushes to carry a count.
+// Constellation's count is all-time: on an old post, "Alice and 2,999
+// others" would read as if they'd all just happened.
+const countFor = 48 * time.Hour
+
+// addCount sets e.Count from the cached count of notif's kind of action on
+// its subject, and refreshes that count in the background. It never waits
+// on Constellation.
+//
+// It runs only for notifications the user wants (after preferences,
+// per-app settings and blocks): a count is only for showing in a push or
+// the inbox, so there's nothing to keep current otherwise.
+func addCount(ctx context.Context, ac *counts.Counter, notif *classifier.Notification, e *EnrichedNotification) {
+	if ac == nil || !countable(notif.Type) || !strings.HasPrefix(notif.SubjectURI, "at://") {
+		return
+	}
+	// Only recent subjects, told by their TID record key; others (old, or
+	// keys that aren't TIDs) get no count and cost no fetch.
+	made, ok := counts.TIDTime(notif.SubjectURI[strings.LastIndex(notif.SubjectURI, "/")+1:])
+	if !ok || time.Since(made) > countFor {
+		return
+	}
+	source := notif.Source
+	if source == "" {
+		source = counts.Source(notif.Collection, notif.Record, notif.SubjectURI)
+	}
+	if source == "" {
+		return
+	}
+	if n, ok := ac.Note(ctx, notif.SubjectURI, source, notif.URI, counts.Made(notif.URI, notif.Record)); ok {
+		e.Count = n
+	}
+	ac.Refresh(notif.SubjectURI, source)
+}
+
+// who is the actor in a push: "Alice", or "Alice and 14 others" when count
+// people (Alice included) have done the same.
+func who(name string, count int) string {
+	switch {
+	case count == 2:
+		return name + " and 1 other"
+	case count > 2:
+		return name + " and " + thousands(count-1) + " others"
+	}
+	return name
+}
+
+// thousands writes n with commas: 2999 → "2,999".
+func thousands(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
 // quietPush reports whether a notification only says someone noticed you.
 // Those arrive silently, without lighting the screen; replies, mentions and
 // messages still interrupt.
@@ -1457,13 +1531,13 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 
 	switch classifier.NotificationType(n.Type) {
 	case classifier.Like:
-		return "New Like" + titleSuffix, fmt.Sprintf("%s liked your %s%s", name, noun, preview)
+		return "New Like" + titleSuffix, fmt.Sprintf("%s liked your %s%s", who(name, n.Count), noun, preview)
 	case classifier.Favorite:
-		return "New Favorite" + titleSuffix, fmt.Sprintf("%s favorited your %s%s", name, noun, preview)
+		return "New Favorite" + titleSuffix, fmt.Sprintf("%s favorited your %s%s", who(name, n.Count), noun, preview)
 	case classifier.Reply:
 		return "New Reply" + titleSuffix, fmt.Sprintf("%s replied to you%s", name, preview)
 	case classifier.Repost:
-		return "Reposted" + titleSuffix, fmt.Sprintf("%s reposted your %s%s", name, noun, preview)
+		return "Reposted" + titleSuffix, fmt.Sprintf("%s reposted your %s%s", who(name, n.Count), noun, preview)
 	case classifier.Follow:
 		return "New Follower" + titleSuffix, fmt.Sprintf("%s followed you", name)
 	case classifier.Mention:
@@ -1471,9 +1545,9 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 	case classifier.Quote:
 		return "Quoted" + titleSuffix, fmt.Sprintf("%s quoted your post%s", name, preview)
 	case classifier.Star:
-		return "New Star" + titleSuffix, fmt.Sprintf("%s starred your repo%s", name, preview)
+		return "New Star" + titleSuffix, fmt.Sprintf("%s starred your repo%s", who(name, n.Count), preview)
 	case classifier.Reaction:
-		return "New Reaction" + titleSuffix, fmt.Sprintf("%s reacted to your post%s", name, preview)
+		return "New Reaction" + titleSuffix, fmt.Sprintf("%s reacted to your post%s", who(name, n.Count), preview)
 	case classifier.Issue:
 		return "New Issue" + titleSuffix, fmt.Sprintf("%s opened an issue%s", name, preview)
 	case classifier.PullRequest:
@@ -1547,6 +1621,9 @@ type EnrichedNotification struct {
 	AppFavicon  string                      `json:"appFavicon,omitempty"`
 	SubjectText string                      `json:"subjectText,omitempty"`
 	CreatedAt   string                      `json:"createdAt"`
+	// Count is how many people (this one included) did the same to the
+	// subject, when known; see addCount.
+	Count int `json:"count,omitempty"`
 }
 
 // enrichBudget is the most enrichment may delay a push. Whatever isn't
@@ -1557,7 +1634,7 @@ const enrichBudget = 1500 * time.Millisecond
 // enrichNotification adds who it's from, the app, the text it's about and
 // where it opens. profile may be given (the Bluesky fetch has it); otherwise
 // it's fetched with hyd. The fetches run in parallel, bounded by ctx.
-func enrichNotification(ctx context.Context, notif *classifier.Notification, profile *hydrator.ActorProfile, hyd *hydrator.Hydrator, lr *resolver.Resolver, reg *registry.Registry) *EnrichedNotification {
+func enrichNotification(ctx context.Context, notif *classifier.Notification, profile *hydrator.ActorProfile, hyd *hydrator.Hydrator, lr *resolver.Resolver, reg *registry.Registry, ac *counts.Counter) *EnrichedNotification {
 	e := &EnrichedNotification{
 		Type:       notif.Type,
 		FromDID:    notif.FromDID,
@@ -1670,6 +1747,7 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 	}
 	e.SubjectText = subjectText
 	e.DeepLink = deepLink
+	addCount(ctx, ac, notif, e)
 	return e
 }
 
