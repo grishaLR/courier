@@ -42,6 +42,7 @@ import (
 	"github.com/grishalr/courier-social/internal/resolver"
 	"github.com/grishalr/courier-social/internal/spacedust"
 	"github.com/grishalr/courier-social/internal/subscriptions"
+	"github.com/grishalr/courier-social/internal/watchsync"
 )
 
 func main() {
@@ -710,22 +711,8 @@ func main() {
 	}
 
 	// HTTP API
-	addDID := func(did string) {
-		didMu.Lock()
-		didSet[did] = true
-		didMu.Unlock()
-		blockStore.LoadAsync(did)
-		if sdClient != nil {
-			sdClient.AddDID(did)
-			sdClient.Reconnect() // Spacedust needs reconnect to update DIDs
-		}
-		// In hybrid mode Jetstream uses wantedCollections (no DID filter) so no
-		// reconnect needed when new users register. Pure-Jetstream mode still needs it.
-		if jsClient != nil && !useSpacedust {
-			jsClient.AddDID(did)
-			jsClient.Reconnect()
-		}
-		// Discover blog subscriptions in background.
+	// discover finds a user's blog subscriptions in the background.
+	discover := func(did string) {
 		go func() {
 			if err := subMgr.DiscoverAndStore(context.Background(), did); err != nil {
 				log.Printf("subscriptions: discovery error for %s: %v", did, err)
@@ -740,7 +727,31 @@ func main() {
 			}
 		}()
 	}
-	removeDID := func(did string) {
+	// watchLocal starts watching did on this machine only. It returns
+	// false if it was already watched, in which case the streams are left
+	// alone: a reconnect is only needed for a new DID.
+	watchLocal := func(did string) bool {
+		didMu.Lock()
+		already := didSet[did]
+		didSet[did] = true
+		didMu.Unlock()
+		if already {
+			return false
+		}
+		blockStore.LoadAsync(did)
+		if sdClient != nil {
+			sdClient.AddDID(did)
+			sdClient.Reconnect() // Spacedust needs reconnect to update DIDs
+		}
+		// In hybrid mode Jetstream uses wantedCollections (no DID filter) so no
+		// reconnect needed when new users register. Pure-Jetstream mode still needs it.
+		if jsClient != nil && !useSpacedust {
+			jsClient.AddDID(did)
+			jsClient.Reconnect()
+		}
+		return true
+	}
+	unwatchLocal := func(did string) {
 		didMu.Lock()
 		delete(didSet, did)
 		didMu.Unlock()
@@ -751,6 +762,48 @@ func main() {
 			jsClient.RemoveDID(did)
 		}
 	}
+	// addDID runs on the machine that served a registration (Redis already
+	// has it) and tells the others. Re-registering (a new device token)
+	// refreshes blog subscriptions but doesn't reconnect the streams.
+	addDID := func(did string) {
+		if watchLocal(did) {
+			watchsync.Publish(context.Background(), rdb, "add", did)
+		}
+		discover(did)
+	}
+	removeDID := func(did string) {
+		unwatchLocal(did)
+		watchsync.Publish(context.Background(), rdb, "remove", did)
+	}
+	// Every machine watches every user: registrations and sign-outs on
+	// another machine arrive here, and a comparison with Redis every minute
+	// catches anything missed.
+	syncer := &watchsync.Syncer{
+		RDB: rdb,
+		Watching: func(did string) bool {
+			didMu.RLock()
+			defer didMu.RUnlock()
+			return didSet[did]
+		},
+		Local: func() []string {
+			didMu.RLock()
+			defer didMu.RUnlock()
+			out := make([]string, 0, len(didSet))
+			for d := range didSet {
+				out = append(out, d)
+			}
+			return out
+		},
+		Add: func(did string) {
+			if watchLocal(did) {
+				// The machine that served the registration may still be
+				// discovering; find the subscriptions here too.
+				discover(did)
+			}
+		},
+		Remove: unwatchLocal,
+	}
+	go syncer.Run(ctx)
 
 	// Apps that push to Courier (see internal/inbound). Pushes are relayed
 	// through the same preferences, moderation, inbox and device push as
