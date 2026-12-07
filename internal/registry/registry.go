@@ -406,6 +406,67 @@ func (r *Registry) GetNotifications(ctx context.Context, did string) ([]json.Raw
 	return result, nil
 }
 
+// incompleteKey is the set of users with notifications missing details
+// (a service was down when they arrived), for the sweep to fill in.
+const incompleteKey = "notifs_incomplete"
+
+// MarkIncomplete notes that did has a notification missing details.
+func (r *Registry) MarkIncomplete(ctx context.Context, did string) error {
+	return r.rdb.SAdd(ctx, incompleteKey, did).Err()
+}
+
+// IncompleteUsers lists users with notifications missing details.
+func (r *Registry) IncompleteUsers(ctx context.Context) ([]string, error) {
+	return r.rdb.SMembers(ctx, incompleteKey).Result()
+}
+
+// UnmarkIncomplete drops did from the users to fill in.
+func (r *Registry) UnmarkIncomplete(ctx context.Context, did string) error {
+	return r.rdb.SRem(ctx, incompleteKey, did).Err()
+}
+
+// FindNotification returns did's stored notification with this URI, or nil.
+func (r *Registry) FindNotification(ctx context.Context, did, uri string) (json.RawMessage, error) {
+	vals, err := r.GetNotifications(ctx, did)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range vals {
+		var n struct {
+			URI string `json:"uri"`
+		}
+		if json.Unmarshal(v, &n) == nil && n.URI == uri {
+			return v, nil
+		}
+	}
+	return nil, nil
+}
+
+// replaceScript swaps the stored notification whose uri is ARGV[1] for
+// ARGV[2], wherever it now sits (new ones may have been pushed in front).
+var replaceScript = redis.NewScript(`
+local vals = redis.call('LRANGE', KEYS[1], 0, -1)
+for i, v in ipairs(vals) do
+  local ok, n = pcall(cjson.decode, v)
+  if ok and type(n) == 'table' and n.uri == ARGV[1] then
+    redis.call('LSET', KEYS[1], i - 1, ARGV[2])
+    return 1
+  end
+end
+return 0
+`)
+
+// ReplaceNotification stores notif in place of did's notification with
+// this URI. It reports whether that notification was still there.
+func (r *Registry) ReplaceNotification(ctx context.Context, did, uri string, notif interface{}) (bool, error) {
+	data, err := json.Marshal(notif)
+	if err != nil {
+		return false, err
+	}
+	n, err := replaceScript.Run(ctx, r.rdb, []string{notifKey(did)}, uri, string(data)).Int()
+	return n == 1, err
+}
+
 // ClearNotifications removes all stored notifications for a user.
 func (r *Registry) ClearNotifications(ctx context.Context, did string) error {
 	return r.rdb.Del(ctx, notifKey(did)).Err()

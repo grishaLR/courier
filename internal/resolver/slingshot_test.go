@@ -188,3 +188,25 @@ func TestNoSlingshotConfigured(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// The text fetch says when a record couldn't be fetched, and doesn't when
+// it's gone: only the first is worth trying again.
+func TestFetchRecordTextErrTellsFailureFromGone(t *testing.T) {
+	f := newFakeNet(t)
+	r, _ := newTestResolver(t, f)
+	uri := "at://" + did + "/app.bsky.feed.post/1"
+	if text, err := r.FetchRecordTextErr(context.Background(), uri); err != nil || text == "" {
+		t.Fatalf("up: %q, %v", text, err)
+	}
+	f.mu.Lock()
+	f.recordFound = false
+	f.mu.Unlock()
+	if text, err := r.FetchRecordTextErr(context.Background(), uri); err != nil || text != "" {
+		t.Fatalf("gone: %q, %v; want no text and no error", text, err)
+	}
+	f.setDown("slingshot", true)
+	f.setDown("pds", true)
+	if _, err := r.FetchRecordTextErr(context.Background(), uri); err == nil {
+		t.Fatal("both down: no error")
+	}
+}

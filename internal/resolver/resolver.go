@@ -348,15 +348,23 @@ func (r *Resolver) resolveTangledRepoName(ctx context.Context, repoURI string) s
 
 // FetchRecordText fetches the text content of an AT record (for notification previews).
 func (r *Resolver) FetchRecordText(ctx context.Context, atURI string) string {
+	text, _ := r.FetchRecordTextErr(ctx, atURI)
+	return text
+}
+
+// FetchRecordTextErr is FetchRecordText that says when the record couldn't
+// be fetched (every source failed or ran out of time), as opposed to gone
+// or without text: then the text is missing, and worth trying again.
+func (r *Resolver) FetchRecordTextErr(ctx context.Context, atURI string) (string, error) {
 	parsed, err := ParseATURI(atURI)
 	if err != nil {
-		return ""
+		return "", nil
 	}
-	record := r.fetchRecord(ctx, parsed)
+	record, err := r.fetchRecordErr(ctx, parsed)
 	if record == nil {
-		return ""
+		return "", err
 	}
-	return r.recordText(ctx, parsed.Collection, record)
+	return r.recordText(ctx, parsed.Collection, record), nil
 }
 
 // RecordText is FetchRecordText for a record already in hand (one that came
@@ -597,6 +605,13 @@ func truncate(s string, max int) string {
 // the PDS's answer and isn't asked again. While Slingshot's breaker is
 // open its attempt fails at once and the PDS is asked directly.
 func (r *Resolver) fetchRecord(ctx context.Context, parsed *ATURI) map[string]interface{} {
+	v, _ := r.fetchRecordErr(ctx, parsed)
+	return v
+}
+
+// fetchRecordErr fetches a record: nil and no error when it's gone or never
+// existed, nil and the last error when no source answered.
+func (r *Resolver) fetchRecordErr(ctx context.Context, parsed *ATURI) (map[string]interface{}, error) {
 	q := url.Values{"repo": {parsed.DID}, "collection": {parsed.Collection}, "rkey": {parsed.RKey}}.Encode()
 	var value map[string]interface{}
 	get := func(ctx context.Context, service, base string) error {
@@ -624,7 +639,7 @@ func (r *Resolver) fetchRecord(ctx context.Context, parsed *ATURI) map[string]in
 		}
 		return err
 	}
-	svc.First(ctx,
+	err := svc.First(ctx,
 		func(ctx context.Context) error {
 			if r.SlingshotURL == "" {
 				return errNoSlingshot
@@ -639,7 +654,7 @@ func (r *Resolver) fetchRecord(ctx context.Context, parsed *ATURI) map[string]in
 			return get(ctx, svc.PDS, pds)
 		},
 	)
-	return value
+	return value, err
 }
 
 // slingshot404 logs a misconfigured Slingshot once, not on every lookup.

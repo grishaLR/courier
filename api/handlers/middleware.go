@@ -53,6 +53,12 @@ func RequireAuth(sessions *oauth.SessionStore) func(http.Handler) http.Handler {
 }
 
 // AuthedDID returns the authenticated DID from the request context.
+// WithAuthedDID returns ctx carrying did as the signed-in user, as
+// RequireAuth sets it (for handlers outside this package and their tests).
+func WithAuthedDID(ctx context.Context, did string) context.Context {
+	return context.WithValue(ctx, authedDIDKey, did)
+}
+
 func AuthedDID(r *http.Request) string {
 	did, _ := r.Context().Value(authedDIDKey).(string)
 	return did

@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/redis/go-redis/v9"
@@ -146,5 +147,32 @@ func TestLegacyTokenIndexIsCleared(t *testing.T) {
 	}
 	if n, _ := r.rdb.Exists(ctx, legacyTokenKey("t")).Result(); n != 0 {
 		t.Fatal("legacy index left behind")
+	}
+}
+
+func TestReplaceNotificationFindsItAfterNewOnes(t *testing.T) {
+	r := testRegistry(t)
+	ctx := context.Background()
+	did := "did:plc:me"
+	r.StoreNotification(ctx, did, map[string]any{"uri": "at://a", "fromName": ""})
+	r.StoreNotification(ctx, did, map[string]any{"uri": "at://b"})
+	r.StoreNotification(ctx, did, map[string]any{"uri": "at://c"})
+	ok, err := r.ReplaceNotification(ctx, did, "at://a", map[string]any{"uri": "at://a", "fromName": "Alice"})
+	if err != nil || !ok {
+		t.Fatalf("replace: %v %v", ok, err)
+	}
+	raw, _ := r.FindNotification(ctx, did, "at://a")
+	if !strings.Contains(string(raw), "Alice") {
+		t.Fatalf("got %s", raw)
+	}
+	all, _ := r.GetNotifications(ctx, did)
+	if len(all) != 3 || !strings.Contains(string(all[0]), "at://c") {
+		t.Fatalf("order changed: %s", all)
+	}
+	if ok, _ := r.ReplaceNotification(ctx, did, "at://gone", map[string]any{"uri": "at://gone"}); ok {
+		t.Fatal("replaced one that isn't there")
+	}
+	if raw, _ := r.FindNotification(ctx, did, "at://gone"); raw != nil {
+		t.Fatal("found one that isn't there")
 	}
 }
