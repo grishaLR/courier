@@ -1469,7 +1469,7 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 	case classifier.Mention:
 		return "Mentioned" + titleSuffix, fmt.Sprintf("%s mentioned you%s", name, preview)
 	case classifier.Quote:
-		return "Quoted" + titleSuffix, fmt.Sprintf("%s quoted your post", name)
+		return "Quoted" + titleSuffix, fmt.Sprintf("%s quoted your post%s", name, preview)
 	case classifier.Star:
 		return "New Star" + titleSuffix, fmt.Sprintf("%s starred your repo%s", name, preview)
 	case classifier.Reaction:
@@ -1603,6 +1603,17 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 	if lr != nil {
 		textURI := ""
 		switch {
+		case notif.Type == classifier.Reply || notif.Type == classifier.Quote || notif.Type == classifier.Mention:
+			// Their words, not your post: what they replied, quoted or
+			// mentioned you with. From the event when it came with the
+			// record; fetched otherwise (Spacedust sends only the link).
+			// If neither works, no preview: your own post would read as
+			// theirs.
+			if text := lr.RecordText(ctx, notif.Collection, notif.Record); text != "" {
+				subjectText = text
+			} else {
+				textURI = notif.URI
+			}
 		case notif.Type == classifier.BlogPost:
 			// Blog posts: the document IS the content — fetch title from the notification's own URI
 			textURI = notif.URI
