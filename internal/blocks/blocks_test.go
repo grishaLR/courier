@@ -8,6 +8,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/grishalr/courier-social/internal/svc"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -110,5 +111,95 @@ func TestFailedLoadKeepsExistingBlocks(t *testing.T) {
 	}
 	if !s.Blocked(ctx, "did:plc:me", "did:plc:troll") {
 		t.Fatal("a failed load must not drop known blocks")
+	}
+}
+
+// fakeConstellation answers getBacklinks for blocks: blocked lists the
+// "user→actor" pairs that have a block record. down makes it fail.
+func fakeConstellation(t *testing.T, blocked map[string]bool, down bool, calls *int) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*calls++
+		q := r.URL.Query()
+		if r.URL.Path != "/xrpc/blue.microcosm.links.getBacklinks" || q.Get("source") != Collection+":subject" {
+			t.Errorf("unexpected request %s", r.URL)
+		}
+		if down {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		total := 0
+		if blocked[q.Get("did")+"→"+q.Get("subject")] {
+			total = 1
+		}
+		json.NewEncoder(w).Encode(map[string]any{"total": total, "records": []any{}})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func downPDS(t *testing.T) string {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestConstellationCoversAListThatNeverLoaded(t *testing.T) {
+	s := testStore(t, downPDS(t))
+	calls := 0
+	cx := fakeConstellation(t, map[string]bool{"did:plc:me→did:plc:troll": true}, false, &calls)
+	s.UseConstellation(svc.New(svc.Config{HTTP: cx.Client()}), cx.URL)
+	ctx := context.Background()
+
+	if !s.Blocked(ctx, "did:plc:me", "did:plc:troll") {
+		t.Fatal("block missed while the PDS is down")
+	}
+	if s.Blocked(ctx, "did:plc:me", "did:plc:friend") {
+		t.Fatal("friend blocked")
+	}
+	// Answers are cached.
+	before := calls
+	s.Blocked(ctx, "did:plc:me", "did:plc:troll")
+	s.Blocked(ctx, "did:plc:me", "did:plc:friend")
+	if calls != before {
+		t.Fatalf("asked Constellation again: %d → %d", before, calls)
+	}
+}
+
+func TestBothDownLetsItThrough(t *testing.T) {
+	s := testStore(t, downPDS(t))
+	calls := 0
+	cx := fakeConstellation(t, nil, true, &calls)
+	s.UseConstellation(svc.New(svc.Config{HTTP: cx.Client()}), cx.URL)
+	if s.Blocked(context.Background(), "did:plc:me", "did:plc:someone") {
+		t.Fatal("blocked with nothing to go on")
+	}
+	if calls == 0 {
+		t.Fatal("Constellation wasn't asked")
+	}
+}
+
+func TestLoadedListIsTrustedWithoutConstellation(t *testing.T) {
+	pds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"records": []any{}})
+	}))
+	t.Cleanup(pds.Close)
+	s := testStore(t, pds.URL)
+	calls := 0
+	cx := fakeConstellation(t, map[string]bool{"did:plc:me→did:plc:x": true}, false, &calls)
+	s.UseConstellation(svc.New(svc.Config{HTTP: cx.Client()}), cx.URL)
+	ctx := context.Background()
+	if err := s.Load(ctx, "did:plc:me"); err != nil {
+		t.Fatal(err)
+	}
+	if s.Blocked(ctx, "did:plc:me", "did:plc:x") || calls != 0 {
+		t.Fatalf("a loaded list consulted Constellation (%d calls)", calls)
+	}
+	// A reload in flight, or failing, still trusts the list once it has
+	// loaded.
+	s.rdb.Set(ctx, loadedKey("did:plc:me"), "loading", 0)
+	if s.Blocked(ctx, "did:plc:me", "did:plc:x") || calls != 0 {
+		t.Fatalf("reload consulted Constellation (%d calls)", calls)
 	}
 }
