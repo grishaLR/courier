@@ -2,13 +2,13 @@ package moderation
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
-	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
+	"github.com/grishalr/courier-social/internal/svc"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -16,7 +16,7 @@ import (
 // by querying Bluesky's moderation labels and maintaining a local blocklist.
 type Moderator struct {
 	rdb        *redis.Client
-	httpClient *http.Client
+	sc         *svc.Client
 	labelerURL string
 
 	// In-memory blocklist for manually blocked DIDs
@@ -24,11 +24,11 @@ type Moderator struct {
 	blocklist map[string]bool
 }
 
-func New(rdb *redis.Client) *Moderator {
+func New(rdb *redis.Client, sc *svc.Client) *Moderator {
 	return &Moderator{
 		rdb:        rdb,
 		labelerURL: "https://public.api.bsky.app",
-		httpClient: &http.Client{Timeout: 5 * time.Second},
+		sc:         sc,
 		blocklist:  make(map[string]bool),
 	}
 }
@@ -76,7 +76,12 @@ func (m *Moderator) Check(ctx context.Context, fromDID string) bool {
 	}
 
 	// 3. Fetch labels from Bluesky (async-friendly, cached for 1 hour)
-	labeled := m.fetchLabels(ctx, fromDID)
+	labeled, err := m.fetchLabels(ctx, fromDID)
+	if err != nil {
+		// Fail open, and don't cache: an outage shouldn't let a labeled
+		// actor through for the next hour.
+		return true
+	}
 	if labeled {
 		m.rdb.Set(ctx, cacheKey, "blocked", 1*time.Hour)
 		log.Printf("🛡️ moderation: blocked %s (bad labels)", fromDID)
@@ -87,44 +92,26 @@ func (m *Moderator) Check(ctx context.Context, fromDID string) bool {
 	return true
 }
 
-// fetchLabels checks if a DID has any moderation labels applied.
-func (m *Moderator) fetchLabels(ctx context.Context, did string) bool {
-	url := fmt.Sprintf("%s/xrpc/com.atproto.label.queryLabels?uriPatterns=%s", m.labelerURL, did)
-
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return false // fail open
-	}
-
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return false // fail open
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		return false // fail open
-	}
-
+// fetchLabels checks if a DID has any moderation labels applied. An error
+// means the labeler couldn't be asked.
+func (m *Moderator) fetchLabels(ctx context.Context, did string) (bool, error) {
+	u := m.labelerURL + "/xrpc/com.atproto.label.queryLabels?" + url.Values{"uriPatterns": {did}}.Encode()
 	var result struct {
 		Labels []struct {
 			Val string `json:"val"`
 			Neg bool   `json:"neg"` // negation label (removes a prior label)
 		} `json:"labels"`
 	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return false
+	if err := m.sc.GetJSON(ctx, svc.AppView, u, &result); err != nil {
+		return false, err
 	}
-
 	for _, label := range result.Labels {
 		if label.Neg {
 			continue // negation = label was removed
 		}
 		if badLabels[label.Val] {
-			return true
+			return true, nil
 		}
 	}
-
-	return false
+	return false, nil
 }

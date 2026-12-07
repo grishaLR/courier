@@ -2,12 +2,11 @@ package hydrator
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
+	"net/url"
 	"time"
 
+	"github.com/grishalr/courier-social/internal/svc"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -18,19 +17,13 @@ type ActorProfile struct {
 }
 
 type Hydrator struct {
-	rdb        *redis.Client
-	apiURL     string
-	httpClient *http.Client
+	rdb    *redis.Client
+	apiURL string
+	sc     *svc.Client
 }
 
-func New(rdb *redis.Client, apiURL string) *Hydrator {
-	return &Hydrator{
-		rdb:    rdb,
-		apiURL: apiURL,
-		httpClient: &http.Client{
-			Timeout: 5 * time.Second,
-		},
-	}
+func New(rdb *redis.Client, apiURL string, sc *svc.Client) *Hydrator {
+	return &Hydrator{rdb: rdb, apiURL: apiURL, sc: sc}
 }
 
 func cacheKey(did string) string { return "actor_cache:" + did }
@@ -65,33 +58,15 @@ func (h *Hydrator) GetProfile(ctx context.Context, did string) (*ActorProfile, e
 }
 
 func (h *Hydrator) fetchProfile(ctx context.Context, did string) (*ActorProfile, error) {
-	url := fmt.Sprintf("%s/xrpc/app.bsky.actor.getProfile?actor=%s", h.apiURL, did)
-
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := h.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch profile: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("fetch profile: status %d: %s", resp.StatusCode, string(body))
-	}
-
+	u := h.apiURL + "/xrpc/app.bsky.actor.getProfile?" + url.Values{"actor": {did}}.Encode()
 	var result struct {
 		Handle      string `json:"handle"`
 		DisplayName string `json:"displayName"`
 		Avatar      string `json:"avatar"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decode profile: %w", err)
+	if err := h.sc.GetJSON(ctx, svc.AppView, u, &result); err != nil {
+		return nil, fmt.Errorf("fetch profile: %w", err)
 	}
-
 	return &ActorProfile{
 		DisplayName: result.DisplayName,
 		Avatar:      result.Avatar,
