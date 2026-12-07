@@ -8,6 +8,10 @@ import SwiftUI
 struct OrbitLoader: View {
     var avatarURL: URL?
     var label: String = "Loading"
+    /// For previews and snapshots: an avatar already in hand, and a fixed
+    /// moment of the animation instead of the clock.
+    var avatarImage: Image? = nil
+    var frozenAt: Double? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -18,7 +22,7 @@ struct OrbitLoader: View {
 
     var body: some View {
         TimelineView(.animation(paused: reduceMotion)) { context in
-            let t = reduceMotion ? 0.8 : context.date.timeIntervalSinceReferenceDate
+            let t = frozenAt ?? (reduceMotion ? 0.8 : context.date.timeIntervalSinceReferenceDate)
             let points = Self.vertices.map { rotate($0, t: t) }
 
             ZStack {
@@ -39,12 +43,18 @@ struct OrbitLoader: View {
                 }
                 .zIndex(-10)
 
-                if let avatarURL {
-                    AsyncImage(url: avatarURL) { phase in
-                        if let image = phase.image {
-                            image.resizable().scaledToFill()
+                if avatarImage != nil || avatarURL != nil {
+                    Group {
+                        if let avatarImage {
+                            avatarImage.resizable().scaledToFill()
                         } else {
-                            Color.clear
+                            AsyncImage(url: avatarURL) { phase in
+                                if let image = phase.image {
+                                    image.resizable().scaledToFill()
+                                } else {
+                                    Color.clear
+                                }
+                            }
                         }
                     }
                     .frame(width: 64, height: 64)
