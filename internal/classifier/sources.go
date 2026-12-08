@@ -98,3 +98,13 @@ func valuesAt(v interface{}, parts []string) []string {
 	}
 	return nil
 }
+
+// ValuesAt reads the strings at a dotted path in a record, as source paths
+// do (stepping into arrays).
+func ValuesAt(record json.RawMessage, path string) []string {
+	var doc interface{}
+	if err := json.Unmarshal(record, &doc); err != nil {
+		return nil
+	}
+	return valuesAt(doc, strings.Split(path, "."))
+}

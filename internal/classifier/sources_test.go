@@ -97,3 +97,41 @@ func TestClassifyWatchedFindsRecordKeyedPeople(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// A star naming a Tangled repo by its own DID reaches the repo's owner,
+// about the repo; the owner starring their own repo doesn't.
+func TestClassifyForRoutesAliasesToOwner(t *testing.T) {
+	const repoDID = "did:plc:repo0000000000000000000"
+	const repoRec = "at://" + alice + "/sh.tangled.repo/courier"
+	withSources(t, "sh.tangled.feed.star:subject.did", "org.tangled.feed.star:subject.identity")
+	route := func(did string) (string, string, bool) {
+		switch did {
+		case alice:
+			return alice, "", true
+		case repoDID:
+			return alice, repoRec, true
+		}
+		return "", "", false
+	}
+	for _, c := range []struct{ col, rec string }{
+		{"sh.tangled.feed.star", `{"subject":{"did":"` + repoDID + `"}}`},
+		{"org.tangled.feed.star", `{"subject":{"identity":"` + repoDID + `"}}`},
+	} {
+		got := ClassifyFor(commit(bob, c.col, c.rec), route)
+		if len(got) != 1 || got[0].ForDID != alice || got[0].SubjectURI != repoRec {
+			t.Fatalf("%s: %+v", c.col, got)
+		}
+		if got := ClassifyFor(commit(alice, c.col, c.rec), route); len(got) != 0 {
+			t.Fatalf("%s: own star notified: %+v", c.col, got)
+		}
+	}
+	// Someone else's repo DID is no one's here.
+	if got := ClassifyFor(commit(bob, "sh.tangled.feed.star", `{"subject":{"did":"did:plc:other000000000000000000"}}`), route); len(got) != 0 {
+		t.Fatalf("%+v", got)
+	}
+	// Naming both the owner and their repo notifies once.
+	got := ClassifyFor(commit(bob, "sh.tangled.feed.star", `{"subject":{"did":"`+repoDID+`"},"x":"`+alice+`"}`), route)
+	if len(got) != 1 {
+		t.Fatalf("%+v", got)
+	}
+}

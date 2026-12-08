@@ -46,6 +46,17 @@ func didChar(c byte) bool {
 // watched user, however many users are watched. As with Spacedust, the only
 // writes skipped are a user's own (Classify skips those).
 func ClassifyWatched(event *jetstream.Event, watched func(did string) bool) []*Notification {
+	return ClassifyFor(event, func(did string) (string, string, bool) {
+		return did, "", watched(did)
+	})
+}
+
+// ClassifyFor is ClassifyWatched where a DID the record names can stand for
+// someone else: route says who a DID is for (a watched user's own DID, or
+// an alias of theirs such as a Tangled repo's DID) and, for an alias, the
+// record to use as the subject (the repo). Writes by the person it's for
+// are skipped (starring your own repo).
+func ClassifyFor(event *jetstream.Event, route func(did string) (owner, subject string, ok bool)) []*Notification {
 	if event.Commit == nil {
 		return nil
 	}
@@ -58,16 +69,22 @@ func ClassifyWatched(event *jetstream.Event, watched func(did string) bool) []*N
 	var out []*Notification
 	seen := map[string]bool{}
 	for _, did := range candidates {
-		if seen[did] {
+		owner, subject, ok := route(did)
+		if !ok || seen[owner] || event.Did == owner {
 			continue
 		}
-		seen[did] = true
-		if !watched(did) {
+		n := Classify(event, did)
+		if n == nil {
 			continue
 		}
-		if n := Classify(event, did); n != nil {
-			out = append(out, n)
+		seen[owner] = true
+		if owner != did {
+			n.ForDID = owner
+			if n.SubjectURI == "" {
+				n.SubjectURI = subject
+			}
 		}
+		out = append(out, n)
 	}
 	return out
 }

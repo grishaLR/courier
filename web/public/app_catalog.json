@@ -3011,6 +3011,7 @@
     "spacedustSources": [
       "sh.tangled.feed.reaction:subject",
       "sh.tangled.feed.star:subject",
+      "sh.tangled.feed.star:subject.did",
       "sh.tangled.repo.issue.comment:issue",
       "sh.tangled.repo.pull.comment:pull",
       "sh.tangled.repo.pull.comment:repo",
@@ -3020,10 +3021,17 @@
       "sh.tangled.repo.issue.comment:replyTo",
       "sh.tangled.repo.issue.comment:repo",
       "sh.tangled.repo.issue:repo",
+      "sh.tangled.repo.issue:repoDid",
       "sh.tangled.repo.pull:target.repo",
+      "sh.tangled.repo.pull:target.repoDid",
       "sh.tangled.repo.collaborator:subject",
       "org.tangled.graph.follow:$rkey",
-      "org.tangled.feed.comment:subject.uri"
+      "org.tangled.feed.comment:subject.uri",
+      "org.tangled.feed.star:subject.identity"
+    ],
+    "aliasSources": [
+      "sh.tangled.repo:repoDid",
+      "org.tangled.repo.declaration:repo"
     ]
   },
   {
