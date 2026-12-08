@@ -141,6 +141,17 @@ actor APIClient {
         return try JSONDecoder().decode(NotificationDetails.self, from: data)
     }
 
+    /// "Load all details": fills in many at once (up to 30), in one
+    /// request. Rows the server no longer has are left out.
+    func hydrateNotifications(uris: [String]) async throws -> [CourierNotification] {
+        var req = try makeRequest("/notifications/hydrate", method: "POST")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["uris": uris])
+        let (data, response) = try await session.data(for: req)
+        try checkResponse(response)
+        struct Batch: Decodable { let notifications: [CourierNotification] }
+        return try JSONDecoder().decode(Batch.self, from: data).notifications
+    }
+
     // MARK: - Missed activity
 
     /// Recent stretches Courier wasn't listening, and what catch-up found.

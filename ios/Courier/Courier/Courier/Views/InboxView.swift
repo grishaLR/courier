@@ -13,6 +13,7 @@ struct InboxView: View {
     @State private var selectedFilter: String? = nil // nil = "All"
     @State private var loadingDetails: Set<String> = [] // URIs being filled in
     @State private var detailsUnavailable: Set<String> = [] // tried; still missing
+    @State private var detailsBusy: Set<String> = [] // hit Courier's rate limit
     @State private var catchupWindow: CatchupWindow?
     @State private var checkingCatchup = false
     @State private var catchupNote: String?
@@ -83,6 +84,7 @@ struct InboxView: View {
                                     notification: notif,
                                     loadingDetails: loadingDetails.contains(notif.uri),
                                     detailsUnavailable: detailsUnavailable.contains(notif.uri),
+                                    detailsBusy: detailsBusy.contains(notif.uri),
                                     onLoadDetails: { Task { await loadDetails(notif) } },
                                     expanded: expandedRows.contains(notif.id),
                                     details: rowDetails[notif.uri],
@@ -162,6 +164,11 @@ struct InboxView: View {
             }
             .onDisappear {
                 stream.disconnect()
+            }
+            // Folded again once there's one notice, so the next pair
+            // doesn't arrive already open.
+            .onChange(of: notices.count) { _, count in
+                if count < 2 { showAllNotices = false }
             }
             .onChange(of: stream.latestNotification) { _, notif in
                 if let notif {
@@ -309,8 +316,31 @@ struct InboxView: View {
         guard !loadingAllDetails else { return }
         loadingAllDetails = true
         defer { loadingAllDetails = false }
-        for notif in incompleteToLoad.prefix(30) {
-            await loadDetails(notif)
+        // One request for all of them, so it doesn't use up the rate limit.
+        let uris = incompleteToLoad.prefix(30).map(\.uri)
+        guard !uris.isEmpty else { return }
+        loadingDetails.formUnion(uris)
+        defer { loadingDetails.subtract(uris) }
+        do {
+            let filled = try await APIClient.shared.hydrateNotifications(uris: uris)
+            let byURI = Dictionary(filled.map { ($0.uri, $0) }, uniquingKeysWith: { a, _ in a })
+            for uri in uris {
+                if let n = byURI[uri] {
+                    if let i = notifications.firstIndex(where: { $0.uri == uri }) { notifications[i] = n }
+                    if n.isIncomplete { detailsUnavailable.insert(uri) } else { detailsUnavailable.remove(uri) }
+                } else if let i = notifications.firstIndex(where: { $0.uri == uri }) {
+                    // The server no longer has it: stop offering.
+                    notifications[i].incomplete = nil
+                    detailsUnavailable.remove(uri)
+                }
+                detailsBusy.remove(uri)
+            }
+            await NotificationCache.shared.save(notifications)
+        } catch APIError.httpError(429) {
+            detailsBusy.formUnion(uris)
+        } catch {
+            print("loadAllDetails error: \(error)")
+            detailsUnavailable.formUnion(uris)
         }
     }
 
@@ -326,6 +356,7 @@ struct InboxView: View {
                 notifications[i] = filled
                 await NotificationCache.shared.save(notifications)
             }
+            detailsBusy.remove(notif.uri)
             // The service is still down: say so, or the tap looks ignored.
             if filled.isIncomplete {
                 detailsUnavailable.insert(notif.uri)
@@ -340,6 +371,9 @@ struct InboxView: View {
                 await NotificationCache.shared.save(notifications)
             }
             detailsUnavailable.remove(notif.uri)
+        } catch APIError.httpError(429) {
+            // Courier's own limit, not the service: worth a retry soon.
+            detailsBusy.insert(notif.uri)
         } catch {
             print("loadDetails error: \(error)")
             detailsUnavailable.insert(notif.uri)
@@ -429,6 +463,7 @@ struct NotificationRow: View {
     let notification: CourierNotification
     var loadingDetails = false
     var detailsUnavailable = false
+    var detailsBusy = false
     var onLoadDetails: () -> Void = {}
     var expanded = false
     var details: NotificationDetails? = nil
@@ -528,7 +563,11 @@ struct NotificationRow: View {
                     .buttonStyle(.borderless) // its own tap, not the row's
                     .disabled(loadingDetails)
 
-                    if detailsUnavailable && !loadingDetails {
+                    if detailsBusy && !loadingDetails {
+                        Text("Too many requests. Try again in a minute.")
+                            .font(.caption2)
+                            .foregroundStyle(Color("SecondaryText"))
+                    } else if detailsUnavailable && !loadingDetails {
                         Text("Still unavailable. Try again later.")
                             .font(.caption2)
                             .foregroundStyle(Color("SecondaryText"))

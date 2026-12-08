@@ -143,3 +143,40 @@ func TestHydrateEndpoint(t *testing.T) {
 		t.Fatalf("not saved: %s", raw)
 	}
 }
+
+// "Load all details" is one request: the caller's rows come back filled
+// in, in order; unknown, repeated and other users' rows are left out.
+func TestHydrateBatch(t *testing.T) {
+	d, _, down := hydrateSetup(t)
+	first := enrichNotification(context.Background(), like(), nil, d.hyd, nil, nil, nil)
+	second := *first
+	second.URI += "2"
+	storeNotification(d.reg, "did:plc:me", first)
+	storeNotification(d.reg, "did:plc:me", &second)
+	storeNotification(d.reg, "did:plc:other", &EnrichedNotification{Type: "like", URI: "at://theirs", ForDID: "did:plc:other"})
+	down.Store(false)
+	h := hydrateHandler(d)
+	call := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/notifications/hydrate", strings.NewReader(body))
+		r = r.WithContext(handlers.WithAuthedDID(r.Context(), "did:plc:me"))
+		w := httptest.NewRecorder()
+		h(w, r)
+		return w
+	}
+	w := call(`{"uris":["` + second.URI + `","at://nope","at://theirs","` + first.URI + `","` + second.URI + `"]}`)
+	var got struct{ Notifications []EnrichedNotification }
+	json.Unmarshal(w.Body.Bytes(), &got)
+	if w.Code != 200 || len(got.Notifications) != 2 ||
+		got.Notifications[0].URI != second.URI || got.Notifications[1].URI != first.URI {
+		t.Fatalf("batch: %d %s", w.Code, w.Body)
+	}
+	for _, n := range got.Notifications {
+		if n.FromName != "Alice" || len(n.Incomplete) != 0 {
+			t.Fatalf("not filled in: %+v", n)
+		}
+	}
+	many := `{"uris":[` + strings.Repeat(`"at://x",`, hydrateBatchMax) + `"at://x"]}`
+	if w := call(many); w.Code != 400 {
+		t.Fatalf("over the cap: %d", w.Code)
+	}
+}
