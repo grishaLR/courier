@@ -641,7 +641,7 @@ class MainActivity : ComponentActivity() {
                         Text(
                             "Still unavailable. Try again later.",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.Gray,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
