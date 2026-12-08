@@ -288,7 +288,7 @@
     "description": "A decentralized events calendar for the AT Protocol. Create, discover, and join ",
     "faviconUrl": "https://atmo.rsvp/favicon.svg",
     "spacedustSources": [
-      "community.lexicon.calendar.event.rsvp:event"
+      "community.lexicon.calendar.rsvp:subject.uri"
     ]
   },
   {
@@ -1337,8 +1337,8 @@
     "description": "A front page for your network: follow links and stories shared on ATproto without the endless scroll.",
     "faviconUrl": "",
     "spacedustSources": [
-      "fyi.unravel.frontpage.feed.vote:subject.uri",
-      "fyi.unravel.frontpage.feed.comment:subject.uri"
+      "fyi.unravel.frontpage.vote:subject.uri",
+      "fyi.unravel.frontpage.comment:post.uri"
     ]
   },
   {
@@ -1391,8 +1391,8 @@
     "description": "1 & 2- deux photos publi\u00e9es par @somewhereinthedark2 dans un immense bunker souterrain situ\u00e9 en Haute-Normandie\n \n3- l'observation de l'\u00e9clipse partielle au parc Montsouris (le 29 mars)\n \n4- les journ\u00e9es portes ouvertes du tiers-lieu le Toboggan \u00e0 Malakoff (le 22 mars)\n \n5 & 7- la marche nocturne f\u00e9ministe et radicale organis\u00e9e par l'AG f\u00e9ministe Paris-banlieue et autoris\u00e9e \u00e0 la derni\u00e8re minute (le 7 mars)\n \n6- la fa\u00e7ade d'une maison pr\u00e8s de chez moi emport\u00e9e par un incendie, ayant caus\u00e9 la mort d'une petite fille pendant son sommeil (le 8 avril)\n \n8- les 10 ans du festival de musique Beat & Beer \u00e0 Malakoff (les 5 et 6 septembre)\n \n9- une photo de notre excursion avec ma moiti\u00e9 \u00e0 Colleville-sur-mer et Omaha Beach (au mois de mai)",
     "faviconUrl": "https://grain.social/favicon.png",
     "spacedustSources": [
-      "social.grain.favorite:subject.uri",
-      "social.grain.comment:subject.uri"
+      "social.grain.favorite:subject",
+      "social.grain.comment:subject"
     ]
   },
   {
@@ -1543,8 +1543,8 @@
     "description": "Track your coffee brewing journey. Built on AT Protocol, your data stays yours.",
     "faviconUrl": "https://arabica.social/favicon.ico",
     "spacedustSources": [
-      "social.arabica.alpha.feed.like:subject.uri",
-      "social.arabica.alpha.feed.reply:subject.uri"
+      "social.arabica.alpha.like:subject.uri",
+      "social.arabica.alpha.comment:subject.uri"
     ]
   },
   {
@@ -2777,7 +2777,7 @@
     "faviconUrl": "https://smokesignal.events/static/icon.webp",
     "alternativeFor": "community.lexicon.calendar",
     "spacedustSources": [
-      "events.smokesignal.calendar.rsvp:event"
+      "events.smokesignal.calendar.rsvp:subject.uri"
     ]
   },
   {
@@ -3001,9 +3001,11 @@
     "description": "A decentralized, social code hosting platform for git repositories, built to kee",
     "faviconUrl": "https://tangled.org/static/logos/dolly.png",
     "spacedustSources": [
-      "sh.tangled.feed.reaction:subject.uri",
-      "sh.tangled.feed.star:subject.uri",
-      "sh.tangled.repo.comment:issue"
+      "sh.tangled.feed.reaction:subject",
+      "sh.tangled.feed.star:subject",
+      "sh.tangled.feed.star:subject.did",
+      "sh.tangled.repo.issue.comment:issue",
+      "sh.tangled.repo.pull.comment:pull"
     ]
   },
   {

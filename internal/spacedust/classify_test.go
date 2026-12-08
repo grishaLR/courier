@@ -1,0 +1,45 @@
+package spacedust
+
+import (
+	"testing"
+
+	"github.com/grishalr/courier-social/internal/classifier"
+)
+
+func classify(source, subject string) *classifier.Notification {
+	return ClassifyLink(&Event{Link: Link{Source: source, SourceRecord: "at://did:plc:them/" + source[:indexColon(source)] + "/3n43jaxvwls2e", Subject: subject}})
+}
+
+func indexColon(s string) int {
+	for i := range s {
+		if s[i] == ':' {
+			return i
+		}
+	}
+	return len(s)
+}
+
+// Each app's links read as what they are, whichever stream brought them.
+func TestOtherAppsLinks(t *testing.T) {
+	for source, want := range map[string]classifier.NotificationType{
+		"social.grain.favorite:subject":                classifier.Favorite,
+		"social.grain.comment:subject":                 classifier.Reply,
+		"social.arabica.alpha.like:subject.uri":        classifier.Like,
+		"social.arabica.alpha.comment:subject.uri":     classifier.Reply,
+		"sh.tangled.feed.star:subject":                 classifier.Star,
+		"sh.tangled.feed.star:subject.did":             classifier.Star,
+		"sh.tangled.feed.reaction:subject":             classifier.Reaction,
+		"sh.tangled.repo.issue.comment:issue":          classifier.Reply,
+		"sh.tangled.repo.pull.comment:pull":            classifier.Reply,
+		"fyi.unravel.frontpage.vote:subject.uri":       classifier.Like,
+		"fyi.unravel.frontpage.comment:post.uri":       classifier.Reply,
+		"community.lexicon.calendar.rsvp:subject.uri":  classifier.RSVP,
+		"events.smokesignal.calendar.rsvp:subject.uri": classifier.RSVP,
+		"app.bsky.feed.post:facets.features.did":       classifier.Mention,
+		"app.bsky.feed.post:reply.parent.uri":          classifier.Reply,
+	} {
+		if got := classify(source, "at://did:plc:me/x.y.z/1").Type; got != want {
+			t.Errorf("%s: %s, want %s", source, got, want)
+		}
+	}
+}

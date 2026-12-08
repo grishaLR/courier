@@ -114,11 +114,15 @@ func (r *Resolver) ResolveDeepLink(ctx context.Context, atURI string) string {
 	case strings.HasPrefix(parsed.Collection, "app.bsky.graph.follow"):
 		return fmt.Sprintf("https://bsky.app/profile/%s", handle)
 
+	// Comments before issues: "sh.tangled.repo.issue.comment" would
+	// otherwise be taken for an issue.
+	case parsed.Collection == "sh.tangled.repo.issue.comment",
+		parsed.Collection == "sh.tangled.repo.pull.comment",
+		parsed.Collection == "sh.tangled.repo.comment": // older name
+		return r.resolveTangledComment(ctx, parsed, handle)
+
 	case strings.HasPrefix(parsed.Collection, "sh.tangled.repo.issue"):
 		return r.resolveTangledIssue(ctx, parsed, handle)
-
-	case strings.HasPrefix(parsed.Collection, "sh.tangled.repo.comment"):
-		return r.resolveTangledComment(ctx, parsed, handle)
 
 	case strings.HasPrefix(parsed.Collection, "sh.tangled.repo.pr"):
 		return r.resolveTangledPR(ctx, parsed, handle)
@@ -281,19 +285,20 @@ func (r *Resolver) resolveTangledIssue(ctx context.Context, parsed *ATURI, owner
 }
 
 func (r *Resolver) resolveTangledComment(ctx context.Context, parsed *ATURI, handle string) string {
-	// Comments reference an issue — fetch to find the parent
+	// Comments reference their issue or pull request: open that.
 	record := r.fetchRecord(ctx, parsed)
 	if record == nil {
 		return fmt.Sprintf("https://tangled.org/%s", handle)
 	}
 
-	issueURI := extractJSONString(record, "issue")
-	if issueURI == "" {
+	parent := extractJSONString(record, "issue")
+	if parent == "" {
+		parent = extractJSONString(record, "pull")
+	}
+	if parent == "" {
 		return fmt.Sprintf("https://tangled.org/%s", handle)
 	}
-
-	// Resolve the issue's deep link
-	return r.ResolveDeepLink(ctx, issueURI)
+	return r.ResolveDeepLink(ctx, parent)
 }
 
 func (r *Resolver) resolveTangledPR(ctx context.Context, parsed *ATURI, handle string) string {

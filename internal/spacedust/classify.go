@@ -38,25 +38,11 @@ func ClassifyLink(event *Event) *classifier.Notification {
 		default:
 			notif.Type = classifier.Reply // fallback
 		}
-	// Tangled
-	case collection == "sh.tangled.feed.reaction":
-		notif.Type = classifier.Reaction
-	case collection == "sh.tangled.feed.star":
-		notif.Type = classifier.Star
-	case collection == "sh.tangled.repo.comment":
-		notif.Type = classifier.Reply
-	// Grain
-	case collection == "social.grain.favorite":
-		notif.Type = classifier.Favorite
-	case collection == "social.grain.comment":
-		notif.Type = classifier.Reply
-	// Arabica
-	case collection == "social.arabica.alpha.feed.like":
-		notif.Type = classifier.Like
-	case collection == "social.arabica.alpha.feed.reply":
-		notif.Type = classifier.Reply
 	default:
-		notif.Type = classifier.Generic
+		// Other apps: the same inference as the Jetstream path, so a
+		// collection reads the same whichever stream brought it (Tangled
+		// stars, reactions and comments, Grain, Arabica, Frontpage, RSVPs).
+		notif.Type = classifier.InferType(collection)
 	}
 
 	return notif
