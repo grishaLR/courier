@@ -22,6 +22,9 @@ type User struct {
 	PushP256dh  string      `json:"-"`
 	PushAuth    string      `json:"-"`
 	Preferences Preferences `json:"preferences"`
+	// KeepPreferences: a sign-in that sent no preferences. Register then
+	// keeps the stored ones, writing Preferences only for a new account.
+	KeepPreferences bool `json:"-"`
 }
 
 type Preferences struct {
@@ -204,15 +207,27 @@ func notifKey(did string) string { return "notifications:" + did }
 func (r *Registry) Register(ctx context.Context, u *User) error {
 	prefs, _ := json.Marshal(u.Preferences)
 	pipe := r.rdb.Pipeline()
-	pipe.HSet(ctx, userKey(u.DID), map[string]interface{}{
-		"did":         u.DID,
-		"handle":      u.Handle,
-		"deviceToken": u.DeviceToken,
-		"platform":    u.Platform,
-		"pushP256dh":  u.PushP256dh,
-		"pushAuth":    u.PushAuth,
-		"preferences": string(prefs),
-	})
+	fields := map[string]interface{}{
+		"did":    u.DID,
+		"handle": u.Handle,
+	}
+	// Signing in on another device mustn't reset the push settings chosen
+	// on this one: the apps send none at sign-in.
+	if u.KeepPreferences {
+		pipe.HSetNX(ctx, userKey(u.DID), "preferences", string(prefs))
+	} else {
+		fields["preferences"] = string(prefs)
+	}
+	// A device with no push token (a simulator, or push not allowed yet)
+	// signing in must not take pushes away from the device that has one:
+	// the account keeps one delivery target, so leave it alone.
+	if u.DeviceToken != "" {
+		fields["deviceToken"] = u.DeviceToken
+		fields["platform"] = u.Platform
+		fields["pushP256dh"] = u.PushP256dh
+		fields["pushAuth"] = u.PushAuth
+	}
+	pipe.HSet(ctx, userKey(u.DID), fields)
 	pipe.SAdd(ctx, "watched_dids", u.DID)
 	if u.DeviceToken != "" {
 		indexToken(ctx, pipe, u.DeviceToken, u.DID)

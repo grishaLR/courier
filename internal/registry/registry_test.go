@@ -232,3 +232,62 @@ func TestInsertNotificationByTime(t *testing.T) {
 		t.Fatalf("order %v", order)
 	}
 }
+
+// Signing in on a device with no push token (a simulator, or push not
+// allowed yet) kept the account's other device from getting pushes.
+func TestRegisterWithoutTokenKeepsTheStoredOne(t *testing.T) {
+	r := testRegistry(t)
+	ctx := context.Background()
+	phone := &User{DID: "did:plc:keep", Handle: "a.test", DeviceToken: "abcdef0123", Platform: "ios", Preferences: DefaultPreferences()}
+	if err := r.Register(ctx, phone); err != nil {
+		t.Fatal(err)
+	}
+	sim := &User{DID: "did:plc:keep", Handle: "a.test", Platform: "android", Preferences: DefaultPreferences()}
+	if err := r.Register(ctx, sim); err != nil {
+		t.Fatal(err)
+	}
+	u, err := r.GetUser(ctx, "did:plc:keep")
+	if err != nil || u == nil || u.DeviceToken != "abcdef0123" || u.Platform != "ios" {
+		t.Fatalf("token or platform lost: %+v %v", u, err)
+	}
+	// A device that has a token still takes over.
+	other := &User{DID: "did:plc:keep", Handle: "a.test", DeviceToken: "fcm:xyz", Platform: "android", Preferences: DefaultPreferences()}
+	r.Register(ctx, other)
+	if u, _ := r.GetUser(ctx, "did:plc:keep"); u.DeviceToken != "fcm:xyz" || u.Platform != "android" {
+		t.Fatalf("new token not stored: %+v", u)
+	}
+	// A first sign-in without a token is still registered.
+	r.Register(ctx, &User{DID: "did:plc:fresh", Handle: "b.test", Preferences: DefaultPreferences()})
+	if u, _ := r.GetUser(ctx, "did:plc:fresh"); u == nil || u.DeviceToken != "" {
+		t.Fatalf("fresh: %+v", u)
+	}
+}
+
+// Signing in sends no preferences: the account keeps the ones it chose,
+// and a new account starts with the defaults.
+func TestRegisterWithoutPreferencesKeepsTheStoredOnes(t *testing.T) {
+	r := testRegistry(t)
+	ctx := context.Background()
+	chosen := DefaultPreferences()
+	chosen.Likes = false
+	chosen.Reposts = false
+	if err := r.Register(ctx, &User{DID: "did:plc:prefs", Handle: "a.test", DeviceToken: "abcdef", Platform: "ios", Preferences: chosen}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Register(ctx, &User{DID: "did:plc:prefs", Handle: "a.test", Preferences: DefaultPreferences(), KeepPreferences: true}); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := r.GetUser(ctx, "did:plc:prefs"); u == nil || u.Preferences.Likes || u.Preferences.Reposts || !u.Preferences.Replies {
+		t.Fatalf("preferences reset: %+v", u)
+	}
+	// Sent on purpose, they're stored.
+	r.Register(ctx, &User{DID: "did:plc:prefs", Handle: "a.test", Preferences: DefaultPreferences()})
+	if u, _ := r.GetUser(ctx, "did:plc:prefs"); !u.Preferences.Likes {
+		t.Fatalf("explicit preferences not stored: %+v", u.Preferences)
+	}
+	// A new account gets the defaults.
+	r.Register(ctx, &User{DID: "did:plc:newprefs", Handle: "b.test", Preferences: DefaultPreferences(), KeepPreferences: true})
+	if u, _ := r.GetUser(ctx, "did:plc:newprefs"); u == nil || u.Preferences != DefaultPreferences() {
+		t.Fatalf("new account: %+v", u)
+	}
+}
