@@ -87,3 +87,44 @@ func TestDetailsEndpoint(t *testing.T) {
 		t.Fatal("fetched again: not cached")
 	}
 }
+
+// One reply notifies Alice (about her post) and Bob (mentioned): each
+// sees their own subject, whoever taps first.
+func TestDetailsCachePerSubject(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	reg := registry.New(rdb)
+	const reply = "at://did:plc:carol/app.bsky.feed.post/r"
+	const post = "at://did:plc:alice/app.bsky.feed.post/p"
+	d := detailsDeps{reg: reg, rdb: rdb, details: &media.Details{
+		Fetch: func(ctx context.Context, uri string) (map[string]interface{}, error) {
+			return map[string]interface{}{"text": map[string]string{reply: "hi both", post: "alice's post"}[uri]}, nil
+		},
+	}}
+	storeNotification(reg, "did:plc:bob", &EnrichedNotification{
+		Type: "mention", FromDID: "did:plc:carol", ForDID: "did:plc:bob", Collection: "app.bsky.feed.post",
+		URI: reply, SubjectURI: "did:plc:bob", CreatedAt: "2026-12-08T00:00:00Z",
+	})
+	storeNotification(reg, "did:plc:alice", &EnrichedNotification{
+		Type: "reply", FromDID: "did:plc:carol", ForDID: "did:plc:alice", Collection: "app.bsky.feed.post",
+		URI: reply, SubjectURI: post, CreatedAt: "2026-12-08T00:00:00Z",
+	})
+	h := detailsHandler(d)
+	call := func(did string) NotificationDetails {
+		r := httptest.NewRequest("POST", "/notifications/details", strings.NewReader(`{"uri":"`+reply+`"}`))
+		r = r.WithContext(handlers.WithAuthedDID(r.Context(), did))
+		w := httptest.NewRecorder()
+		h(w, r)
+		var got NotificationDetails
+		json.Unmarshal(w.Body.Bytes(), &got)
+		return got
+	}
+	if got := call("did:plc:bob"); got.Subject != nil {
+		t.Fatalf("bob: %+v", got.Subject)
+	}
+	if got := call("did:plc:alice"); got.Subject == nil || got.Subject.Text != "alice's post" {
+		t.Fatalf("alice after bob: %+v", got.Subject)
+	}
+	if got := call("did:plc:bob"); got.Subject != nil {
+		t.Fatalf("bob after alice: %+v", got.Subject)
+	}
+}

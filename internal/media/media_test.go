@@ -164,3 +164,56 @@ func TestParseVia(t *testing.T) {
 		}
 	}
 }
+
+// Media labelled adult or graphic, by its author or a moderation service,
+// is marked so the apps hide it until tapped; an unchecked post is too.
+func TestSensitive(t *testing.T) {
+	photo := `"embed":{"images":[{"alt":"","image":` + blobJSON("c1", "image/jpeg") + `}]}`
+	selfLabelled := `{"text":"x",` + photo + `,"labels":{"$type":"com.atproto.label.defs#selfLabels","values":[{"val":"nudity"}]}}`
+	plain := `{"text":"x",` + photo + `}`
+	textOnly := `{"text":"x","labels":{"values":[{"val":"porn"}]}}`
+	const uri = "at://did:plc:x/app.bsky.feed.post/1"
+	side := func(record string, labels Labels) Side {
+		d := &Details{Fetch: func(context.Context, string) (map[string]interface{}, error) { return rec(t, record), nil }, Labels: labels}
+		return d.Side(context.Background(), uri)
+	}
+	calls := 0
+	none := func(context.Context, string) ([]string, error) { calls++; return nil, nil }
+	if s := side(selfLabelled, none); !s.Sensitive || s.Missing {
+		t.Fatalf("self-labelled: %+v", s)
+	}
+	if s := side(plain, none); s.Sensitive {
+		t.Fatalf("plain: %+v", s)
+	}
+	moderated := func(context.Context, string) ([]string, error) { return []string{"graphic-media"}, nil }
+	if s := side(plain, moderated); !s.Sensitive {
+		t.Fatalf("labelled by a moderation service: %+v", s)
+	}
+	harmless := func(context.Context, string) ([]string, error) { return []string{"bot", "!no-unauthenticated"}, nil }
+	if s := side(plain, harmless); s.Sensitive {
+		t.Fatalf("labels that don't warn: %+v", s)
+	}
+	down := func(context.Context, string) ([]string, error) { return nil, errors.New("down") }
+	if s := side(plain, down); !s.Sensitive || !s.Missing {
+		t.Fatalf("unchecked: %+v", s)
+	}
+	calls = 0
+	if s := side(textOnly, none); s.Sensitive || calls != 0 {
+		t.Fatalf("no media, nothing to hide or check: %+v, %d calls", s, calls)
+	}
+}
+
+// A Bluesky video gets the poster Bluesky's video service makes; another
+// app's video has none.
+func TestVideoPoster(t *testing.T) {
+	video := `{"text":"x","embed":{"$type":"app.bsky.embed.video","video":` + blobJSON("vid1", "video/mp4") + `}}`
+	d := &Details{Fetch: func(context.Context, string) (map[string]interface{}, error) { return rec(t, video), nil }}
+	s := d.Side(context.Background(), "at://did:plc:x/app.bsky.feed.post/1")
+	if len(s.Media) != 1 || s.Media[0].Thumb != "https://video.bsky.app/watch/did:plc:x/vid1/thumbnail.jpg" {
+		t.Fatalf("bluesky video: %+v", s.Media)
+	}
+	s = d.Side(context.Background(), "at://did:plc:x/com.example.clip/1")
+	if len(s.Media) != 1 || s.Media[0].Thumb != "" {
+		t.Fatalf("other app's video: %+v", s.Media)
+	}
+}

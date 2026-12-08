@@ -19,7 +19,8 @@ import (
 
 const (
 	detailsBudget = 4 * time.Second
-	detailsTTL    = 24 * time.Hour
+	// An hour, so a deleted reply's words and photos don't linger a day.
+	detailsTTL = time.Hour
 )
 
 // NotificationDetails is what "see more" shows: their record (the reply,
@@ -36,7 +37,39 @@ type detailsDeps struct {
 	details *media.Details
 }
 
-func detailsKey(uri string) string { return "details:" + uri }
+// One record can notify several people about different subjects (a reply
+// to Alice's post that mentions Bob), so the subject is part of the key.
+func detailsKey(e *EnrichedNotification) string {
+	return "details:" + e.URI + "|" + e.SubjectURI
+}
+
+// appViewLabels asks Bluesky's AppView for the labels on a Bluesky post
+// (its own moderation's and others' it applies). Other records: none.
+func appViewLabels(sc *svc.Client, base string) media.Labels {
+	return func(ctx context.Context, uri string) ([]string, error) {
+		if !strings.Contains(uri, "/app.bsky.feed.post/") {
+			return nil, nil
+		}
+		var res struct {
+			Posts []struct {
+				Labels []struct {
+					Val string `json:"val"`
+				} `json:"labels"`
+			} `json:"posts"`
+		}
+		u := strings.TrimRight(base, "/") + "/xrpc/app.bsky.feed.getPosts?" + url.Values{"uris": {uri}}.Encode()
+		if err := sc.GetJSON(ctx, svc.AppView, u, &res); err != nil {
+			return nil, err
+		}
+		var out []string
+		for _, p := range res.Posts {
+			for _, l := range p.Labels {
+				out = append(out, l.Val)
+			}
+		}
+		return out, nil
+	}
+}
 
 // constellationBacklinks lists records linking to subject at source.
 func constellationBacklinks(sc *svc.Client, base string) media.Backlinks {
@@ -64,7 +97,7 @@ func constellationBacklinks(sc *svc.Client, base string) media.Backlinks {
 // details reads a notification's two sides, from the cache when it has
 // them. A side that failed is marked missing and not cached.
 func (d detailsDeps) get(ctx context.Context, e *EnrichedNotification) *NotificationDetails {
-	if raw, err := d.rdb.Get(ctx, detailsKey(e.URI)).Bytes(); err == nil {
+	if raw, err := d.rdb.Get(ctx, detailsKey(e)).Bytes(); err == nil {
 		var cached NotificationDetails
 		if json.Unmarshal(raw, &cached) == nil {
 			return &cached
@@ -91,7 +124,7 @@ func (d detailsDeps) get(ctx context.Context, e *EnrichedNotification) *Notifica
 	}
 	if !theirs.Missing && !subject.Missing {
 		if data, err := json.Marshal(out); err == nil {
-			d.rdb.Set(context.WithoutCancel(ctx), detailsKey(e.URI), data, detailsTTL)
+			d.rdb.Set(context.WithoutCancel(ctx), detailsKey(e), data, detailsTTL)
 		}
 	}
 	return out
@@ -136,7 +169,7 @@ func detailsHandler(d detailsDeps) http.HandlerFunc {
 }
 
 // newDetails builds the details reader from the catalog's mediaVia.
-func newDetails(fetch media.Fetch, backlinks media.Backlinks) *media.Details {
+func newDetails(fetch media.Fetch, backlinks media.Backlinks, labels media.Labels) *media.Details {
 	via := map[string]media.Via{}
 	for col, s := range registry.MediaVia() {
 		v, err := media.ParseVia(s)
@@ -146,5 +179,5 @@ func newDetails(fetch media.Fetch, backlinks media.Backlinks) *media.Details {
 		}
 		via[col] = v
 	}
-	return &media.Details{Fetch: fetch, Backlinks: backlinks, Via: via}
+	return &media.Details{Fetch: fetch, Backlinks: backlinks, Via: via, Labels: labels}
 }

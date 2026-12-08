@@ -28,6 +28,7 @@ type Item struct {
 	Full        string  `json:"full,omitempty"`
 	Alt         string  `json:"alt,omitempty"`
 	AspectRatio *Aspect `json:"aspectRatio,omitempty"`
+	cid         string  // a video's blob, for its poster
 }
 
 type Aspect struct {
@@ -43,6 +44,43 @@ type Side struct {
 	Media   []Item `json:"media,omitempty"`
 	Count   int    `json:"mediaCount,omitempty"`
 	Missing bool   `json:"missing,omitempty"` // a fetch failed: try again later
+	// Sensitive: labelled adult or graphic (by its author or a moderation
+	// service), or the label check failed. The apps hide its media until
+	// tapped.
+	Sensitive bool `json:"sensitive,omitempty"`
+}
+
+// warn are the label values whose media the apps hide until tapped:
+// Bluesky's adult and graphic labels, and the generic hide/warn ones.
+var warn = map[string]bool{
+	"porn": true, "sexual": true, "nudity": true, "graphic-media": true, "gore": true,
+	"!hide": true, "!warn": true,
+}
+
+// Warns reports whether any of the label values asks for a warning.
+func Warns(labels []string) bool {
+	for _, l := range labels {
+		if warn[l] {
+			return true
+		}
+	}
+	return false
+}
+
+// SelfLabels are the labels a record's author put on it
+// (com.atproto.label.defs#selfLabels in its "labels" field).
+func SelfLabels(record map[string]interface{}) []string {
+	l, _ := record["labels"].(map[string]interface{})
+	vals, _ := l["values"].([]interface{})
+	var out []string
+	for _, v := range vals {
+		if m, ok := v.(map[string]interface{}); ok {
+			if s, _ := m["val"].(string); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
 }
 
 // Empty reports whether there's nothing to show.
@@ -106,7 +144,7 @@ func blob(did string, n, parent map[string]interface{}) (Item, bool) {
 			Full:  fmt.Sprintf("%s/feed_fullsize/plain/%s/%s@jpeg", CDN, did, cid),
 		}
 	case strings.HasPrefix(mime, "video/"):
-		item = Item{Kind: "video"}
+		item = Item{Kind: "video", cid: cid}
 	default:
 		return Item{}, false
 	}
@@ -166,6 +204,14 @@ func ParseVia(s string) (Via, error) {
 	return Via{Source: src, Follow: follow}, nil
 }
 
+// VideoThumb is the poster Bluesky's video service makes for a video it
+// processed: only videos posted through Bluesky have one.
+const VideoThumb = "https://video.bsky.app/watch/%s/%s/thumbnail.jpg"
+
+// Labels returns the labels a moderation service put on a record (nil
+// when it has none, or none it would know of).
+type Labels func(ctx context.Context, uri string) ([]string, error)
+
 // Fetch gets a record by at-uri: nil, nil when it's gone.
 type Fetch func(ctx context.Context, uri string) (map[string]interface{}, error)
 
@@ -179,6 +225,7 @@ type Details struct {
 	Backlinks Backlinks      // nil: no mediaVia
 	Via       map[string]Via // by collection
 	MaxVia    int            // links followed per record (default 10)
+	Labels    Labels         // nil: self-labels only
 }
 
 // Side fetches uri and finds its text and media.
@@ -198,6 +245,13 @@ func (d *Details) Side(ctx context.Context, uri string) Side {
 	}
 	s.Text = Text(rec)
 	items := Find(did, rec)
+	if strings.HasPrefix(col, "app.bsky.") {
+		for i := range items {
+			if items[i].Kind == "video" && items[i].Thumb == "" && items[i].cid != "" {
+				items[i].Thumb = fmt.Sprintf(VideoThumb, did, items[i].cid)
+			}
+		}
+	}
 	count := len(items)
 	if via, ok := d.Via[col]; ok && d.Backlinks != nil {
 		more, total, err := d.via(ctx, uri, via)
@@ -211,6 +265,19 @@ func (d *Details) Side(ctx context.Context, uri string) Side {
 		items = items[:Shown]
 	}
 	s.Media, s.Count = items, count
+	if len(items) > 0 {
+		s.Sensitive = Warns(SelfLabels(rec))
+		if !s.Sensitive && d.Labels != nil {
+			labels, err := d.Labels(ctx, uri)
+			if err != nil {
+				// Unchecked: hide the media rather than risk it, and don't
+				// cache this answer.
+				s.Sensitive, s.Missing = true, true
+			} else {
+				s.Sensitive = Warns(labels)
+			}
+		}
+	}
 	return s
 }
 

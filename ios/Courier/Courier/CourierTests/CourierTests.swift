@@ -75,6 +75,9 @@ struct CourierTests {
         #expect(d.theirs?.items.first?.aspectRatio?.value == 0.75)
         #expect(d.theirs?.items.last?.isVideo == true)
         #expect(d.subject?.missing == true)
+        #expect(d.theirs?.sensitive == nil)
+        let hidden = try JSONDecoder().decode(DetailSide.self, from: Data(#"{"uri":"at://x/y/z","sensitive":true}"#.utf8))
+        #expect(hidden.sensitive == true)
         #expect(d.subject?.items.isEmpty == true)
         #expect(d.subject?.more == 0)
         // Nothing worth showing: both sides left out.

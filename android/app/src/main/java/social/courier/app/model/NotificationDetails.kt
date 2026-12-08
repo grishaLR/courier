@@ -21,6 +21,8 @@ data class DetailSide(
     val mediaCount: Int? = null,
     /** A fetch failed on the server: worth trying again later. */
     val missing: Boolean? = null,
+    /** Labelled adult or graphic (or not checked): media hidden until tapped. */
+    val sensitive: Boolean? = null,
 ) {
     val items: List<MediaItem> get() = media.orEmpty()
     /** Shown beyond the tiles ("+N"). */

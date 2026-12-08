@@ -8,6 +8,8 @@ struct NotificationDetailsView: View {
     let details: NotificationDetails
     var onOpenImage: (MediaItem) -> Void = { _ in }
     var onOpenVideo: () -> Void = {}
+    /// Sides whose sensitive media the person chose to see.
+    @State private var revealed: Set<String> = []
 
     private var bothHaveMedia: Bool {
         !(details.theirs?.items.isEmpty ?? true) && !(details.subject?.items.isEmpty ?? true)
@@ -60,9 +62,43 @@ struct NotificationDetailsView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Color("SecondaryText"))
                 }
-                MediaGrid(items: side.items, more: side.more, onOpenImage: onOpenImage, onOpenVideo: onOpenVideo)
+                if side.sensitive == true && !revealed.contains(side.uri) {
+                    SensitiveCover(count: side.mediaCount ?? side.items.count) {
+                        withAnimation(.easeInOut(duration: 0.2)) { _ = revealed.insert(side.uri) }
+                    }
+                } else {
+                    MediaGrid(items: side.items, more: side.more, onOpenImage: onOpenImage, onOpenVideo: onOpenVideo)
+                }
             }
         }
+    }
+}
+
+/// Stands in for media labelled adult or graphic: nothing is loaded until
+/// the person taps to see it.
+struct SensitiveCover: View {
+    let count: Int
+    let onShow: () -> Void
+
+    var body: some View {
+        Button(action: onShow) {
+            VStack(spacing: 6) {
+                Image(systemName: "eye.slash")
+                    .font(.title3)
+                Text("Sensitive content")
+                    .font(.footnote.weight(.semibold))
+                Text(count == 1 ? "Labelled adult or graphic. Tap to show." : "\(count) items labelled adult or graphic. Tap to show.")
+                    .font(.caption2)
+                    .multilineTextAlignment(.center)
+            }
+            .foregroundStyle(Color("SecondaryText"))
+            .frame(maxWidth: .infinity, minHeight: 120)
+            .padding(.horizontal, 12)
+            .background(Color("SecondaryText").opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Sensitive content. Tap to show.")
     }
 }
 
@@ -96,10 +132,15 @@ struct MediaGrid: View {
             ZStack {
                 Rectangle().fill(Color("SecondaryText").opacity(0.15))
                 if let thumb = item.thumb, let url = URL(string: thumb) {
-                    AsyncImage(url: url) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        ProgressView().controlSize(.small)
+                    AsyncImage(url: url) { phase in
+                        switch phase {
+                        case .success(let image):
+                            image.resizable().scaledToFill()
+                        case .failure:
+                            Color.clear // the tile's own background
+                        default:
+                            ProgressView().controlSize(.small)
+                        }
                     }
                 }
                 if item.isVideo {

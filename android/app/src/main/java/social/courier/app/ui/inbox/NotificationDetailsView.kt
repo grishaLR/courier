@@ -6,6 +6,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -86,8 +91,43 @@ private fun Side(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            MediaGrid(side.items, side.more, onOpenImage, onOpenVideo)
+            // Nothing is loaded until the person taps to see it.
+            var revealed by remember(side.uri) { mutableStateOf(false) }
+            if (side.sensitive == true && !revealed) {
+                SensitiveCover(side.mediaCount ?: side.items.size) { revealed = true }
+            } else {
+                MediaGrid(side.items, side.more, onOpenImage, onOpenVideo)
+            }
         }
+    }
+}
+
+/** Stands in for media labelled adult or graphic. */
+@Composable
+private fun SensitiveCover(count: Int, onShow: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 120.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClickLabel = "Show sensitive content", onClick = onShow)
+            .padding(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(Icons.Default.VisibilityOff, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Sensitive content",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            if (count == 1) "Labelled adult or graphic. Tap to show." else "$count items labelled adult or graphic. Tap to show.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

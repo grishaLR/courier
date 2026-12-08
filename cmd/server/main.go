@@ -1366,7 +1366,7 @@ func main() {
 		r.With(httprate.Limit(60, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
 			return handlers.AuthedDID(r), nil
 		}))).Post("/notifications/details", detailsHandler(detailsDeps{
-			reg: reg, rdb: rdb, details: newDetails(linkResolver.FetchRecordErr, backlinks),
+			reg: reg, rdb: rdb, details: newDetails(linkResolver.FetchRecordErr, backlinks, appViewLabels(services, bskyAPIURL)),
 		}))
 		if catchups != nil {
 			r.Get("/catchup", catchups.handler)

@@ -18,6 +18,9 @@ struct DetailSide: Codable, Equatable {
     var mediaCount: Int? = nil
     /// A fetch failed on the server: worth trying again later.
     var missing: Bool? = nil
+    /// Labelled adult or graphic (or not checked): its media stays hidden
+    /// until tapped.
+    var sensitive: Bool? = nil
 
     var items: [MediaItem] { media ?? [] }
     /// Shown beyond the tiles ("+N").
