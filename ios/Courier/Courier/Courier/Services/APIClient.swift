@@ -132,6 +132,15 @@ actor APIClient {
         return try JSONDecoder().decode(CourierNotification.self, from: data)
     }
 
+    /// "See more": the full text and media of a notification's records.
+    func notificationDetails(uri: String) async throws -> NotificationDetails {
+        var req = try makeRequest("/notifications/details", method: "POST")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["uri": uri])
+        let (data, response) = try await session.data(for: req)
+        try checkResponse(response)
+        return try JSONDecoder().decode(NotificationDetails.self, from: data)
+    }
+
     // MARK: - Missed activity
 
     /// Recent stretches Courier wasn't listening, and what catch-up found.

@@ -17,6 +17,11 @@ struct InboxView: View {
     @State private var checkingCatchup = false
     @State private var catchupNote: String?
     @State private var showAllNotices = false
+    @State private var expandedRows: Set<String> = [] // notification ids
+    @State private var rowDetails: [String: NotificationDetails] = [:] // by uri
+    @State private var loadingMore: Set<String> = [] // uris
+    @State private var refetchDetails: Set<String> = [] // uris whose fetch partly failed
+    @State private var viewerItem: MediaItem?
     @State private var loadingAllDetails = false
 
     /// Unique app names from current notifications for filter tabs
@@ -78,19 +83,15 @@ struct InboxView: View {
                                     notification: notif,
                                     loadingDetails: loadingDetails.contains(notif.uri),
                                     detailsUnavailable: detailsUnavailable.contains(notif.uri),
-                                    onLoadDetails: { Task { await loadDetails(notif) } }
+                                    onLoadDetails: { Task { await loadDetails(notif) } },
+                                    expanded: expandedRows.contains(notif.id),
+                                    details: rowDetails[notif.uri],
+                                    loadingMore: loadingMore.contains(notif.uri),
+                                    onToggleMore: { Task { await toggleMore(notif) } },
+                                    onOpenImage: { viewerItem = $0 },
+                                    onOpenVideo: { open(notif) }
                                 )
-                                    .onTapGesture {
-                                        if let deepLink = notif.deepLink, let url = URL(string: deepLink) {
-                                            UIApplication.shared.open(url)
-                                        } else {
-                                            let linkURI = notif.subjectUri ?? notif.uri
-                                            DeepLinkHandler.open(atURI: linkURI)
-                                        }
-                                        if notif.type == .generic && notif.appName == nil {
-                                            suggestionCollection = notif.collection
-                                        }
-                                    }
+                                    .onTapGesture { open(notif) }
                                     .listRowBackground(Color("BackgroundColor"))
                             }
                             .onDelete { indexSet in
@@ -110,6 +111,9 @@ struct InboxView: View {
                         .scrollContentBackground(.hidden)
                         .refreshable {
                             await loadNotifications()
+                        }
+                        .fullScreenCover(item: $viewerItem) { item in
+                            ImageViewer(item: item)
                         }
                     }
                 }
@@ -176,6 +180,50 @@ struct InboxView: View {
                     AppSuggestionSheet(collection: collection)
                 }
             }
+        }
+    }
+
+    // MARK: See more
+
+    /// Opens what the notification is about, in its app.
+    private func open(_ notif: CourierNotification) {
+        if let deepLink = notif.deepLink, let url = URL(string: deepLink) {
+            UIApplication.shared.open(url)
+        } else {
+            let linkURI = notif.subjectUri ?? notif.uri
+            DeepLinkHandler.open(atURI: linkURI)
+        }
+        if notif.type == .generic && notif.appName == nil {
+            suggestionCollection = notif.collection
+        }
+    }
+
+    /// Expands or collapses a row, fetching its details the first time.
+    /// A failed fetch isn't kept, so the next expand tries again.
+    private func toggleMore(_ notif: CourierNotification) async {
+        if expandedRows.contains(notif.id) {
+            withAnimation(.easeInOut(duration: 0.2)) { _ = expandedRows.remove(notif.id) }
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.2)) { _ = expandedRows.insert(notif.id) }
+        guard rowDetails[notif.uri] == nil || refetchDetails.contains(notif.uri),
+              !loadingMore.contains(notif.uri) else { return }
+        loadingMore.insert(notif.uri)
+        defer { loadingMore.remove(notif.uri) }
+        do {
+            let details = try await APIClient.shared.notificationDetails(uri: notif.uri)
+            let missing = details.theirs?.missing == true || details.subject?.missing == true
+            withAnimation(.easeInOut(duration: 0.2)) { rowDetails[notif.uri] = details }
+            if missing { refetchDetails.insert(notif.uri) } else { refetchDetails.remove(notif.uri) }
+        } catch APIError.httpError(404) {
+            // An older server, or a notification it no longer keeps: show
+            // the row's own text in full.
+            rowDetails[notif.uri] = NotificationDetails()
+            refetchDetails.remove(notif.uri)
+        } catch {
+            print("details error: \(error)")
+            if rowDetails[notif.uri] == nil { rowDetails[notif.uri] = NotificationDetails() }
+            refetchDetails.insert(notif.uri)
         }
     }
 
@@ -382,6 +430,17 @@ struct NotificationRow: View {
     var loadingDetails = false
     var detailsUnavailable = false
     var onLoadDetails: () -> Void = {}
+    var expanded = false
+    var details: NotificationDetails? = nil
+    var loadingMore = false
+    var onToggleMore: () -> Void = {}
+    var onOpenImage: (MediaItem) -> Void = { _ in }
+    var onOpenVideo: () -> Void = {}
+
+    /// Follows have nothing more to show.
+    private var canExpand: Bool { notification.type != .follow }
+    /// The expanded part replaces the one-line previews.
+    private var showingDetails: Bool { expanded && details != nil }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -420,7 +479,7 @@ struct NotificationRow: View {
                     .font(.subheadline)
                     .lineLimit(2)
 
-                if let preview = notification.subjectText, !preview.isEmpty {
+                if !showingDetails, let preview = notification.subjectText, !preview.isEmpty {
                     Text(preview)
                         .font(.caption)
                         .foregroundStyle(Color("SecondaryText"))
@@ -428,11 +487,22 @@ struct NotificationRow: View {
                 }
 
                 // What their words answered, marked as such (as in the push).
-                if let context = notification.contextText, !context.isEmpty {
+                if !showingDetails, let context = notification.contextText, !context.isEmpty {
                     Text("↳ " + context)
                         .font(.caption2)
                         .foregroundStyle(Color("SecondaryText").opacity(0.8))
                         .lineLimit(1)
+                }
+
+                if showingDetails, let details {
+                    NotificationDetailsView(
+                        notification: notification,
+                        details: details,
+                        onOpenImage: onOpenImage,
+                        onOpenVideo: onOpenVideo
+                    )
+                    .padding(.top, 4)
+                    .transition(.opacity)
                 }
 
                 // A service was down when this arrived: offer to fetch
@@ -463,6 +533,29 @@ struct NotificationRow: View {
                             .font(.caption2)
                             .foregroundStyle(Color("SecondaryText"))
                     }
+                }
+
+                // Its own wide, tall target: expanding never opens the post.
+                if canExpand {
+                    Button(action: onToggleMore) {
+                        HStack(spacing: 4) {
+                            Text(expanded ? "show less" : "see more")
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                .font(.caption2.weight(.semibold))
+                            if loadingMore {
+                                ProgressView().controlSize(.mini).padding(.leading, 4)
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    // A 44pt target that takes ~26pt of the row: tight rows,
+                    // easy to hit.
+                    .padding(.vertical, -9)
+                    .accessibilityLabel(expanded ? "Show less" : "See more")
                 }
             }
 

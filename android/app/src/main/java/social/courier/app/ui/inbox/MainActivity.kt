@@ -54,6 +54,10 @@ import social.courier.app.api.ConnectableApp
 import social.courier.app.api.CatchupWindow
 import social.courier.app.api.HydrateRequest
 import social.courier.app.ui.status.CatchupDismissals
+import social.courier.app.model.MediaItem
+import social.courier.app.model.NotificationDetails
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import social.courier.app.ui.status.MissedActivityBanner
 import social.courier.app.ui.status.MissingDetailsBanner
 import social.courier.app.ui.status.NoticeArea
@@ -541,6 +545,41 @@ class MainActivity : ComponentActivity() {
         val unreachable by StatusMonitor.unreachable.collectAsState()
         val fresh by StatusMonitor.fresh.collectAsState()
         var selectedFilter by remember { mutableStateOf<String?>(null) }
+        // "See more": which rows are open, what each showed, and which to
+        // fetch again (a side failed). Kept here, so refreshes keep them.
+        var expandedRows by remember { mutableStateOf(setOf<String>()) }
+        var rowDetails by remember { mutableStateOf(mapOf<String, NotificationDetails>()) }
+        var loadingMore by remember { mutableStateOf(setOf<String>()) }
+        var refetchDetails by remember { mutableStateOf(setOf<String>()) }
+        var viewerItem by remember { mutableStateOf<MediaItem?>(null) }
+        val detailsScope = rememberCoroutineScope()
+        val toggleMore: (CourierNotification) -> Unit = { notif ->
+            val id = notif.uri + notif.createdAt
+            if (id in expandedRows) {
+                expandedRows = expandedRows - id
+            } else {
+                expandedRows = expandedRows + id
+                val fetch = (rowDetails[notif.uri] == null || notif.uri in refetchDetails) && notif.uri !in loadingMore
+                if (fetch) detailsScope.launch {
+                    loadingMore = loadingMore + notif.uri
+                    try {
+                        val d = ApiClient.api.notificationDetails("Bearer ${authManager.sessionToken}", HydrateRequest(notif.uri))
+                        rowDetails = rowDetails + (notif.uri to d)
+                        refetchDetails = if (d.partlyMissing) refetchDetails + notif.uri else refetchDetails - notif.uri
+                    } catch (e: retrofit2.HttpException) {
+                        // 404: an older server, or a notification it no longer
+                        // keeps: show the row's own text in full.
+                        if (rowDetails[notif.uri] == null) rowDetails = rowDetails + (notif.uri to NotificationDetails())
+                        refetchDetails = if (e.code() == 404) refetchDetails - notif.uri else refetchDetails + notif.uri
+                    } catch (_: Exception) {
+                        if (rowDetails[notif.uri] == null) rowDetails = rowDetails + (notif.uri to NotificationDetails())
+                        refetchDetails = refetchDetails + notif.uri
+                    }
+                    loadingMore = loadingMore - notif.uri
+                }
+            }
+        }
+        viewerItem?.let { item -> ImageViewer(item) { viewerItem = null } }
 
         val filters = remember(notifications) {
             notifications.mapNotNull { it.resolvedAppName }.distinct()
@@ -621,14 +660,23 @@ class MainActivity : ComponentActivity() {
                     }
                 } else LazyColumn(Modifier.fillMaxSize()) {
                     items(filtered, key = { it.uri + it.createdAt }) { notif ->
+                        val openPost = {
+                            notif.deepLink?.let { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
+                            Unit
+                        }
                         NotificationRow(
                             notif,
                             loadingDetails = notif.uri in loadingDetails,
                             detailsUnavailable = notif.uri in detailsUnavailable,
                             onLoadDetails = { onLoadDetails(notif) },
-                        ) {
-                            notif.deepLink?.let { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
-                        }
+                            expanded = (notif.uri + notif.createdAt) in expandedRows,
+                            details = rowDetails[notif.uri],
+                            loadingMore = notif.uri in loadingMore,
+                            onToggleMore = { toggleMore(notif) },
+                            onOpenImage = { viewerItem = it },
+                            onOpenVideo = openPost,
+                            onClick = openPost,
+                        )
                         HorizontalDivider(modifier = Modifier.padding(start = 72.dp))
                     }
                 }
@@ -642,8 +690,16 @@ class MainActivity : ComponentActivity() {
         loadingDetails: Boolean = false,
         detailsUnavailable: Boolean = false,
         onLoadDetails: () -> Unit = {},
+        expanded: Boolean = false,
+        details: NotificationDetails? = null,
+        loadingMore: Boolean = false,
+        onToggleMore: () -> Unit = {},
+        onOpenImage: (MediaItem) -> Unit = {},
+        onOpenVideo: () -> Unit = {},
         onClick: () -> Unit,
     ) {
+        // The expanded part replaces the one-line previews.
+        val showingDetails = expanded && details != null
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -703,7 +759,7 @@ class MainActivity : ComponentActivity() {
                         lineHeight = 18.sp,
                     )
                 }
-                if (!notification.subjectText.isNullOrBlank()) {
+                if (!showingDetails && !notification.subjectText.isNullOrBlank()) {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         notification.subjectText,
@@ -713,7 +769,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 // What their words answered, marked as such (as in the push).
-                if (!notification.contextText.isNullOrBlank()) {
+                if (!showingDetails && !notification.contextText.isNullOrBlank()) {
                     Text(
                         "↳ ${notification.contextText}",
                         style = MaterialTheme.typography.labelSmall,
@@ -721,6 +777,9 @@ class MainActivity : ComponentActivity() {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (showingDetails && details != null) {
+                    NotificationDetailsView(notification, details, onOpenImage, onOpenVideo)
                 }
                 if (notification.missed == true) {
                     Text(
@@ -749,6 +808,33 @@ class MainActivity : ComponentActivity() {
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                }
+                // Its own wide target: expanding never opens the post.
+                if (notification.type != NotificationType.FOLLOW) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable(onClickLabel = if (expanded) "Show less" else "See more", onClick = onToggleMore),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (expanded) "show less" else "see more",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Icon(
+                            if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        if (loadingMore) {
+                            Spacer(Modifier.width(6.dp))
+                            CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                        }
                     }
                 }
             }

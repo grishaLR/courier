@@ -142,6 +142,13 @@ interface CourierApi {
     @POST("catchup")
     suspend fun runCatchup(@Header("Authorization") bearer: String): CatchupResponse
 
+    /** "See more": the full text and media of a notification's records. */
+    @POST("notifications/details")
+    suspend fun notificationDetails(
+        @Header("Authorization") bearer: String,
+        @Body body: HydrateRequest
+    ): social.courier.app.model.NotificationDetails
+
     /** Fills in details a service failed to give; returns the notification. */
     @POST("notifications/hydrate")
     suspend fun hydrateNotification(

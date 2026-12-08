@@ -65,4 +65,28 @@ struct CourierTests {
         let older = try JSONDecoder().decode(CatchupResponse.self, from: Data(#"{"windows":[]}"#.utf8))
         #expect(older.checking == nil)
     }
+
+    @Test func decodesDetails() throws {
+        let json = #"{"theirs":{"uri":"at://did:plc:them/app.bsky.feed.post/r","text":"look","media":[{"kind":"image","thumb":"t","full":"f","alt":"a cat","aspectRatio":{"width":3,"height":4}},{"kind":"video"}],"mediaCount":6},"subject":{"uri":"at://did:plc:me/app.bsky.feed.post/p","missing":true}}"#
+        let d = try JSONDecoder().decode(NotificationDetails.self, from: Data(json.utf8))
+        #expect(d.theirs?.text == "look")
+        #expect(d.theirs?.items.count == 2)
+        #expect(d.theirs?.more == 4)
+        #expect(d.theirs?.items.first?.aspectRatio?.value == 0.75)
+        #expect(d.theirs?.items.last?.isVideo == true)
+        #expect(d.subject?.missing == true)
+        #expect(d.subject?.items.isEmpty == true)
+        #expect(d.subject?.more == 0)
+        // Nothing worth showing: both sides left out.
+        #expect(try JSONDecoder().decode(NotificationDetails.self, from: Data("{}".utf8)).isEmpty)
+    }
+
+    /// Open rows are kept by id; a refresh hands back new copies (here with
+    /// a refilled preview), which must keep the same id to stay open.
+    @Test func expandedRowSurvivesRefresh() throws {
+        let before = try notification("{\(base)}")
+        let after = try notification("{\(base),\"subjectText\":\"filled in\"}")
+        let expanded: Set<String> = [before.id]
+        #expect(expanded.contains(after.id))
+    }
 }
