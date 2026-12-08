@@ -30,6 +30,7 @@ import (
 	"github.com/grishalr/courier-social/internal/auth"
 	"github.com/grishalr/courier-social/internal/blocks"
 	"github.com/grishalr/courier-social/internal/bskynotif"
+	"github.com/grishalr/courier-social/internal/catchup"
 	"github.com/grishalr/courier-social/internal/classifier"
 	"github.com/grishalr/courier-social/internal/counts"
 	"github.com/grishalr/courier-social/internal/failover"
@@ -356,6 +357,35 @@ func main() {
 	}
 
 	// Shared notification processing — used by both Spacedust and Jetstream
+	// wanted runs the checks a notification passes before it's stored:
+	// moderation, the user's blocks, their preferences and app settings.
+	wanted := func(notif *classifier.Notification) (*registry.User, bool) {
+		did := notif.ForDID
+		if !mod.Check(context.Background(), notif.FromDID) {
+			log.Printf("🔍 mod: blocked %s from %s", notif.Type, notif.FromDID)
+			return nil, false
+		}
+		if blockStore.Blocked(context.Background(), did, notif.FromDID) {
+			log.Printf("🔍 block: %s blocked %s", did, notif.FromDID)
+			return nil, false
+		}
+		user, err := reg.GetUser(context.Background(), did)
+		if err != nil {
+			log.Printf("🔍 no user for %s: %v", did, err)
+			return nil, false
+		}
+		if !wantsNotification(user.Preferences, notif.Type) {
+			log.Printf("🔍 pref: user %s doesn't want %s", did, notif.Type)
+			return nil, false
+		}
+		// Check per-app preferences
+		if !reg.IsAppEnabled(context.Background(), did, notif.Collection) {
+			log.Printf("🔍 app: user %s has %s disabled", did, notif.Collection)
+			return nil, false
+		}
+		return user, true
+	}
+
 	processNotification := func(notif *classifier.Notification) {
 		did := notif.ForDID
 
@@ -379,28 +409,8 @@ func main() {
 			return
 		}
 
-		// Moderation check — drop notifications from labeled bad actors
-		if !mod.Check(context.Background(), notif.FromDID) {
-			log.Printf("🔍 mod: blocked %s from %s", notif.Type, notif.FromDID)
-			return
-		}
-		if blockStore.Blocked(context.Background(), did, notif.FromDID) {
-			log.Printf("🔍 block: %s blocked %s", did, notif.FromDID)
-			return
-		}
-
-		user, err := reg.GetUser(context.Background(), did)
-		if err != nil {
-			log.Printf("🔍 no user for %s: %v", did, err)
-			return
-		}
-		if !wantsNotification(user.Preferences, notif.Type) {
-			log.Printf("🔍 pref: user %s doesn't want %s", did, notif.Type)
-			return
-		}
-		// Check per-app preferences
-		if !reg.IsAppEnabled(context.Background(), did, notif.Collection) {
-			log.Printf("🔍 app: user %s has %s disabled", did, notif.Collection)
+		user, ok := wanted(notif)
+		if !ok {
 			return
 		}
 
@@ -956,6 +966,90 @@ func main() {
 		}
 	}()
 
+	// Missed-activity catch-up: machines with a working stream move the
+	// shared clock; a stretch nobody covered becomes a window, filled into
+	// inboxes from Constellation, never pushed.
+	var catchups *catchupRunner
+	if u := env("CONSTELLATION_URL", "https://constellation.microcosm.blue"); u != "off" {
+		// Its own client: catch-up runs in the background and can wait
+		// longer for Constellation (a busy account's links take seconds)
+		// than the block check before a push, and its failures shouldn't
+		// open the breaker that check uses.
+		catchupSvc := svc.New(svc.Config{Timeouts: map[string]time.Duration{svc.Constellation: 10 * time.Second}})
+		bf := catchup.NewBackfiller(rdb, catchupSvc, u)
+		bf.Sources = map[string]bool{}
+		for _, s := range registry.SpacedustSources() {
+			bf.Sources[s] = true
+		}
+		var prefixes []string
+		for _, app := range registry.CatalogAll() {
+			prefixes = append(prefixes, app.CollectionPrefix)
+		}
+		bf.Targets = catchup.RepoTargets(catchupSvc, linkResolver.PDS, prefixes)
+		bf.Deliver = func(ctx context.Context, did string, l catchup.Link) bool {
+			notif := spacedust.ClassifyLink(&spacedust.Event{Kind: "link", Link: spacedust.Link{
+				Operation: "create", Source: l.Source, SourceRecord: l.Record, Subject: l.Target,
+			}})
+			if notif == nil || notif.FromDID == did {
+				return false
+			}
+			notif.ForDID = did
+			// Bluesky for a user with a grant: the Bluesky fetch pages
+			// back to its last fetch, with their mutes and filters.
+			if strings.HasPrefix(notif.Collection, "app.bsky.") && bskyFetcher.Handles(ctx, did) {
+				return false
+			}
+			if raw, _ := reg.FindNotification(ctx, did, notif.URI); raw != nil {
+				return false
+			}
+			// Claim it, so a replay arriving later doesn't push it.
+			if !rdb.SetNX(ctx, fmt.Sprintf("dedup:%s:%s", did, notif.URI), "1", dedupTTL).Val() {
+				return false
+			}
+			if archival(notif, time.Now()) {
+				return false
+			}
+			if _, ok := wanted(notif); !ok {
+				return false
+			}
+			ectx, cancel := context.WithTimeout(ctx, hydrateBudget)
+			e := enrichNotification(ectx, notif, nil, hyd, linkResolver, reg, nil)
+			cancel()
+			e.CreatedAt = l.Made.UTC().Format(time.RFC3339)
+			e.Missed = true
+			storeNotification(reg, did, e)
+			return true
+		}
+		catchups = &catchupRunner{rdb: rdb, reg: reg, bf: bf, now: time.Now}
+		clock := catchup.NewClock(rdb)
+		go func() {
+			lastRun := time.Now()
+			for range time.Tick(30 * time.Second) {
+				m := localHealth()
+				covered := m.Covering ||
+					(m.Spacedust != nil && m.Spacedust.Connected) ||
+					(m.Spacedust == nil && m.Jetstream != nil && m.Jetstream.Connected)
+				ran := false
+				if covered {
+					if _, ok := clock.Covered(context.Background()); ok {
+						// In the background: a long run mustn't stop this
+						// machine moving the clock (all() locks itself).
+						go catchups.all()
+						ran = true
+					}
+				}
+				// Retry what failed (Constellation down too) now and then.
+				if !ran && time.Since(lastRun) > 10*time.Minute {
+					go catchups.all()
+					ran = true
+				}
+				if ran {
+					lastRun = time.Now()
+				}
+			}
+		}()
+	}
+
 	// What /status reports, cached briefly: apps poll it to show an
 	// outage banner.
 	var statusMu sync.Mutex
@@ -1184,6 +1278,12 @@ func main() {
 		r.With(httprate.Limit(30, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
 			return handlers.AuthedDID(r), nil
 		}))).Post("/notifications/hydrate", hydrateHandler(hydrateDeps{hyd: hyd, lr: linkResolver, reg: reg}))
+		if catchups != nil {
+			r.Get("/catchup", catchups.handler)
+			r.With(httprate.Limit(3, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+				return handlers.AuthedDID(r), nil
+			}))).Post("/catchup", catchups.handler)
+		}
 		r.With(httprate.Limit(5, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
 			return handlers.AuthedDID(r), nil
 		}))).Post("/notifications/test", testPush)
@@ -1647,6 +1747,8 @@ type EnrichedNotification struct {
 	// Incomplete names details a service failed to give ("profile",
 	// "text"); see hydrate.go.
 	Incomplete []string `json:"incomplete,omitempty"`
+	// Missed marks one found by catch-up after an outage: never pushed.
+	Missed bool `json:"missed,omitempty"`
 }
 
 // enrichBudget is the most enrichment may delay a push. Whatever isn't
