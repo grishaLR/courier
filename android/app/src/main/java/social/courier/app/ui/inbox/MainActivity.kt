@@ -311,6 +311,8 @@ class MainActivity : ComponentActivity() {
         var isRefreshing by remember { mutableStateOf(false) }
         // URIs whose details are being loaded.
         var loadingDetails by remember { mutableStateOf(setOf<String>()) }
+        // URIs tried whose details are still missing.
+        var detailsUnavailable by remember { mutableStateOf(setOf<String>()) }
         var showStatus by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
 
@@ -334,7 +336,22 @@ class MainActivity : ComponentActivity() {
                             "Bearer ${authManager.sessionToken}", HydrateRequest(notif.uri),
                         )
                         notifications = notifications.map { if (it.uri == notif.uri) filled else it }
-                    } catch (_: Exception) {}
+                        // Still down: say so, or the tap looks ignored.
+                        detailsUnavailable = if (filled.isIncomplete) detailsUnavailable + notif.uri
+                        else detailsUnavailable - notif.uri
+                    } catch (e: retrofit2.HttpException) {
+                        if (e.code() == 404) {
+                            // The server no longer has it: stop offering.
+                            notifications = notifications.map {
+                                if (it.uri == notif.uri) it.copy(incomplete = null) else it
+                            }
+                            detailsUnavailable = detailsUnavailable - notif.uri
+                        } else {
+                            detailsUnavailable = detailsUnavailable + notif.uri
+                        }
+                    } catch (_: Exception) {
+                        detailsUnavailable = detailsUnavailable + notif.uri
+                    }
                     loadingDetails = loadingDetails - notif.uri
                 }
             }
@@ -420,6 +437,7 @@ class MainActivity : ComponentActivity() {
                     isRefreshing = isRefreshing,
                     onRefresh = refresh,
                     loadingDetails = loadingDetails,
+                    detailsUnavailable = detailsUnavailable,
                     onLoadDetails = loadDetails,
                 )
                 AppTab.Preferences -> PreferencesContent(padding = padding, onShowStatus = { showStatus = true })
@@ -439,6 +457,7 @@ class MainActivity : ComponentActivity() {
         isRefreshing: Boolean,
         onRefresh: () -> Unit,
         loadingDetails: Set<String>,
+        detailsUnavailable: Set<String>,
         onLoadDetails: (CourierNotification) -> Unit,
     ) {
         val status by StatusMonitor.status.collectAsState()
@@ -516,6 +535,7 @@ class MainActivity : ComponentActivity() {
                         NotificationRow(
                             notif,
                             loadingDetails = notif.uri in loadingDetails,
+                            detailsUnavailable = notif.uri in detailsUnavailable,
                             onLoadDetails = { onLoadDetails(notif) },
                         ) {
                             notif.deepLink?.let { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
@@ -531,6 +551,7 @@ class MainActivity : ComponentActivity() {
     fun NotificationRow(
         notification: CourierNotification,
         loadingDetails: Boolean = false,
+        detailsUnavailable: Boolean = false,
         onLoadDetails: () -> Unit = {},
         onClick: () -> Unit,
     ) {
@@ -614,6 +635,13 @@ class MainActivity : ComponentActivity() {
                         Text(
                             if (loadingDetails) "Loading details…" else "Load details",
                             style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                    if (detailsUnavailable && !loadingDetails) {
+                        Text(
+                            "Still unavailable. Try again later.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.Gray,
                         )
                     }
                 }

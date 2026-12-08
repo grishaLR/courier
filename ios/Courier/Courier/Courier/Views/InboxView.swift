@@ -12,6 +12,7 @@ struct InboxView: View {
     @State private var showClearConfirm = false
     @State private var selectedFilter: String? = nil // nil = "All"
     @State private var loadingDetails: Set<String> = [] // URIs being filled in
+    @State private var detailsUnavailable: Set<String> = [] // tried; still missing
 
     /// Unique app names from current notifications for filter tabs
     private var appFilters: [String] {
@@ -74,6 +75,7 @@ struct InboxView: View {
                                 NotificationRow(
                                     notification: notif,
                                     loadingDetails: loadingDetails.contains(notif.uri),
+                                    detailsUnavailable: detailsUnavailable.contains(notif.uri),
                                     onLoadDetails: { Task { await loadDetails(notif) } }
                                 )
                                     .onTapGesture {
@@ -187,8 +189,23 @@ struct InboxView: View {
                 notifications[i] = filled
                 await NotificationCache.shared.save(notifications)
             }
+            // The service is still down: say so, or the tap looks ignored.
+            if filled.isIncomplete {
+                detailsUnavailable.insert(notif.uri)
+            } else {
+                detailsUnavailable.remove(notif.uri)
+            }
+        } catch APIError.httpError(404) {
+            // The server no longer has it (it keeps 50; this cache keeps
+            // 100): nothing can fill it in, so stop offering.
+            if let i = notifications.firstIndex(where: { $0.uri == notif.uri }) {
+                notifications[i].incomplete = nil
+                await NotificationCache.shared.save(notifications)
+            }
+            detailsUnavailable.remove(notif.uri)
         } catch {
             print("loadDetails error: \(error)")
+            detailsUnavailable.insert(notif.uri)
         }
     }
 
@@ -233,6 +250,7 @@ struct FilterChip: View {
 struct NotificationRow: View {
     let notification: CourierNotification
     var loadingDetails = false
+    var detailsUnavailable = false
     var onLoadDetails: () -> Void = {}
 
     var body: some View {
@@ -295,6 +313,12 @@ struct NotificationRow: View {
                     .font(.caption.weight(.semibold))
                     .buttonStyle(.borderless) // its own tap, not the row's
                     .disabled(loadingDetails)
+
+                    if detailsUnavailable && !loadingDetails {
+                        Text("Still unavailable. Try again later.")
+                            .font(.caption2)
+                            .foregroundStyle(Color("SecondaryText"))
+                    }
                 }
             }
 
