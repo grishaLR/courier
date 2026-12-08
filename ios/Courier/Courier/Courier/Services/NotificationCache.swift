@@ -41,10 +41,14 @@ actor NotificationCache {
 
     /// Merge server notifications into cached ones, deduplicating by ID.
     func merge(existing: [CourierNotification], incoming: [CourierNotification]) -> [CourierNotification] {
-        let existingIDs = Set(existing.map { $0.id })
+        // The server's copy wins: it may have filled in details since.
+        var index = Dictionary(existing.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         var merged = existing
         for notif in incoming {
-            if !existingIDs.contains(notif.id) {
+            if let i = index[notif.id] {
+                merged[i] = notif
+            } else {
+                index[notif.id] = merged.count
                 merged.append(notif)
             }
         }

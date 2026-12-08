@@ -17,7 +17,12 @@ data class CourierNotification(
     val appName: String? = null,
     val appFavicon: String? = null,
     val createdAt: String,
+    /** Details a service failed to give ("profile", "text"); see "Load details". */
+    val incomplete: List<String>? = null,
 ) {
+    val isIncomplete: Boolean
+        get() = !incomplete.isNullOrEmpty()
+
     val displayName: String
         get() = fromName ?: fromHandle ?: fromDid
 

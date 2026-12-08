@@ -123,6 +123,15 @@ actor APIClient {
         try checkResponse(response)
     }
 
+    /// Fills in details a service failed to give; returns the notification.
+    func hydrateNotification(uri: String) async throws -> CourierNotification {
+        var req = try makeRequest("/notifications/hydrate", method: "POST")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["uri": uri])
+        let (data, response) = try await session.data(for: req)
+        try checkResponse(response)
+        return try JSONDecoder().decode(CourierNotification.self, from: data)
+    }
+
     // MARK: - Status
 
     func getStatus() async throws -> ServiceStatus {
