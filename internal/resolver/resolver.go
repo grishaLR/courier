@@ -426,6 +426,16 @@ func (r *Resolver) FetchRecordTextErr(ctx context.Context, atURI string) (string
 	return r.recordText(ctx, parsed.Collection, record), nil
 }
 
+// FetchRecordErr fetches the record at atURI (Slingshot, then its PDS): nil
+// and no error when it's gone, nil and an error when no source answered.
+func (r *Resolver) FetchRecordErr(ctx context.Context, atURI string) (map[string]interface{}, error) {
+	parsed, err := ParseATURI(atURI)
+	if err != nil {
+		return nil, nil
+	}
+	return r.fetchRecordErr(ctx, parsed)
+}
+
 // RecordText is FetchRecordText for a record already in hand (one that came
 // with the event), so nothing is fetched for it.
 func (r *Resolver) RecordText(ctx context.Context, collection string, raw json.RawMessage) string {

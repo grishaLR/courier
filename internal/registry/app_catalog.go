@@ -67,6 +67,11 @@ type CatalogApp struct {
 	// declared in sh.tangled.repo (repoDid). Records naming such a DID
 	// notify its owner. See internal/aliases.
 	AliasSources []string `json:"aliasSources,omitempty"`
+	// MediaVia says where a collection's media is when its records hold
+	// none: "source collection:path>field", records linking to it at
+	// source, each naming the media record in field (a Grain gallery's
+	// items name its photos). See internal/media.
+	MediaVia map[string]string `json:"mediaVia,omitempty"`
 	// PushConnector is set for apps whose notifications can't be read from the
 	// firehose (e.g. private data in permissioned spaces) but which deliver Web
 	// Push to an endpoint the user registers. Courier registers its own
@@ -239,6 +244,17 @@ func SpacedustSources() []string {
 	for _, src := range NotificationSources() {
 		if !strings.HasSuffix(src, ":$rkey") {
 			out = append(out, src)
+		}
+	}
+	return out
+}
+
+// MediaVia returns every app's mediaVia, by collection.
+func MediaVia() map[string]string {
+	out := map[string]string{}
+	for _, app := range CatalogAll() {
+		for col, via := range app.MediaVia {
+			out[col] = via
 		}
 	}
 	return out

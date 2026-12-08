@@ -38,6 +38,7 @@ import (
 	"github.com/grishalr/courier-social/internal/hydrator"
 	"github.com/grishalr/courier-social/internal/inbound"
 	"github.com/grishalr/courier-social/internal/jetstream"
+	"github.com/grishalr/courier-social/internal/media"
 	"github.com/grishalr/courier-social/internal/moderation"
 	"github.com/grishalr/courier-social/internal/netguard"
 	"github.com/grishalr/courier-social/internal/oauth"
@@ -1357,6 +1358,16 @@ func main() {
 		r.With(httprate.Limit(30, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
 			return handlers.AuthedDID(r), nil
 		}))).Post("/notifications/hydrate", hydrateHandler(hydrateDeps{hyd: hyd, lr: linkResolver, reg: reg}))
+		// "See more": a notification's full text and media, fetched on tap.
+		var backlinks media.Backlinks
+		if u := env("CONSTELLATION_URL", "https://constellation.microcosm.blue"); u != "off" {
+			backlinks = constellationBacklinks(services, u)
+		}
+		r.With(httprate.Limit(60, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+			return handlers.AuthedDID(r), nil
+		}))).Post("/notifications/details", detailsHandler(detailsDeps{
+			reg: reg, rdb: rdb, details: newDetails(linkResolver.FetchRecordErr, backlinks),
+		}))
 		if catchups != nil {
 			r.Get("/catchup", catchups.handler)
 			r.With(httprate.Limit(3, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {

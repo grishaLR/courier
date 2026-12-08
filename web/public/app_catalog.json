@@ -1399,7 +1399,10 @@
       "social.grain.comment:subject",
       "social.grain.graph.follow:subject",
       "social.grain.comment:replyTo"
-    ]
+    ],
+    "mediaVia": {
+      "social.grain.gallery": "social.grain.gallery.item:gallery>item"
+    }
   },
   {
     "collectionPrefix": "dev.pages.grain-social-explorer",
