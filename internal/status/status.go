@@ -56,8 +56,10 @@ type Inputs struct {
 	StandbyCovering bool
 	Jetstream       *wsloop.Health
 	// Threads is the thread stream; nil when there is none.
-	Threads  *wsloop.Health
-	Services []svc.Health
+	Threads *wsloop.Health
+	// ThreadsCovering: Jetstream is covering the thread stream.
+	ThreadsCovering bool
+	Services        []svc.Health
 }
 
 // reconnecting is how long a stream may be down before it counts as an
@@ -135,7 +137,7 @@ func Build(in Inputs) Report {
 		if !h.Connected {
 			c.Since = h.DownSince
 			switch {
-			case in.StandbyCovering:
+			case in.ThreadsCovering:
 				c.State = Degraded
 				c.Detail = fmt.Sprintf("Unreachable since %s. A backup connection to Jetstream is covering for it.", clock(h.DownSince))
 			case in.Now.Sub(h.DownSince) < reconnecting:

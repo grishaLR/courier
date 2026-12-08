@@ -466,7 +466,10 @@ func main() {
 	// A reply in someone's branch of a thread they follow. Not handed to
 	// Bluesky's notification list (it has no thread follows); a burst
 	// becomes one inbox row and one push, then a quiet summary.
-	var sendThreadSummary func(did, root string)
+	// The thread stream and its backup, set up with the other streams.
+	var threadClient *spacedust.SubjectClient
+	var threadFailover *failover.Supervisor
+	var sendThreadSummary func(did, root string, window int64)
 	deliverThread := func(notif *classifier.Notification, root string) {
 		did := notif.ForDID
 		ctx := context.Background()
@@ -485,16 +488,21 @@ func main() {
 		cancel()
 		enriched.ThreadRoot = root
 		enriched.Count = 0
+		// Stored before it's counted: any row a later reply is told to
+		// replace already exists, so a burst never leaves two rows.
+		storeNotification(reg, did, enriched)
 		burst, err := threadStore.Add(ctx, did, root, enriched.URI)
 		if err != nil {
 			log.Printf("threads: grouping %s for %s: %v", notif.URI, did, err)
 			burst = threads.Burst{N: 1}
 		}
+		if burst.N > 1 {
+			enriched.Count = burst.N
+			reg.ReplaceNotification(ctx, did, enriched.URI, enriched)
+		}
 		if burst.PrevRow != "" {
 			reg.DeleteNotification(ctx, did, burst.PrevRow)
-			enriched.Count = burst.N
 		}
-		storeNotification(reg, did, enriched)
 		threadStore.Touch(ctx, did, root)
 		log.Printf("📬 thread reply %d from %s → %s", burst.N, notif.FromDID, did)
 		notifHub.Broadcast(did, enriched)
@@ -502,14 +510,14 @@ func main() {
 			sendPush(user, enriched)
 		}
 		if burst.Summarize {
-			time.AfterFunc(burst.Wait, func() { sendThreadSummary(did, root) })
+			time.AfterFunc(burst.Wait, func() { sendThreadSummary(did, root, burst.Window) })
 		}
 	}
 	// sendThreadSummary replaces a thread's first push with how many
 	// replies its window gathered.
-	sendThreadSummary = func(did, root string) {
+	sendThreadSummary = func(did, root string, window int64) {
 		ctx := context.Background()
-		n := threadStore.Count(ctx, did, root)
+		n := threadStore.Count(ctx, did, root, window)
 		user, err := reg.GetUser(ctx, did)
 		if n < 2 || dispatcher == nil || err != nil || user.DeviceToken == "" {
 			return
@@ -533,7 +541,8 @@ func main() {
 			},
 		})
 	}
-	threadRunner := newThreadRunner(threadStore, rdb, linkResolver.FetchRecordErr, deliverThread)
+	threadRunner := newThreadRunner(threadStore, rdb, linkResolver.FetchRecordErr,
+		func(root string) bool { return threadClient != nil && threadClient.Has(root) }, deliverThread)
 
 	// Process a blog post notification with publication metadata
 	processBlogNotification := func(notif *classifier.Notification, pubInfo *subscriptions.PublicationInfo) {
@@ -791,7 +800,6 @@ func main() {
 	var sdClient *spacedust.Client
 	var jsClient *jetstream.Client
 	var sdFailover *failover.Supervisor
-	var threadClient *spacedust.SubjectClient
 
 	if useSpacedust {
 		// Spacedust for all app interactions — sources derived from catalog
@@ -821,10 +829,32 @@ func main() {
 		// Replies in threads people follow, by each thread's first post.
 		threadClient = spacedust.NewSubjectClient("spacedust-threads", spacedustURLs, []string{threadSource},
 			threadRunner.onLink, func(from, to time.Time, requested bool) {
-				if sdFailover != nil {
-					sdFailover.Gap(from, to, requested)
-				}
+				threadFailover.Gap(from, to, requested)
 			})
+		// Its own backup: Jetstream's posts only, matched against the
+		// followed threads in memory. It replays the thread stream's gaps
+		// and covers its outages without starting the main standby.
+		threadFailover = &failover.Supervisor{
+			Name:    "spacedust-threads",
+			Primary: threadClient.Health,
+			Start: func(since time.Time) (func(), func() time.Time) {
+				sctx, cancel := context.WithCancel(ctx)
+				fb := jetstream.NewClient(jetstreamURLs, nil,
+					func(e *jetstream.Event) {
+						if c := e.Commit; c != nil && c.Operation == "create" && c.Collection == "app.bsky.feed.post" {
+							threadRunner.onPost("at://"+e.Did+"/"+c.Collection+"/"+c.RKey, c.Record)
+						}
+					},
+					jetstream.WithName("jetstream-threads"),
+					jetstream.WithCollections([]string{"app.bsky.feed.post"}),
+					jetstream.WithCursor(since.UnixMicro()),
+					jetstream.WithIdleTimeout(5*time.Minute),
+				)
+				done := make(chan struct{})
+				go func() { fb.Run(sctx); close(done) }()
+				return func() { cancel(); <-done }, fb.Position
+			},
+		}
 		log.Println("event source: spacedust (bluesky interactions)")
 
 		// Jetstream handles blog posts and subscription management only.
@@ -862,11 +892,6 @@ func main() {
 						func(e *jetstream.Event) {
 							if e.Commit != nil {
 								classifyForWatched(sctx, e, true)
-								// Replies in followed threads, while the
-								// thread stream is down too.
-								if c := e.Commit; c.Operation == "create" && c.Collection == "app.bsky.feed.post" {
-									threadRunner.onPost("at://"+e.Did+"/"+c.Collection+"/"+c.RKey, c.Record)
-								}
 							}
 						},
 						jetstream.WithName("jetstream-standby"),
@@ -1115,6 +1140,7 @@ func main() {
 		if threadClient != nil {
 			h := threadClient.Health()
 			m.Threads = &h
+			m.ThreadsCovering = threadFailover.Covering()
 		}
 		return m
 	}
@@ -1254,7 +1280,7 @@ func main() {
 			}
 		}
 		in.Spacedust, in.Jetstream, in.StandbyCovering = status.Merge(machines)
-		in.Threads = status.MergeThreads(machines)
+		in.Threads, in.ThreadsCovering = status.MergeThreads(machines)
 		statusCached = status.Build(in)
 		return statusCached
 	}
@@ -1547,6 +1573,9 @@ func main() {
 	}
 	if sdFailover != nil {
 		go sdFailover.Run(15*time.Second, ctx.Done())
+	}
+	if threadFailover != nil {
+		go threadFailover.Run(15*time.Second, ctx.Done())
 	}
 
 	srv := &http.Server{Addr: ":" + port, Handler: r}

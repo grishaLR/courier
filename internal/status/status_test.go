@@ -107,7 +107,8 @@ func TestThreadStream(t *testing.T) {
 	if c := component(r, "spacedust-threads"); c.State != Down || !strings.Contains(r.Banner, "threads you follow") {
 		t.Fatalf("down: %+v %q", c, r.Banner)
 	}
-	r = Build(Inputs{Now: now, Spacedust: downFor(10 * time.Minute), Jetstream: up(), StandbyCovering: true, Threads: downFor(10 * time.Minute)})
+	r = Build(Inputs{Now: now, Spacedust: downFor(10 * time.Minute), Jetstream: up(), StandbyCovering: true,
+		Threads: downFor(10 * time.Minute), ThreadsCovering: true})
 	if c := component(r, "spacedust-threads"); c.State != Degraded {
 		t.Fatalf("covered: %+v", c)
 	}

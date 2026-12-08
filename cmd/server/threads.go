@@ -49,17 +49,22 @@ type threadRunner struct {
 	matcher *threads.Matcher
 	fetch   media.Fetch
 	deliver func(n *classifier.Notification, root string)
-	slots   chan struct{}
+	// followed reports, from memory, whether anyone follows a root: the
+	// Jetstream backup reads every post on the network, and only the few
+	// in followed threads are worth a look.
+	followed func(root string) bool
+	slots    chan struct{}
 }
 
 func newThreadRunner(store *threads.Store, rdb *redis.Client, fetch media.Fetch,
-	deliver func(*classifier.Notification, string)) *threadRunner {
+	followed func(string) bool, deliver func(*classifier.Notification, string)) *threadRunner {
 	return &threadRunner{
-		store:   store,
-		matcher: &threads.Matcher{Store: store, RDB: rdb, Fetch: threads.Fetch(fetch)},
-		fetch:   fetch,
-		deliver: deliver,
-		slots:   make(chan struct{}, threadWorkers),
+		store:    store,
+		matcher:  &threads.Matcher{Store: store, RDB: rdb, Fetch: threads.Fetch(fetch)},
+		fetch:    fetch,
+		deliver:  deliver,
+		followed: followed,
+		slots:    make(chan struct{}, threadWorkers),
 	}
 }
 
@@ -82,23 +87,26 @@ func (t *threadRunner) onLink(ev *spacedust.Event) {
 	})
 }
 
-// onPost takes a post from the Jetstream standby, which carries the
-// record: covering the thread stream while Spacedust is down.
+// onPost takes a post from the Jetstream backup, which carries the
+// record: covering the thread stream's gaps and outages. Posts outside
+// followed threads are dropped here, without touching Redis.
 func (t *threadRunner) onPost(uri string, raw json.RawMessage) {
-	var rec map[string]interface{}
-	if json.Unmarshal(raw, &rec) != nil {
+	var rec struct {
+		Reply *struct {
+			Root struct {
+				URI string `json:"uri"`
+			} `json:"root"`
+		} `json:"reply"`
+	}
+	if json.Unmarshal(raw, &rec) != nil || rec.Reply == nil || !t.followed(rec.Reply.Root.URI) {
 		return
 	}
-	p := threads.ReadPost(uri, rec)
-	if p.Root == "" {
+	var full map[string]interface{}
+	if json.Unmarshal(raw, &full) != nil {
 		return
 	}
-	t.run(func(ctx context.Context) {
-		if n, _ := t.store.Followers(ctx, p.Root); len(n) == 0 {
-			return
-		}
-		t.match(ctx, p)
-	})
+	p := threads.ReadPost(uri, full)
+	t.run(func(ctx context.Context) { t.match(ctx, p) })
 }
 
 func (t *threadRunner) match(ctx context.Context, p threads.Post) {
@@ -223,7 +231,12 @@ func (d threadDeps) routes() (follow, silence, list, getSettings, putSettings ht
 			threadError(w, http.StatusInternalServerError, "couldn't follow it")
 			return
 		}
-		f, _ := d.store.Get(r.Context(), did, root)
+		f, err := d.store.Get(r.Context(), did, root)
+		if err != nil || f == nil {
+			// Silenced or swept in between: say what's true now.
+			threadError(w, http.StatusConflict, "it was unfollowed just now; try again")
+			return
+		}
 		writeJSON(w, threadView{Follow: *f})
 	}
 	silence = func(w http.ResponseWriter, r *http.Request) {
@@ -242,9 +255,12 @@ func (d threadDeps) routes() (follow, silence, list, getSettings, putSettings ht
 				threadError(w, http.StatusBadGateway, "couldn't read that post; try again")
 				return
 			}
-			if rec != nil {
-				root = threads.RootOf(uri, rec)
+			if rec == nil {
+				// Gone, and not a thread you follow: nothing to silence.
+				threadError(w, http.StatusNotFound, "that post is gone")
+				return
 			}
+			root = threads.RootOf(uri, rec)
 		}
 		if err := d.store.Silence(r.Context(), did, root); err != nil {
 			threadError(w, http.StatusInternalServerError, "couldn't silence it")

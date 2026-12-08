@@ -79,6 +79,8 @@ func fromTS(s string) time.Time         { n, _ := strconv.ParseInt(s, 10, 64); r
 func unixString(t time.Time) string     { return strconv.FormatInt(t.Unix(), 10) }
 
 // Follow adds anchor to did's follow of root, following it if needed.
+// The cap is checked before writing, not atomically: two follows at the
+// same moment can take an account one or two past Max, which is harmless.
 // title is kept from the first follow. A thread someone silenced is
 // followed again only by hand. At the cap, a manual follow fails with
 // ErrFull and an automatic one makes room by dropping the quietest
@@ -156,21 +158,28 @@ func (s *Store) Silence(ctx context.Context, did, root string) error {
 	return s.Unfollow(ctx, did, root)
 }
 
+// unfollowScript forgets one follow and, in the same step, the root when
+// no one follows it any more: a follow arriving in between can't leave a
+// followed root off the stream.
+var unfollowScript = redis.NewScript(`
+redis.call('DEL', KEYS[1])
+redis.call('ZREM', KEYS[2], ARGV[1])
+redis.call('SREM', KEYS[3], ARGV[2])
+if redis.call('SCARD', KEYS[3]) == 0 then
+  return redis.call('SREM', KEYS[4], ARGV[1])
+end
+return 0
+`)
+
 // Unfollow forgets did's follow of root, and the root itself when no one
 // follows it any more.
 func (s *Store) Unfollow(ctx context.Context, did, root string) error {
-	pipe := s.rdb.TxPipeline()
-	pipe.Del(ctx, followKey(did, root))
-	pipe.ZRem(ctx, listKey(did), root)
-	pipe.SRem(ctx, followersKey(root), did)
-	left := pipe.SCard(ctx, followersKey(root))
-	if _, err := pipe.Exec(ctx); err != nil {
+	gone, err := unfollowScript.Run(ctx, s.rdb,
+		[]string{followKey(did, root), listKey(did), followersKey(root), RootsKey}, root, did).Int()
+	if err != nil {
 		return err
 	}
-	if left.Val() == 0 {
-		if err := s.rdb.SRem(ctx, RootsKey, root).Err(); err != nil {
-			return err
-		}
+	if gone == 1 {
 		s.rdb.Publish(ctx, Channel, "remove "+root)
 	}
 	return nil
@@ -259,11 +268,6 @@ func (s *Store) Forget(ctx context.Context, did string) error {
 		}
 	}
 	return s.rdb.Del(ctx, listKey(did), silencedKey(did), settingsKey(did)).Err()
-}
-
-// Keys lists the keys kept for did, for an account's data to be removed.
-func Keys(did string) []string {
-	return []string{listKey(did), silencedKey(did), settingsKey(did)}
 }
 
 // Sweep unfollows every thread quiet for longer than Quiet, and forgets

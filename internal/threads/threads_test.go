@@ -269,12 +269,15 @@ func TestBurst(t *testing.T) {
 	if b, _ := s.Add(ctx, "did:plc:you", rootP, "x"); b.N != 1 {
 		t.Fatalf("other person: %+v", b)
 	}
+	window := b.Window
 	mr.FastForward(Window)
-	if n := s.Count(ctx, "did:plc:me", rootP); n != 3 {
-		t.Fatalf("summary count %d", n)
-	}
-	// After the window, a new burst.
-	if b, _ := s.Add(ctx, "did:plc:me", rootP, "row4"); b.N != 1 || b.PrevRow != "" {
+	// A reply opening the next window just as this one closes doesn't
+	// touch the closing window's count, which its summary reads.
+	b, _ = s.Add(ctx, "did:plc:me", rootP, "row4")
+	if b.N != 1 || b.PrevRow != "" || b.Window == window {
 		t.Fatalf("new window: %+v", b)
+	}
+	if n := s.Count(ctx, "did:plc:me", rootP, window); n != 3 {
+		t.Fatalf("summary count %d", n)
 	}
 }

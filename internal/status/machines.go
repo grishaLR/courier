@@ -18,6 +18,8 @@ type MachineHealth struct {
 	Jetstream *wsloop.Health `json:"jetstream,omitempty"`
 	// Threads is the thread stream: replies in threads people follow.
 	Threads *wsloop.Health `json:"threads,omitempty"`
+	// ThreadsCovering: the thread stream's Jetstream backup is running.
+	ThreadsCovering bool `json:"threadsCovering,omitempty"`
 	// Covering: a Jetstream standby is running for a Spacedust outage.
 	Covering bool      `json:"covering"`
 	At       time.Time `json:"at"`
@@ -37,9 +39,13 @@ func Merge(ms []MachineHealth) (spacedust, jetstream *wsloop.Health, covering bo
 	return spacedust, jetstream, covering
 }
 
-// MergeThreads is the thread stream's state across machines, as Merge.
-func MergeThreads(ms []MachineHealth) *wsloop.Health {
-	return merge(ms, func(m MachineHealth) *wsloop.Health { return m.Threads })
+// MergeThreads is the thread stream's state across machines, as Merge,
+// and whether a machine's backup is covering it.
+func MergeThreads(ms []MachineHealth) (threads *wsloop.Health, covering bool) {
+	for _, m := range ms {
+		covering = covering || m.ThreadsCovering
+	}
+	return merge(ms, func(m MachineHealth) *wsloop.Health { return m.Threads }), covering
 }
 
 func merge(ms []MachineHealth, get func(MachineHealth) *wsloop.Health) *wsloop.Health {

@@ -133,7 +133,7 @@ func TestThreadRunner(t *testing.T) {
 	var mu sync.Mutex
 	var got []*classifier.Notification
 	var roots []string
-	run := newThreadRunner(store, rdb, fetch, func(n *classifier.Notification, root string) {
+	run := newThreadRunner(store, rdb, fetch, func(r string) bool { return r == tRoot }, func(n *classifier.Notification, root string) {
 		mu.Lock()
 		got = append(got, n)
 		roots = append(roots, root)
@@ -182,5 +182,54 @@ func TestThreadPushText(t *testing.T) {
 	}
 	if pushThread(n) != tRoot {
 		t.Fatal("pushes about a thread stack by its root")
+	}
+}
+
+// The Jetstream backup reads every post on the network: only replies in
+// followed threads go any further, decided in memory.
+func TestThreadBackupFiltersInMemory(t *testing.T) {
+	store, rdb, fetch := threadSetup(t)
+	store.Follow(context.Background(), "did:plc:me", tRoot, tMine, threads.Manual, "")
+	var mu sync.Mutex
+	var got []string
+	asked := 0
+	run := newThreadRunner(store, rdb, fetch, func(r string) bool { mu.Lock(); asked++; mu.Unlock(); return r == tRoot },
+		func(n *classifier.Notification, root string) { mu.Lock(); got = append(got, n.URI); mu.Unlock() })
+	raw := func(root, parent string) json.RawMessage {
+		b, _ := json.Marshal(map[string]interface{}{"text": "x", "reply": map[string]interface{}{
+			"root": map[string]interface{}{"uri": root}, "parent": map[string]interface{}{"uri": parent}}})
+		return b
+	}
+	run.onPost("at://did:plc:z/app.bsky.feed.post/top", json.RawMessage(`{"text":"not a reply"}`))
+	run.onPost("at://did:plc:z/app.bsky.feed.post/elsewhere", raw("at://did:plc:q/app.bsky.feed.post/other", "at://did:plc:q/app.bsky.feed.post/other"))
+	if len(run.slots) != 0 {
+		t.Fatal("unfollowed posts were handed off")
+	}
+	run.onPost(tCarol, raw(tRoot, tBob))
+	for i := 0; i < 100; i++ {
+		mu.Lock()
+		n := len(got)
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0] != tCarol || asked != 2 {
+		t.Fatalf("got %v, asked %d", got, asked)
+	}
+}
+
+func TestSilenceGonePost(t *testing.T) {
+	store, _, fetch := threadSetup(t)
+	_, silence, _, _, _ := threadDeps{store: store, fetch: fetch}.routes()
+	r := httptest.NewRequest("POST", "/threads/silence", strings.NewReader(`{"uri":"at://did:plc:x/app.bsky.feed.post/gone"}`))
+	r = r.WithContext(handlers.WithAuthedDID(r.Context(), "did:plc:me"))
+	w := httptest.NewRecorder()
+	silence(w, r)
+	if w.Code != 404 {
+		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }

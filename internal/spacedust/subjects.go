@@ -110,6 +110,13 @@ func (c *SubjectClient) SetSubjects(subjects []string) {
 	}
 }
 
+// Has reports whether subject is followed, without copying the set.
+func (c *SubjectClient) Has(subject string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.subjects[subject]
+}
+
 // Subjects returns the subjects followed, sorted.
 func (c *SubjectClient) Subjects() []string {
 	c.mu.Lock()
