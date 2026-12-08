@@ -63,7 +63,15 @@ type Config struct {
 	// up to ReadTimeout before from. It runs on the Run goroutine and must
 	// return quickly.
 	OnGap func(from, to time.Time, requested bool)
+	// OnConnect, if set, runs on every new connection before any message
+	// is read, on the Run goroutine: for a subscription that sets its
+	// filters with Send rather than in the URL.
+	OnConnect func()
 }
+
+// ErrNotConnected: Send without a connection. The next connection builds
+// its URL (and runs OnConnect) afresh, so a change isn't lost.
+var ErrNotConnected = errors.New("wsloop: not connected")
 
 // Health is a snapshot of the subscription's state.
 type Health struct {
@@ -93,6 +101,7 @@ type Loop struct {
 	// failures.
 	downRequested bool
 	pending       *time.Timer // a gathered Reconnect waiting to fire
+	writeMu       sync.Mutex  // one data write at a time
 
 	lastData atomic.Int64 // unix nanos of the last data message, 0 if none
 }
@@ -203,6 +212,20 @@ func (l *Loop) Reconnect() {
 	})
 }
 
+// Send writes a text message on the current connection.
+func (l *Loop) Send(msg []byte) error {
+	l.mu.Lock()
+	conn := l.conn
+	l.mu.Unlock()
+	if conn == nil {
+		return ErrNotConnected
+	}
+	l.writeMu.Lock()
+	defer l.writeMu.Unlock()
+	conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	return conn.WriteMessage(websocket.TextMessage, msg)
+}
+
 // Health returns a snapshot of the subscription's state.
 func (l *Loop) Health() Health {
 	l.mu.Lock()
@@ -259,6 +282,9 @@ func (l *Loop) session(ctx context.Context, base string) outcome {
 		l.mu.Unlock()
 	}()
 	log.Printf("%s: connected to %s", l.cfg.Name, base)
+	if l.cfg.OnConnect != nil {
+		l.cfg.OnConnect()
+	}
 	if l.everConnected && l.cfg.OnGap != nil && !gapFrom.IsZero() {
 		l.cfg.OnGap(gapFrom, connectedAt, gapRequested)
 	}

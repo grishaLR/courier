@@ -99,3 +99,23 @@ func TestServiceOutageShowsWithoutBanner(t *testing.T) {
 		t.Fatalf("pds %+v", c)
 	}
 }
+
+// The thread stream down only for long raises its own banner; the
+// Jetstream standby covering, or a reconnect, doesn't.
+func TestThreadStream(t *testing.T) {
+	r := Build(Inputs{Now: now, Spacedust: up(), Jetstream: up(), Threads: downFor(10 * time.Minute)})
+	if c := component(r, "spacedust-threads"); c.State != Down || !strings.Contains(r.Banner, "threads you follow") {
+		t.Fatalf("down: %+v %q", c, r.Banner)
+	}
+	r = Build(Inputs{Now: now, Spacedust: downFor(10 * time.Minute), Jetstream: up(), StandbyCovering: true, Threads: downFor(10 * time.Minute)})
+	if c := component(r, "spacedust-threads"); c.State != Degraded {
+		t.Fatalf("covered: %+v", c)
+	}
+	r = Build(Inputs{Now: now, Spacedust: up(), Jetstream: up(), Threads: downFor(time.Minute)})
+	if r.Banner != "" {
+		t.Fatalf("reconnecting: %q", r.Banner)
+	}
+	if c := component(Build(Inputs{Now: now, Spacedust: up()}), "spacedust-threads"); c.ID != "" {
+		t.Fatal("shown without a thread stream")
+	}
+}

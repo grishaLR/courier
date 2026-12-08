@@ -246,6 +246,7 @@ func (d *Dispatcher) sendWebPush(notif *Notification) *Result {
 		VAPIDPrivateKey: d.webPush.VAPIDPrivateKey,
 		TTL:             24 * 60 * 60,
 		Urgency:         webpush.UrgencyHigh,
+		Topic:           notif.Data[DataGroup],
 	})
 	if err != nil {
 		return &Result{Token: notif.Token, Err: fmt.Errorf("webpush: %w", err)}

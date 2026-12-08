@@ -50,6 +50,7 @@ import (
 	"github.com/grishalr/courier-social/internal/status"
 	"github.com/grishalr/courier-social/internal/subscriptions"
 	"github.com/grishalr/courier-social/internal/svc"
+	"github.com/grishalr/courier-social/internal/threads"
 	"github.com/grishalr/courier-social/internal/watchsync"
 )
 
@@ -101,6 +102,7 @@ func main() {
 	log.Println("redis: connected")
 
 	reg := registry.New(rdb)
+	threadStore := threads.New(rdb)
 	// One client for every outside service on the notification path: time
 	// limits, a size cap, and a breaker per service so one that's down is
 	// skipped instead of slowing every push.
@@ -322,6 +324,11 @@ func main() {
 				push.DataThread: user.DID + "|" + pushThread(enriched),
 			},
 		}
+		if enriched.ThreadRoot != "" {
+			// The thread's summary replaces this push on the phone.
+			pushNotif.Data[push.DataGroup] = threadGroup(user.DID, enriched.ThreadRoot)
+			pushNotif.Data["threadRoot"] = enriched.ThreadRoot
+		}
 		// With several accounts on the phone, say which one this is for.
 		if user.Handle != "" && reg.AccountsOnDevice(context.Background(), user.DeviceToken) > 1 {
 			pushNotif.Data["forHandle"] = user.Handle
@@ -455,6 +462,78 @@ func main() {
 		}
 		sendPush(user, enriched)
 	}
+
+	// A reply in someone's branch of a thread they follow. Not handed to
+	// Bluesky's notification list (it has no thread follows); a burst
+	// becomes one inbox row and one push, then a quiet summary.
+	var sendThreadSummary func(did, root string)
+	deliverThread := func(notif *classifier.Notification, root string) {
+		did := notif.ForDID
+		ctx := context.Background()
+		if !rdb.SetNX(ctx, fmt.Sprintf("dedup:%s:%s", did, notif.URI), "1", dedupTTL).Val() {
+			return
+		}
+		if archival(notif, time.Now()) {
+			return
+		}
+		user, ok := wanted(notif)
+		if !ok {
+			return
+		}
+		ectx, cancel := context.WithTimeout(ctx, enrichBudget)
+		enriched := enrichNotification(ectx, notif, nil, hyd, linkResolver, reg, actionCounts)
+		cancel()
+		enriched.ThreadRoot = root
+		enriched.Count = 0
+		burst, err := threadStore.Add(ctx, did, root, enriched.URI)
+		if err != nil {
+			log.Printf("threads: grouping %s for %s: %v", notif.URI, did, err)
+			burst = threads.Burst{N: 1}
+		}
+		if burst.PrevRow != "" {
+			reg.DeleteNotification(ctx, did, burst.PrevRow)
+			enriched.Count = burst.N
+		}
+		storeNotification(reg, did, enriched)
+		threadStore.Touch(ctx, did, root)
+		log.Printf("📬 thread reply %d from %s → %s", burst.N, notif.FromDID, did)
+		notifHub.Broadcast(did, enriched)
+		if burst.N == 1 && !stale(notif, time.Now()) {
+			sendPush(user, enriched)
+		}
+		if burst.Summarize {
+			time.AfterFunc(burst.Wait, func() { sendThreadSummary(did, root) })
+		}
+	}
+	// sendThreadSummary replaces a thread's first push with how many
+	// replies its window gathered.
+	sendThreadSummary = func(did, root string) {
+		ctx := context.Background()
+		n := threadStore.Count(ctx, did, root)
+		user, err := reg.GetUser(ctx, did)
+		if n < 2 || dispatcher == nil || err != nil || user.DeviceToken == "" {
+			return
+		}
+		where := "a thread you follow"
+		if f, _ := threadStore.Get(ctx, did, root); f != nil && f.Title != "" {
+			where = "“" + shorten(f.Title, 60) + "”"
+		}
+		log.Printf("📲 push: thread summary of %d for %s", n, did)
+		dispatch(user, &push.Notification{
+			Title: "In a thread you follow", Body: fmt.Sprintf("%d new replies in %s", n, where),
+			Token: user.DeviceToken, Platform: user.Platform, WebPushKeys: webPushKeys(user),
+			Category: string(classifier.Thread),
+			Data: map[string]string{
+				"type":          string(classifier.Thread),
+				"forDid":        did,
+				"threadRoot":    root,
+				push.DataThread: did + "|" + root,
+				push.DataGroup:  threadGroup(did, root),
+				push.DataQuiet:  "1",
+			},
+		})
+	}
+	threadRunner := newThreadRunner(threadStore, rdb, linkResolver.FetchRecordErr, deliverThread)
 
 	// Process a blog post notification with publication metadata
 	processBlogNotification := func(notif *classifier.Notification, pubInfo *subscriptions.PublicationInfo) {
@@ -712,6 +791,7 @@ func main() {
 	var sdClient *spacedust.Client
 	var jsClient *jetstream.Client
 	var sdFailover *failover.Supervisor
+	var threadClient *spacedust.SubjectClient
 
 	if useSpacedust {
 		// Spacedust for all app interactions — sources derived from catalog
@@ -738,6 +818,13 @@ func main() {
 			}
 		}))
 		sdClient = spacedust.NewClient(spacedustURLs, append(append([]string{}, watchedDIDs...), aliasStore.All()...), onSpacedustEvent, sdOpts...)
+		// Replies in threads people follow, by each thread's first post.
+		threadClient = spacedust.NewSubjectClient("spacedust-threads", spacedustURLs, []string{threadSource},
+			threadRunner.onLink, func(from, to time.Time, requested bool) {
+				if sdFailover != nil {
+					sdFailover.Gap(from, to, requested)
+				}
+			})
 		log.Println("event source: spacedust (bluesky interactions)")
 
 		// Jetstream handles blog posts and subscription management only.
@@ -775,6 +862,11 @@ func main() {
 						func(e *jetstream.Event) {
 							if e.Commit != nil {
 								classifyForWatched(sctx, e, true)
+								// Replies in followed threads, while the
+								// thread stream is down too.
+								if c := e.Commit; c.Operation == "create" && c.Collection == "app.bsky.feed.post" {
+									threadRunner.onPost("at://"+e.Did+"/"+c.Collection+"/"+c.RKey, c.Record)
+								}
 							}
 						},
 						jetstream.WithName("jetstream-standby"),
@@ -990,6 +1082,9 @@ func main() {
 	// (Unregister itself deletes the rest of the user's data and session.)
 	onUnregister := func(did string) {
 		removeDID(did)
+		if err := threadStore.Forget(context.Background(), did); err != nil {
+			log.Printf("threads: cleanup for %s: %v", did, err)
+		}
 		if bskyGrants != nil {
 			bskyGrants.Revoke(context.Background(), did)
 		}
@@ -1016,6 +1111,10 @@ func main() {
 		if jsClient != nil {
 			h := jsClient.Health()
 			m.Jetstream = &h
+		}
+		if threadClient != nil {
+			h := threadClient.Health()
+			m.Threads = &h
 		}
 		return m
 	}
@@ -1155,6 +1254,7 @@ func main() {
 			}
 		}
 		in.Spacedust, in.Jetstream, in.StandbyCovering = status.Merge(machines)
+		in.Threads = status.MergeThreads(machines)
 		statusCached = status.Build(in)
 		return statusCached
 	}
@@ -1363,6 +1463,18 @@ func main() {
 		if u := env("CONSTELLATION_URL", "https://constellation.microcosm.blue"); u != "off" {
 			backlinks = constellationBacklinks(services, u)
 		}
+		// Following threads.
+		follow, silence, listThreads, getThreadSettings, putThreadSettings :=
+			threadDeps{store: threadStore, fetch: linkResolver.FetchRecordErr}.routes()
+		r.With(httprate.Limit(30, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+			return handlers.AuthedDID(r), nil
+		}))).Group(func(r chi.Router) {
+			r.Post("/threads/follow", follow)
+			r.Post("/threads/silence", silence)
+		})
+		r.Get("/threads", listThreads)
+		r.Get("/threads/settings", getThreadSettings)
+		r.Put("/threads/settings", putThreadSettings)
 		r.With(httprate.Limit(60, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
 			return handlers.AuthedDID(r), nil
 		}))).Post("/notifications/details", detailsHandler(detailsDeps{
@@ -1413,6 +1525,19 @@ func main() {
 			}
 		}()
 	}
+	if threadClient != nil {
+		go syncThreadRoots(ctx, rdb, threadStore, threadClient)
+		go func() {
+			if err := threadClient.Run(ctx); err != nil && err != context.Canceled {
+				log.Printf("spacedust-threads error: %v", err)
+			}
+		}()
+	}
+	go func() {
+		for range time.Tick(threadSweepEvery) {
+			sweepThreads(rdb, threadStore)
+		}
+	}()
 	if jsClient != nil {
 		go func() {
 			if err := jsClient.Run(ctx); err != nil && err != context.Canceled {
@@ -1637,6 +1762,9 @@ func quietPush(t classifier.NotificationType) bool {
 // about the same post together, and otherwise one stack per kind per app
 // (all new followers, all of a publication's new posts).
 func pushThread(n *EnrichedNotification) string {
+	if n.ThreadRoot != "" {
+		return n.ThreadRoot
+	}
 	if n.SubjectURI != "" {
 		return n.SubjectURI
 	}
@@ -1751,6 +1879,11 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 		return "New Favorite" + titleSuffix, fmt.Sprintf("%s favorited your %s%s", who(name, n.Count), noun, preview)
 	case classifier.Reply:
 		return "New Reply" + titleSuffix, fmt.Sprintf("%s replied to you%s", name, preview)
+	case classifier.Thread:
+		if n.Count > 1 {
+			return "In a thread you follow", fmt.Sprintf("%d new replies, latest from %s%s", n.Count, name, preview)
+		}
+		return "In a thread you follow", fmt.Sprintf("%s replied in a thread you follow%s", name, preview)
 	case classifier.Repost:
 		return "Reposted" + titleSuffix, fmt.Sprintf("%s reposted your %s%s", who(name, n.Count), noun, preview)
 	case classifier.Follow:
@@ -1820,6 +1953,8 @@ func wantsNotification(prefs registry.Preferences, t classifier.NotificationType
 		return prefs.Quotes
 	case classifier.BlogPost:
 		return true // blog posts are controlled by per-blog toggles, not type preferences
+	case classifier.Thread:
+		return true // following a thread is the choice; silencing it undoes it
 	case classifier.Issue, classifier.PullRequest, classifier.RSVP, classifier.Play, classifier.Recommend, classifier.Vote, classifier.Generic:
 		return prefs.Generic
 	}
@@ -1852,6 +1987,9 @@ type EnrichedNotification struct {
 	Incomplete []string `json:"incomplete,omitempty"`
 	// Missed marks one found by catch-up after an outage: never pushed.
 	Missed bool `json:"missed,omitempty"`
+	// ThreadRoot is the followed thread a "thread" notification is in;
+	// with Count > 1 the row stands for that many replies in a row.
+	ThreadRoot string `json:"threadRoot,omitempty"`
 }
 
 // enrichBudget is the most enrichment may delay a push. Whatever isn't
@@ -1967,7 +2105,7 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 	if lr != nil {
 		linkURI := notif.URI
 		switch notif.Type {
-		case classifier.Reply, classifier.Quote, classifier.Mention, classifier.Repost, classifier.Like, classifier.Favorite:
+		case classifier.Reply, classifier.Quote, classifier.Mention, classifier.Repost, classifier.Like, classifier.Favorite, classifier.Thread:
 			// A Bluesky reply, quote or mention opens their post, which
 			// is what the push shows; the rest open what they acted on.
 			if notif.SubjectURI != "" && !theirPost(notif) {
@@ -2034,7 +2172,7 @@ func theirWords(n *classifier.Notification) bool {
 // (their own record often links only to their profile).
 func theirPost(n *classifier.Notification) bool {
 	switch n.Type {
-	case classifier.Reply, classifier.Quote, classifier.Mention:
+	case classifier.Reply, classifier.Quote, classifier.Mention, classifier.Thread:
 		return n.Collection == "app.bsky.feed.post"
 	}
 	return false
