@@ -656,8 +656,8 @@ func main() {
 			didMu.RUnlock()
 			if watched {
 				switch event.Commit.Operation {
-				case "create":
-					aliasStore.Created(context.Background(), event.Did, event.Commit.Collection, event.Commit.RKey, event.Commit.Record)
+				case "create", "update": // existing repos get their DID by an update
+					aliasStore.WrittenAsync(event.Did, event.Commit.Collection, event.Commit.RKey, event.Commit.Record)
 				case "delete":
 					aliasStore.Deleted(context.Background(), event.Did, event.Commit.Collection, event.Commit.RKey)
 				}
@@ -698,14 +698,7 @@ func main() {
 				notif.ForDID = parts[0]
 			}
 		}
-		// A link to an alias (a Tangled repo's own DID) is for its owner,
-		// about the record that declares it.
-		if owner, subject, ok := ownerOf(notif.ForDID); ok && owner != notif.ForDID {
-			if notif.SubjectURI == notif.ForDID {
-				notif.SubjectURI = subject
-			}
-			notif.ForDID = owner
-		}
+		routeToOwner(notif, ownerOf)
 		// Skip only if the actor is acting on their own content
 		if notif.FromDID == notif.ForDID {
 			log.Printf("🔍 spacedust: skipping own write from %s", notif.FromDID)
@@ -827,12 +820,16 @@ func main() {
 		}
 		sdClient.Reconnect()
 	}
-	go aliasStore.Run(ctx)
-	// Users watched before this start: load any aliases not loaded in the
-	// last day (a load already done is skipped without a PDS call).
-	for _, d := range watchedDIDs {
-		aliasStore.LoadAsync(d)
-	}
+	// Hourly (and now), reload the aliases of users not loaded in a day.
+	go aliasStore.Run(ctx, func() []string {
+		didMu.RLock()
+		defer didMu.RUnlock()
+		out := make([]string, 0, len(didSet))
+		for d := range didSet {
+			out = append(out, d)
+		}
+		return out
+	})
 
 	// HTTP API
 	// discover finds a user's blog subscriptions in the background.
@@ -2147,4 +2144,18 @@ func publicStatusCORS(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// routeToOwner points a Spacedust link to an alias (a Tangled repo's own
+// DID) at the alias's watched owner, with the record declaring it (the
+// repo) as the subject when the link named the alias itself.
+func routeToOwner(n *classifier.Notification, route func(did string) (owner, subject string, ok bool)) {
+	owner, subject, ok := route(n.ForDID)
+	if !ok || owner == n.ForDID {
+		return
+	}
+	if n.SubjectURI == n.ForDID {
+		n.SubjectURI = subject
+	}
+	n.ForDID = owner
 }
