@@ -16,6 +16,10 @@ type MachineHealth struct {
 	Machine   string         `json:"machine"`
 	Spacedust *wsloop.Health `json:"spacedust,omitempty"`
 	Jetstream *wsloop.Health `json:"jetstream,omitempty"`
+	// Threads is the thread stream: replies in threads people follow.
+	Threads *wsloop.Health `json:"threads,omitempty"`
+	// ThreadsCovering: the thread stream's Jetstream backup is running.
+	ThreadsCovering bool `json:"threadsCovering,omitempty"`
 	// Covering: a Jetstream standby is running for a Spacedust outage.
 	Covering bool      `json:"covering"`
 	At       time.Time `json:"at"`
@@ -25,28 +29,38 @@ type MachineHealth struct {
 // When it's down on all of them, it's been down since the last one lost it.
 // The standby covers only where its own Jetstream is connected.
 func Merge(ms []MachineHealth) (spacedust, jetstream *wsloop.Health, covering bool) {
-	merge := func(get func(MachineHealth) *wsloop.Health) *wsloop.Health {
-		var out *wsloop.Health
-		for _, m := range ms {
-			h := get(m)
-			switch {
-			case h == nil:
-			case h.Connected:
-				return h
-			case out == nil || h.DownSince.After(out.DownSince):
-				out = h
-			}
-		}
-		return out
-	}
-	spacedust = merge(func(m MachineHealth) *wsloop.Health { return m.Spacedust })
-	jetstream = merge(func(m MachineHealth) *wsloop.Health { return m.Jetstream })
+	spacedust = merge(ms, func(m MachineHealth) *wsloop.Health { return m.Spacedust })
+	jetstream = merge(ms, func(m MachineHealth) *wsloop.Health { return m.Jetstream })
 	for _, m := range ms {
 		if m.Covering && m.Jetstream != nil && m.Jetstream.Connected {
 			covering = true
 		}
 	}
 	return spacedust, jetstream, covering
+}
+
+// MergeThreads is the thread stream's state across machines, as Merge,
+// and whether a machine's backup is covering it.
+func MergeThreads(ms []MachineHealth) (threads *wsloop.Health, covering bool) {
+	for _, m := range ms {
+		covering = covering || m.ThreadsCovering
+	}
+	return merge(ms, func(m MachineHealth) *wsloop.Health { return m.Threads }), covering
+}
+
+func merge(ms []MachineHealth, get func(MachineHealth) *wsloop.Health) *wsloop.Health {
+	var out *wsloop.Health
+	for _, m := range ms {
+		h := get(m)
+		switch {
+		case h == nil:
+		case h.Connected:
+			return h
+		case out == nil || h.DownSince.After(out.DownSince):
+			out = h
+		}
+	}
+	return out
 }
 
 // Board shares machines' health through Redis. Each entry expires, so a

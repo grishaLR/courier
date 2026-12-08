@@ -29,6 +29,7 @@ const (
 	Vote         NotificationType = "vote"
 	Invite       NotificationType = "invite" // to an event, or onto a repo as a collaborator
 	BlogPost     NotificationType = "blogPost"
+	Thread       NotificationType = "thread" // a reply further down a thread someone follows
 	Generic      NotificationType = "generic"
 	Unknown      NotificationType = "unknown"
 )

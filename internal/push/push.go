@@ -198,6 +198,11 @@ const (
 	// noticed you (a like, a follow): it arrives without sound and without
 	// lighting the screen.
 	DataQuiet = "quiet"
+	// DataGroup names a push that later ones replace on the phone (a
+	// thread's first reply, then its summary): APNs' collapse id, Web
+	// Push's topic, and the Android app's notification id. At most 32
+	// characters of [A-Za-z0-9_-].
+	DataGroup = "group"
 )
 
 func (d *Dispatcher) sendAPNs(notif *Notification) *Result {
@@ -229,6 +234,7 @@ func (d *Dispatcher) sendAPNs(notif *Notification) *Result {
 		DeviceToken: notif.Token,
 		Topic:       d.bundleID,
 		Payload:     p,
+		CollapseID:  notif.Data[DataGroup],
 	}
 
 	client, other := d.apnsClient, d.apnsOther

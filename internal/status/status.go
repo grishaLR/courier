@@ -55,6 +55,10 @@ type Inputs struct {
 	// StandbyCovering: a Jetstream standby is covering a Spacedust outage.
 	StandbyCovering bool
 	Jetstream       *wsloop.Health
+	// Threads is the thread stream; nil when there is none.
+	Threads *wsloop.Health
+	// ThreadsCovering: Jetstream is covering the thread stream.
+	ThreadsCovering bool
 	Services        []svc.Health
 }
 
@@ -123,6 +127,28 @@ func Build(in Inputs) Report {
 			}
 		}
 		jetstreamState = c.State
+		add(c, true, msg)
+	}
+
+	if h := in.Threads; h != nil {
+		c := Component{ID: "spacedust-threads", Name: "Spacedust, threads you follow",
+			Role: "Tells Courier about replies further down the threads you follow.", State: OK}
+		msg := ""
+		if !h.Connected {
+			c.Since = h.DownSince
+			switch {
+			case in.ThreadsCovering:
+				c.State = Degraded
+				c.Detail = fmt.Sprintf("Unreachable since %s. A backup connection to Jetstream is covering for it.", clock(h.DownSince))
+			case in.Now.Sub(h.DownSince) < reconnecting:
+				c.State = Degraded
+				c.Detail = "Reconnecting."
+			default:
+				c.State = Down
+				c.Detail = fmt.Sprintf("Unreachable since %s.", clock(h.DownSince))
+				msg = "Replies in threads you follow are delayed."
+			}
+		}
 		add(c, true, msg)
 	}
 
