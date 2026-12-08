@@ -6,8 +6,8 @@ import SwiftUI
 struct NotificationDetailsView: View {
     let notification: CourierNotification
     let details: NotificationDetails
-    var onOpenImage: (MediaItem) -> Void = { _ in }
-    var onOpenVideo: () -> Void = {}
+    /// Opens the post in the person's app: Courier gives context, not a viewer.
+    var onOpenMedia: () -> Void = {}
     /// Sides whose sensitive media the person chose to see.
     @State private var revealed: Set<String> = []
 
@@ -67,7 +67,7 @@ struct NotificationDetailsView: View {
                         withAnimation(.easeInOut(duration: 0.2)) { _ = revealed.insert(side.uri) }
                     }
                 } else {
-                    MediaGrid(items: side.items, more: side.more, onOpenImage: onOpenImage, onOpenVideo: onOpenVideo)
+                    MediaGrid(items: side.items, more: side.more, onOpen: onOpenMedia)
                 }
             }
         }
@@ -102,47 +102,44 @@ struct SensitiveCover: View {
     }
 }
 
-/// One image large at its own shape; two to four as square tiles; "+N" on
-/// the last when there are more.
+/// The first image or video, large at its own shape, with "+N" when the
+/// post has more: one picture keeps the row short.
 struct MediaGrid: View {
     let items: [MediaItem]
     let more: Int
-    var onOpenImage: (MediaItem) -> Void
-    var onOpenVideo: () -> Void
+    var onOpen: () -> Void
 
     var body: some View {
-        if items.count == 1, let item = items.first {
-            tile(item, more: more)
+        if let item = items.first {
+            tile(item, more: items.count - 1 + more)
                 .aspectRatio(min(max(item.aspectRatio?.value ?? 1, 0.6), 2), contentMode: .fit)
-                .frame(maxWidth: .infinity, maxHeight: 320, alignment: .leading)
-        } else {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
-                ForEach(Array(items.enumerated()), id: \.offset) { i, item in
-                    tile(item, more: i == items.count - 1 ? more : 0)
-                        .aspectRatio(1, contentMode: .fit)
-                }
-            }
+                .frame(maxHeight: 320)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private func tile(_ item: MediaItem, more: Int) -> some View {
-        Button {
-            item.isVideo ? onOpenVideo() : onOpenImage(item)
-        } label: {
+        Button(action: onOpen) {
             ZStack {
+                // The tile takes its size from this shape alone. The photo
+                // fills it as an overlay: drawn in the ZStack, a fill image
+                // grew the tile to its own size, over the text around it.
                 Rectangle().fill(Color("SecondaryText").opacity(0.15))
-                if let thumb = item.thumb, let url = URL(string: thumb) {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFill()
-                        case .failure:
-                            Color.clear // the tile's own background
-                        default:
-                            ProgressView().controlSize(.small)
+                    .overlay {
+                        if let thumb = item.thumb, let url = URL(string: thumb) {
+                            AsyncImage(url: url) { phase in
+                                switch phase {
+                                case .success(let image):
+                                    image.resizable().scaledToFill()
+                                case .failure:
+                                    Color.clear // the tile's own background
+                                default:
+                                    ProgressView().controlSize(.small)
+                                }
+                            }
                         }
                     }
-                }
+                    .clipped()
                 if item.isVideo {
                     Image(systemName: "play.circle.fill")
                         .font(.largeTitle)
@@ -165,42 +162,5 @@ struct MediaGrid: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.isVideo ? "Video" : (item.alt?.isEmpty == false ? item.alt! : "Image"))
-    }
-}
-
-/// A full-size image and its description.
-struct ImageViewer: View {
-    let item: MediaItem
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                Spacer(minLength: 0)
-                if let full = item.full ?? item.thumb, let url = URL(string: full) {
-                    AsyncImage(url: url) { image in
-                        image.resizable().scaledToFit()
-                    } placeholder: {
-                        ProgressView()
-                    }
-                }
-                Spacer(minLength: 0)
-                if let alt = item.alt, !alt.isEmpty {
-                    Text(alt)
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.85))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-            .toolbarBackground(.black, for: .navigationBar)
-        }
     }
 }

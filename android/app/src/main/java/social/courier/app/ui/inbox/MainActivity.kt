@@ -55,7 +55,6 @@ import social.courier.app.api.CatchupWindow
 import social.courier.app.api.HydrateBatchRequest
 import social.courier.app.api.HydrateRequest
 import social.courier.app.ui.status.CatchupDismissals
-import social.courier.app.model.MediaItem
 import social.courier.app.model.NotificationDetails
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -595,7 +594,6 @@ class MainActivity : ComponentActivity() {
         var rowDetails by remember { mutableStateOf(mapOf<String, NotificationDetails>()) }
         var loadingMore by remember { mutableStateOf(setOf<String>()) }
         var refetchDetails by remember { mutableStateOf(setOf<String>()) }
-        var viewerItem by remember { mutableStateOf<MediaItem?>(null) }
         val detailsScope = rememberCoroutineScope()
         val toggleMore: (CourierNotification) -> Unit = { notif ->
             val id = notif.uri + notif.createdAt
@@ -623,7 +621,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        viewerItem?.let { item -> ImageViewer(item) { viewerItem = null } }
 
         val filters = remember(notifications) {
             notifications.mapNotNull { it.resolvedAppName }.distinct()
@@ -717,8 +714,7 @@ class MainActivity : ComponentActivity() {
                             details = rowDetails[notif.uri],
                             loadingMore = notif.uri in loadingMore,
                             onToggleMore = { toggleMore(notif) },
-                            onOpenImage = { viewerItem = it },
-                            onOpenVideo = openPost,
+                            onOpenMedia = openPost,
                             onClick = openPost,
                         )
                         HorizontalDivider(modifier = Modifier.padding(start = 72.dp))
@@ -739,8 +735,7 @@ class MainActivity : ComponentActivity() {
         details: NotificationDetails? = null,
         loadingMore: Boolean = false,
         onToggleMore: () -> Unit = {},
-        onOpenImage: (MediaItem) -> Unit = {},
-        onOpenVideo: () -> Unit = {},
+        onOpenMedia: () -> Unit = {},
         onClick: () -> Unit,
     ) {
         // The expanded part replaces the one-line previews.
@@ -824,7 +819,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 if (showingDetails && details != null) {
-                    NotificationDetailsView(notification, details, onOpenImage, onOpenVideo)
+                    NotificationDetailsView(notification, details, onOpenMedia)
                 }
                 if (notification.missed == true) {
                     Text(
