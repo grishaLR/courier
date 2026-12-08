@@ -22,7 +22,9 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun NoticeArea(notices: List<@Composable () -> Unit>) {
     if (notices.isEmpty()) return
-    var showAll by remember { mutableStateOf(false) }
+    // Folded again once there's one notice, so the next pair doesn't
+    // arrive already open.
+    var showAll by remember(notices.size < 2) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().animateContentSize()) {
         notices.first()()
         if (notices.size > 1) {

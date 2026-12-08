@@ -38,6 +38,10 @@ data class StatusResponse(val status: String)
 
 data class HydrateRequest(val uri: String)
 
+/** "Load all details": up to 30 at once. */
+data class HydrateBatchRequest(val uris: List<String>)
+data class HydrateBatch(val notifications: List<CourierNotification>?)
+
 /** A stretch Courier wasn't listening, and what catch-up found for this account. */
 data class CatchupWindow(val from: String, val to: String, val done: Boolean, val found: Int) {
     val id: String get() = "$from|$to"
@@ -141,6 +145,13 @@ interface CourierApi {
     /** Starts catch-up for this account; returns the same as getCatchup right away. */
     @POST("catchup")
     suspend fun runCatchup(@Header("Authorization") bearer: String): CatchupResponse
+
+    /** "Load all details" in one request; rows the server no longer has are left out. */
+    @POST("notifications/hydrate")
+    suspend fun hydrateNotifications(
+        @Header("Authorization") bearer: String,
+        @Body body: HydrateBatchRequest
+    ): HydrateBatch
 
     /** Fills in details a service failed to give; returns the notification. */
     @POST("notifications/hydrate")
