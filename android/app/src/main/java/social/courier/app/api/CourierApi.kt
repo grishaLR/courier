@@ -84,6 +84,9 @@ data class BlogSub(
     val enabled: Boolean,
 )
 data class BlogPrefRequest(val publicationUri: String, val enabled: Boolean)
+/** A Bluesky post's at-uri: any post in the thread to follow or silence. */
+data class ThreadUriRequest(val uri: String)
+data class SilenceResponse(val root: String)
 data class OAuthStartRequest(val handle: String, val mobile: Boolean = true, val platform: String = "android")
 data class OAuthStartResponse(val authorizationURL: String, val state: String)
 data class OAuthExchangeResponse(val sessionToken: String, val did: String)
@@ -225,4 +228,22 @@ interface CourierApi {
 
     @POST("subscriptions/blogs/refresh")
     suspend fun refreshBlogSubs(@Header("Authorization") bearer: String): List<BlogSub>
+
+    // Threads
+    /** Follows the thread uri is in, from uri: replies under it notify. 409 when at the limit. */
+    @POST("threads/follow")
+    suspend fun followThread(
+        @Header("Authorization") bearer: String,
+        @Body body: ThreadUriRequest,
+    ): social.courier.app.model.ThreadFollow
+
+    /** Stops following the thread uri is in; returns its root. */
+    @POST("threads/silence")
+    suspend fun silenceThread(
+        @Header("Authorization") bearer: String,
+        @Body body: ThreadUriRequest,
+    ): SilenceResponse
+
+    @GET("threads")
+    suspend fun listThreads(@Header("Authorization") bearer: String): social.courier.app.model.ThreadList
 }

@@ -152,6 +152,31 @@ actor APIClient {
         return try JSONDecoder().decode(HydrateBatch.self, from: data)
     }
 
+    // MARK: - Threads
+
+    /// Follows the thread uri is in, from uri: replies under it notify.
+    func followThread(uri: String) async throws -> ThreadFollow {
+        var req = try makeRequest("/threads/follow", method: "POST")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["uri": uri])
+        let (data, response) = try await session.data(for: req)
+        try checkResponse(response)
+        return try JSONDecoder().decode(ThreadFollow.self, from: data)
+    }
+
+    /// Stops following the thread uri is in; returns its root.
+    func silenceThread(uri: String) async throws -> String {
+        var req = try makeRequest("/threads/silence", method: "POST")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["uri": uri])
+        let (data, response) = try await session.data(for: req)
+        try checkResponse(response)
+        struct Silenced: Decodable { let root: String }
+        return try JSONDecoder().decode(Silenced.self, from: data).root
+    }
+
+    func listThreads() async throws -> ThreadList {
+        return try await get("/threads")
+    }
+
     // MARK: - Missed activity
 
     /// Recent stretches Courier wasn't listening, and what catch-up found.

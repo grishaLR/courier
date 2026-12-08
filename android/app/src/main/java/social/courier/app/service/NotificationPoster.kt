@@ -38,6 +38,7 @@ object NotificationPoster {
         quiet: Boolean = false,
         forHandle: String = "",
         forDid: String = "",
+        group: String = "",
     ) {
         val link = deepLink.takeIf { it.startsWith("https://") }
             ?: uri.takeIf { it.isNotEmpty() }?.let(::deepLinkFromURI)
@@ -97,7 +98,11 @@ object NotificationPoster {
         val notification = builder.build()
 
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(id, notification)
+        // A group (a thread's first reply, then its summary) is posted
+        // under its name as the tag, so the summary replaces the first push
+        // instead of joining it; a tag can't collide with an untagged id.
+        if (group.isNotEmpty()) manager.notify(group, GROUP_ID, notification)
+        else manager.notify(id, notification)
     }
 
     /**
@@ -166,6 +171,8 @@ object NotificationPoster {
     }
 
     private const val TAG = "NotificationPoster"
+    /** The id under a group's tag: one notification per group. */
+    private const val GROUP_ID = 1
     private const val MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
     private fun channelForType(type: String): String = when (type) {
@@ -175,10 +182,12 @@ object NotificationPoster {
         "repost" -> "reposts"
         "mention" -> "mentions"
         "quote" -> "quotes"
+        "thread" -> "replies"
         else -> "other"
     }
 
-    private fun deepLinkFromURI(uri: String): String {
+    /** A Bluesky web link for an at-uri (a post, or else the profile). */
+    fun deepLinkFromURI(uri: String): String {
         if (uri.startsWith("https://")) return uri
         // at:// URI → bsky.app fallback
         val stripped = uri.removePrefix("at://")

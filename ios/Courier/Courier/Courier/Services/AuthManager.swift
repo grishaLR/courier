@@ -89,6 +89,7 @@ final class AuthManager: ObservableObject {
 
     /// Makes `account` the active one (nil: signed out of everything).
     private func activate(_ account: Account?) {
+        ThreadFollows.shared.clear()
         did = account?.did
         handle = account?.handle
         sessionToken = account.flatMap { KeychainHelper.load(forKey: tokenKey($0.did)) }
