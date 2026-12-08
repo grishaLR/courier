@@ -274,10 +274,13 @@ struct InboxView: View {
         loadingDetails.formUnion(uris)
         defer { loadingDetails.subtract(uris) }
         do {
-            let filled = try await APIClient.shared.hydrateNotifications(uris: uris)
-            let byURI = Dictionary(filled.map { ($0.uri, $0) }, uniquingKeysWith: { a, _ in a })
+            let batch = try await APIClient.shared.hydrateNotifications(uris: uris)
+            let byURI = Dictionary(batch.notifications.map { ($0.uri, $0) }, uniquingKeysWith: { a, _ in a })
+            let untried = Set(batch.notReached ?? [])
             for uri in uris {
-                if let n = byURI[uri] {
+                if untried.contains(uri) {
+                    // Out of time before it was tried: still offered.
+                } else if let n = byURI[uri] {
                     if let i = notifications.firstIndex(where: { $0.uri == uri }) { notifications[i] = n }
                     if n.isIncomplete { detailsUnavailable.insert(uri) } else { detailsUnavailable.remove(uri) }
                 } else if let i = notifications.firstIndex(where: { $0.uri == uri }) {

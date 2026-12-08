@@ -396,19 +396,24 @@ class MainActivity : ComponentActivity() {
             if (uris.isNotEmpty()) scope.launch {
                 loadingDetails = loadingDetails + uris
                 try {
-                    val filled = ApiClient.api.hydrateNotifications(
+                    val batch = ApiClient.api.hydrateNotifications(
                         "Bearer ${authManager.sessionToken}", HydrateBatchRequest(uris),
-                    ).notifications.orEmpty().associateBy { it.uri }
+                    )
+                    val filled = batch.notifications.orEmpty().associateBy { it.uri }
+                    // Out of time before these were tried: left as they are,
+                    // still offered.
+                    val untried = batch.notReached.orEmpty().toSet()
                     notifications = notifications.map { n ->
                         when {
-                            n.uri !in uris -> n
+                            n.uri !in uris || n.uri in untried -> n
                             n.uri in filled -> filled.getValue(n.uri)
                             else -> n.copy(incomplete = null) // the server no longer has it
                         }
                     }
                     val still = uris.filter { filled[it]?.isIncomplete == true }
-                    detailsUnavailable = detailsUnavailable - uris.toSet() + still
-                    detailsBusy = detailsBusy - uris.toSet()
+                    val tried = uris.toSet() - untried
+                    detailsUnavailable = detailsUnavailable - tried + still
+                    detailsBusy = detailsBusy - tried
                 } catch (e: retrofit2.HttpException) {
                     if (e.code() == 429) detailsBusy = detailsBusy + uris
                     else detailsUnavailable = detailsUnavailable + uris

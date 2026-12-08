@@ -40,7 +40,11 @@ data class HydrateRequest(val uri: String)
 
 /** "Load all details": up to 30 at once. */
 data class HydrateBatchRequest(val uris: List<String>)
-data class HydrateBatch(val notifications: List<CourierNotification>?)
+data class HydrateBatch(
+    val notifications: List<CourierNotification>?,
+    /** Out of time before these were tried: still worth loading. */
+    val notReached: List<String>? = null,
+)
 
 /** A stretch Courier wasn't listening, and what catch-up found for this account. */
 data class CatchupWindow(val from: String, val to: String, val done: Boolean, val found: Int) {
