@@ -14,6 +14,8 @@ struct CourierNotification: Codable, Identifiable, Equatable {
     let appName: String?
     let appFavicon: String?
     let subjectText: String?
+    /// What a reply answered or a quote quoted, when subjectText is their words.
+    var contextText: String? = nil
     let createdAt: String
     /// Details a service failed to give ("profile", "text"); see "Load details".
     var incomplete: [String]? = nil

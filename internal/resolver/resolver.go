@@ -457,6 +457,18 @@ func (r *Resolver) recordText(ctx context.Context, collection string, record map
 // richPreview returns a formatted preview string for known collection types.
 func (r *Resolver) richPreview(ctx context.Context, collection string, record map[string]interface{}) string {
 	switch {
+	// Comments: their own words. Before issues and pulls, whose prefix
+	// they share (a comment has no title).
+	case collection == "sh.tangled.repo.issue.comment",
+		collection == "sh.tangled.repo.pull.comment",
+		collection == "sh.tangled.repo.comment", // older name
+		collection == "sh.tangled.feed.comment", // newer: one kind for issues and pulls
+		collection == "org.tangled.feed.comment":
+		return extractJSONString(record, "body")
+
+	case collection == "fyi.unravel.frontpage.comment":
+		return extractJSONString(record, "content")
+
 	// Tangled: issues with title + repo name
 	case strings.HasPrefix(collection, "sh.tangled.repo.issue"):
 		title := extractJSONString(record, "title")

@@ -55,11 +55,11 @@ func reply(record string) *classifier.Notification {
 func TestReplyShowsTheirTextFromTheEvent(t *testing.T) {
 	lr, fetches := textResolver(t)
 	e := enrichNotification(context.Background(), reply(`{"text":"great point"}`), nil, nil, lr, nil, nil)
-	if e.SubjectText != "great point" {
-		t.Fatalf("got %q", e.SubjectText)
+	if e.SubjectText != "great point" || e.ContextText != "yours" {
+		t.Fatalf("got %q, context %q", e.SubjectText, e.ContextText)
 	}
-	if fetches.Load() != 0 {
-		t.Fatalf("fetched %d records, want none", fetches.Load())
+	if fetches.Load() != 1 { // only what it replied to
+		t.Fatalf("fetched %d records, want 1", fetches.Load())
 	}
 }
 
@@ -72,7 +72,7 @@ func TestReplyFetchesTheirTextWhenNotInTheEvent(t *testing.T) {
 		t.Fatalf("got %q", e.SubjectText)
 	}
 	_, body := formatPush(e)
-	if !strings.HasSuffix(body, "replied to you\ntheirs") {
+	if !strings.HasSuffix(body, "replied to you\ntheirs\n↳ yours") {
 		t.Fatalf("body %q", body)
 	}
 }
@@ -82,9 +82,14 @@ func TestQuoteAndMentionShowTheirText(t *testing.T) {
 	for _, typ := range []classifier.NotificationType{classifier.Quote, classifier.Mention} {
 		n := reply(`{"text":"look at this"}`)
 		n.Type = typ
+		want := "\nlook at this\n↳ yours" // a quote: what they quoted
+		if typ == classifier.Mention {
+			n.SubjectURI = "did:plc:me" // the subject is you, not a post
+			want = "\nlook at this"
+		}
 		e := enrichNotification(context.Background(), n, nil, nil, lr, nil, nil)
 		e.FromName = "Alice"
-		if _, body := formatPush(e); !strings.HasSuffix(body, "\nlook at this") {
+		if _, body := formatPush(e); !strings.HasSuffix(body, want) {
 			t.Fatalf("%s: body %q", typ, body)
 		}
 	}
@@ -100,15 +105,20 @@ func TestLikeStillShowsYourPost(t *testing.T) {
 	}
 }
 
-// Other apps' comments keep showing what was commented on.
-func TestTangledCommentKeepsTheSubjectPreview(t *testing.T) {
+// Other apps' comments show their words too, with what was commented on as
+// context, and still open what was commented on.
+func TestOtherAppsCommentsShowBoth(t *testing.T) {
 	lr, _ := textResolver(t)
 	n := reply("")
 	n.Collection = "sh.tangled.repo.issue.comment"
 	n.URI = "at://did:plc:them/sh.tangled.repo.issue.comment/c1"
 	n.SubjectURI = "at://did:plc:me/sh.tangled.repo.issue/i1"
-	if e := enrichNotification(context.Background(), n, nil, nil, lr, nil, nil); e.SubjectText != "yours" {
-		t.Fatalf("got %q", e.SubjectText)
+	e := enrichNotification(context.Background(), n, nil, nil, lr, nil, nil)
+	if e.SubjectText != "theirs" || e.ContextText != "yours" {
+		t.Fatalf("got %q, context %q", e.SubjectText, e.ContextText)
+	}
+	if strings.Contains(e.DeepLink, "issue.comment") {
+		t.Fatalf("opens the comment record: %q", e.DeepLink)
 	}
 }
 
@@ -117,8 +127,11 @@ func TestTangledCommentKeepsTheSubjectPreview(t *testing.T) {
 func TestTextlessReplyIsNotFetchedAgain(t *testing.T) {
 	lr, fetches := textResolver(t)
 	e := enrichNotification(context.Background(), reply(`{"text":"","embed":{"$type":"app.bsky.embed.images"}}`), nil, nil, lr, nil, nil)
-	if e.SubjectText != "" || fetches.Load() != 0 {
+	if e.SubjectText != "" || fetches.Load() != 1 { // only the context
 		t.Fatalf("text %q, %d fetches", e.SubjectText, fetches.Load())
+	}
+	if _, body := formatPush(e); !strings.HasSuffix(body, "replied to you\n↳ yours") {
+		t.Fatalf("body %q", body)
 	}
 }
 
@@ -146,5 +159,45 @@ func TestBlueskyPostsOpenTheirPost(t *testing.T) {
 	n.Type, n.Collection, n.URI = classifier.Like, "app.bsky.feed.like", "at://did:plc:them/app.bsky.feed.like/l1"
 	if e := enrichNotification(context.Background(), n, nil, nil, lr, nil, nil); !strings.HasSuffix(e.DeepLink, "/post/p1") {
 		t.Errorf("like: deep link %q", e.DeepLink)
+	}
+}
+
+// What a comment answered, missing when the push went out, is filled in
+// later, and their words already shown are kept.
+func TestMissingContextIsRefilled(t *testing.T) {
+	var down atomic.Bool
+	down.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("repo") == "did:plc:them" {
+			json.NewEncoder(w).Encode(map[string]any{"value": map[string]any{"body": "theirs"}})
+			return
+		}
+		if down.Load() {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"value": map[string]any{"title": "yours"}})
+	}))
+	defer srv.Close()
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	lr := resolver.New(rdb, svc.New(svc.Config{HTTP: srv.Client(), FailuresToOpen: 1000}))
+	lr.SlingshotURL = srv.URL
+	// The PDS fallback asks the same fake (cached, so no PLC lookup).
+	for _, did := range []string{"did:plc:me", "did:plc:them"} {
+		rdb.Set(context.Background(), "pds:"+did, srv.URL, 0)
+	}
+
+	n := reply("")
+	n.Collection = "sh.tangled.repo.issue.comment"
+	n.URI = "at://did:plc:them/sh.tangled.repo.issue.comment/c1"
+	n.SubjectURI = "at://did:plc:me/sh.tangled.repo.issue/i1"
+	e := enrichNotification(context.Background(), n, nil, nil, lr, nil, nil)
+	if e.SubjectText != "theirs" || e.ContextText != "" || len(e.Incomplete) != 1 || e.Incomplete[0] != missingText {
+		t.Fatalf("while down: %q / %q %v", e.SubjectText, e.ContextText, e.Incomplete)
+	}
+	down.Store(false)
+	rehydrate(context.Background(), hydrateDeps{lr: lr}, e)
+	if e.SubjectText != "theirs" || e.ContextText != "yours" || len(e.Incomplete) != 0 {
+		t.Fatalf("after recovery: %q / %q %v", e.SubjectText, e.ContextText, e.Incomplete)
 	}
 }

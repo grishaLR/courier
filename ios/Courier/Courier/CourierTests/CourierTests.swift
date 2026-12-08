@@ -18,6 +18,14 @@ struct CourierTests {
         #expect(!complete.isIncomplete)
     }
 
+    /// A comment's own words, and what it answered; older servers send neither.
+    @Test func decodesContextText() throws {
+        let reply = try notification("{\(base),\"subjectText\":\"theirs\",\"contextText\":\"yours\"}")
+        #expect(reply.subjectText == "theirs")
+        #expect(reply.contextText == "yours")
+        #expect(try notification("{\(base)}").contextText == nil)
+    }
+
     /// Pull-to-refresh shows what the server filled in since.
     @Test func mergeTakesTheServersCopy() async throws {
         let stale = try notification("{\(base),\"incomplete\":[\"profile\"]}")
