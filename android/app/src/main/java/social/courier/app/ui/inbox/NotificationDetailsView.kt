@@ -131,32 +131,19 @@ private fun SensitiveCover(count: Int, onShow: () -> Unit) {
     }
 }
 
-/** One image large at its own shape; two to four as square tiles; "+N" on the last. */
+/** The first image or video, large at its own shape, with "+N" when the post has more. */
 @Composable
 fun MediaGrid(items: List<MediaItem>, more: Int, onOpenImage: (MediaItem) -> Unit, onOpenVideo: () -> Unit) {
-    if (items.size == 1) {
-        val item = items.first()
-        Tile(
-            item, more, onOpenImage, onOpenVideo,
-            // Height first: a portrait photo at full width would be taller
-            // than the cap, and forcing both drew it over the text around it.
-            // Capped, it narrows instead; a wide one still takes full width.
-            Modifier.heightIn(max = 320.dp)
-                .aspectRatio((item.aspectRatio?.value ?: 1f).coerceIn(0.6f, 2f), matchHeightConstraintsFirst = true),
-        )
-    } else {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            items.chunked(2).forEachIndexed { row, pair ->
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    pair.forEachIndexed { col, item ->
-                        val last = row * 2 + col == items.size - 1
-                        Tile(item, if (last) more else 0, onOpenImage, onOpenVideo, Modifier.weight(1f).aspectRatio(1f))
-                    }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                }
-            }
-        }
-    }
+    // Only the first, with "+N" for the rest: one picture keeps the row short.
+    val item = items.firstOrNull() ?: return
+    Tile(
+        item, items.size - 1 + more, onOpenImage, onOpenVideo,
+        // Height first: a portrait photo at full width would be taller
+        // than the cap, and forcing both drew it over the text around it.
+        // Capped, it narrows instead; a wide one still takes full width.
+        Modifier.heightIn(max = 320.dp)
+            .aspectRatio((item.aspectRatio?.value ?: 1f).coerceIn(0.6f, 2f), matchHeightConstraintsFirst = true),
+    )
 }
 
 @Composable

@@ -102,8 +102,8 @@ struct SensitiveCover: View {
     }
 }
 
-/// One image large at its own shape; two to four as square tiles; "+N" on
-/// the last when there are more.
+/// The first image or video, large at its own shape, with "+N" when the
+/// post has more: one picture keeps the row short.
 struct MediaGrid: View {
     let items: [MediaItem]
     let more: Int
@@ -111,17 +111,11 @@ struct MediaGrid: View {
     var onOpenVideo: () -> Void
 
     var body: some View {
-        if items.count == 1, let item = items.first {
-            tile(item, more: more)
+        if let item = items.first {
+            tile(item, more: items.count - 1 + more)
                 .aspectRatio(min(max(item.aspectRatio?.value ?? 1, 0.6), 2), contentMode: .fit)
-                .frame(maxWidth: .infinity, maxHeight: 320, alignment: .leading)
-        } else {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 4) {
-                ForEach(Array(items.enumerated()), id: \.offset) { i, item in
-                    tile(item, more: i == items.count - 1 ? more : 0)
-                        .aspectRatio(1, contentMode: .fit)
-                }
-            }
+                .frame(maxHeight: 320)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -130,19 +124,25 @@ struct MediaGrid: View {
             item.isVideo ? onOpenVideo() : onOpenImage(item)
         } label: {
             ZStack {
+                // The tile takes its size from this shape alone. The photo
+                // fills it as an overlay: drawn in the ZStack, a fill image
+                // grew the tile to its own size, over the text around it.
                 Rectangle().fill(Color("SecondaryText").opacity(0.15))
-                if let thumb = item.thumb, let url = URL(string: thumb) {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFill()
-                        case .failure:
-                            Color.clear // the tile's own background
-                        default:
-                            ProgressView().controlSize(.small)
+                    .overlay {
+                        if let thumb = item.thumb, let url = URL(string: thumb) {
+                            AsyncImage(url: url) { phase in
+                                switch phase {
+                                case .success(let image):
+                                    image.resizable().scaledToFill()
+                                case .failure:
+                                    Color.clear // the tile's own background
+                                default:
+                                    ProgressView().controlSize(.small)
+                                }
+                            }
                         }
                     }
-                }
+                    .clipped()
                 if item.isVideo {
                     Image(systemName: "play.circle.fill")
                         .font(.largeTitle)
