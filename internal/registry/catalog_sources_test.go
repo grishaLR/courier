@@ -9,6 +9,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/grishalr/courier-social/internal/classifier"
+	"github.com/grishalr/courier-social/internal/media"
 )
 
 // Every link source the catalog subscribes to must be a notification
@@ -79,5 +80,28 @@ func TestExtraPrefixesAreTheSameApp(t *testing.T) {
 	}
 	if reg.IsAppEnabled(ctx, "did:plc:me", "org.tangled.graph.follow") {
 		t.Fatal("Tangled is off, but its org.tangled records still notify")
+	}
+}
+
+// Every mediaVia in the catalog parses, and belongs to its app.
+func TestCatalogMediaViaIsWellFormed(t *testing.T) {
+	apps, err := LoadCatalogFromFile("../../web/public/app_catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, app := range apps {
+		for col, via := range app.MediaVia {
+			n++
+			if !strings.HasPrefix(col, app.CollectionPrefix+".") {
+				t.Errorf("%s: %s isn't one of its collections", app.AppName, col)
+			}
+			if _, err := media.ParseVia(via); err != nil {
+				t.Errorf("%s: %v", app.AppName, err)
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no mediaVia (Grain galleries need one)")
 	}
 }
