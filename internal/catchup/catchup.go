@@ -5,8 +5,13 @@
 // Every machine with a working stream (Spacedust, or the Jetstream standby
 // covering for it) moves a shared "covered until" clock forward. When the
 // clock has fallen behind by more than Gap, nothing was listening, and the
-// first machine to recover records that stretch as a window. Shorter gaps
-// are replayed from Jetstream by the failover supervisor.
+// first machine to recover records that stretch as a window.
+//
+// Gap is 5 minutes so routine recoveries aren't windows: a Spacedust
+// reconnect's gap replay, and the standby starting 2-2¼ minutes into a
+// drop, leave the clock up to ~3¼ minutes behind (with its 30s ticks)
+// though nothing was lost. The cost: every machine down at once for under
+// 5 minutes isn't caught up.
 //
 // For each window, microcosm's Constellation is asked what pointed at each
 // user (their DID: follows, mentions) and at their recent records (likes,
@@ -28,6 +33,7 @@ import (
 	"github.com/grishalr/courier-social/internal/counts"
 	"github.com/grishalr/courier-social/internal/svc"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/time/rate"
 )
 
 const (
@@ -84,7 +90,7 @@ type Clock struct {
 	Now func() time.Time
 }
 
-func NewClock(rdb *redis.Client) *Clock { return &Clock{rdb: rdb, Gap: 2 * time.Minute, Now: time.Now} }
+func NewClock(rdb *redis.Client) *Clock { return &Clock{rdb: rdb, Gap: 5 * time.Minute, Now: time.Now} }
 
 // Covered is called regularly (every 30s) by a machine whose stream is
 // working. It reports a window if one just ended.
@@ -144,9 +150,9 @@ type Backfiller struct {
 	// Sources are the links worth a notification, as Spacedust names them
 	// ("app.bsky.feed.like:subject.uri"); others are ignored.
 	Sources map[string]bool
-	// Targets lists what to ask about for a user: their DID and recent
-	// records.
-	Targets func(ctx context.Context, did string) []string
+	// Targets lists what to ask about for a user: their DID and their
+	// records from before the window ended.
+	Targets func(ctx context.Context, did string, w Window) []string
 	// Deliver stores a found link as a notification (never pushes); it
 	// reports whether it stored one.
 	Deliver func(ctx context.Context, did string, l Link) bool
@@ -156,19 +162,23 @@ type Backfiller struct {
 	// MaxStore caps what one window stores for one user: the newest are
 	// kept, so a busy outage doesn't push the whole inbox out.
 	MaxStore int
+	// Limit paces requests to Constellation (microcosm's public
+	// instance): one run can make thousands.
+	Limit *rate.Limiter
 }
 
 func NewBackfiller(rdb *redis.Client, sc *svc.Client, constellationURL string) *Backfiller {
-	return &Backfiller{rdb: rdb, sc: sc, base: strings.TrimRight(constellationURL, "/"), MaxPages: 3, MaxStore: 25}
+	return &Backfiller{rdb: rdb, sc: sc, base: strings.TrimRight(constellationURL, "/"), MaxPages: 3, MaxStore: 25,
+		Limit: rate.NewLimiter(5, 5)}
 }
 
 // User runs a window's catch-up for one user and records how many it
-// stored: the newest MaxStore links, delivered oldest first so the newest
-// ends up on top. If every target failed (Constellation unreachable),
+// stored: the newest MaxStore links, delivered oldest first. If every
+// target failed (Constellation unreachable) or the run ran out of time,
 // nothing is recorded, so it's tried again; a target that failed alone (a
 // huge account timing out) is skipped.
 func (b *Backfiller) User(ctx context.Context, did string, w Window) (int, error) {
-	targets := b.Targets(ctx, did)
+	targets := b.Targets(ctx, did, w)
 	var links []Link
 	var lastErr error
 	failed := 0
@@ -184,6 +194,9 @@ func (b *Backfiller) User(ctx context.Context, did string, w Window) (int, error
 				links = append(links, l)
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err // cut short: the targets left weren't asked
 	}
 	if failed == len(targets) && lastErr != nil {
 		return 0, lastErr
@@ -238,13 +251,23 @@ func (b *Backfiller) wanted(source string) bool {
 	return false
 }
 
+// get is GetJSON to Constellation, paced by Limit.
+func (b *Backfiller) get(ctx context.Context, u string, out any) error {
+	if b.Limit != nil {
+		if err := b.Limit.Wait(ctx); err != nil {
+			return err
+		}
+	}
+	return b.sc.GetJSON(ctx, svc.Constellation, u, out)
+}
+
 func (b *Backfiller) linksTo(ctx context.Context, target string, w Window) ([]Link, error) {
 	var all struct {
 		Links map[string]map[string]struct {
 			Records int `json:"records"`
 		} `json:"links"`
 	}
-	if err := b.sc.GetJSON(ctx, svc.Constellation, b.base+"/links/all?"+url.Values{"target": {target}}.Encode(), &all); err != nil {
+	if err := b.get(ctx, b.base+"/links/all?"+url.Values{"target": {target}}.Encode(), &all); err != nil {
 		return nil, err
 	}
 	var out []Link
@@ -290,7 +313,7 @@ func (b *Backfiller) backlinks(ctx context.Context, target, source string, w Win
 			} `json:"records"`
 			Cursor *string `json:"cursor"`
 		}
-		if err := b.sc.GetJSON(ctx, svc.Constellation, b.base+"/xrpc/blue.microcosm.links.getBacklinks?"+q.Encode(), &res); err != nil {
+		if err := b.get(ctx, b.base+"/xrpc/blue.microcosm.links.getBacklinks?"+q.Encode(), &res); err != nil {
 			return nil, err
 		}
 		newer := false
@@ -322,35 +345,52 @@ func (w Window) String() string {
 }
 
 // RepoTargets returns a Targets function: the user's DID, their last 30
-// Bluesky posts, and their last 10 records in each collection under one of
-// prefixes (other apps' namespaces). A repo that can't be read gives just
-// the DID.
-func RepoTargets(sc *svc.Client, resolvePDS func(ctx context.Context, did string) string, prefixes []string) func(context.Context, string) []string {
-	list := func(ctx context.Context, pds, did, collection string, limit int) []string {
-		var res struct {
-			Records []struct {
-				URI string `json:"uri"`
-			} `json:"records"`
-		}
-		u := pds + "/xrpc/com.atproto.repo.listRecords?" + url.Values{
-			"repo": {did}, "collection": {collection}, "limit": {strconv.Itoa(limit)},
-		}.Encode()
-		if sc.GetJSON(ctx, svc.PDS, u, &res) != nil {
-			return nil
-		}
+// Bluesky posts made before the window ended, and their last 10 such
+// records in each collection under one of prefixes (other apps'
+// namespaces). A repo that can't be read gives just the DID.
+func RepoTargets(sc *svc.Client, resolvePDS func(ctx context.Context, did string) string, prefixes []string) func(context.Context, string, Window) []string {
+	// list pages back (newest first) past records made after before, up
+	// to 5 pages.
+	list := func(ctx context.Context, pds, did, collection string, want int, before time.Time) []string {
 		var out []string
-		for _, r := range res.Records {
-			out = append(out, r.URI)
+		cursor := ""
+		for page := 0; page < 5 && len(out) < want; page++ {
+			q := url.Values{"repo": {did}, "collection": {collection}, "limit": {"100"}}
+			if cursor != "" {
+				q.Set("cursor", cursor)
+			}
+			var res struct {
+				Records []struct {
+					URI string `json:"uri"`
+				} `json:"records"`
+				Cursor string `json:"cursor"`
+			}
+			if sc.GetJSON(ctx, svc.PDS, pds+"/xrpc/com.atproto.repo.listRecords?"+q.Encode(), &res) != nil {
+				break
+			}
+			for _, r := range res.Records {
+				// Keys that aren't TIDs ("self") can't be dated: keep them.
+				if made, ok := counts.TIDTime(r.URI[strings.LastIndex(r.URI, "/")+1:]); ok && made.After(before) {
+					continue
+				}
+				if out = append(out, r.URI); len(out) == want {
+					break
+				}
+			}
+			if res.Cursor == "" || len(res.Records) == 0 {
+				break
+			}
+			cursor = res.Cursor
 		}
 		return out
 	}
-	return func(ctx context.Context, did string) []string {
+	return func(ctx context.Context, did string, w Window) []string {
 		targets := []string{did}
 		pds := strings.TrimRight(resolvePDS(ctx, did), "/")
 		if pds == "" {
 			return targets
 		}
-		targets = append(targets, list(ctx, pds, did, "app.bsky.feed.post", 30)...)
+		targets = append(targets, list(ctx, pds, did, "app.bsky.feed.post", 30, w.To)...)
 		var repo struct {
 			Collections []string `json:"collections"`
 		}
@@ -365,7 +405,7 @@ func RepoTargets(sc *svc.Client, resolvePDS func(ctx context.Context, did string
 			if n++; n > 10 {
 				break
 			}
-			targets = append(targets, list(ctx, pds, did, c, 10)...)
+			targets = append(targets, list(ctx, pds, did, c, 10, w.To)...)
 		}
 		return targets
 	}

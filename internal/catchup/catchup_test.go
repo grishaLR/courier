@@ -41,6 +41,12 @@ func TestClockRecordsAStretchNobodyCovered(t *testing.T) {
 	if _, ok := c.Covered(ctx); ok {
 		t.Fatal("window after a normal tick")
 	}
+	// A routine recovery (a reconnect's gap replay, or the standby taking
+	// over) leaves the clock a few minutes behind: not a window.
+	now = now.Add(3*time.Minute + 15*time.Second)
+	if _, ok := c.Covered(ctx); ok {
+		t.Fatal("window after a routine recovery")
+	}
 	covered := now
 	now = now.Add(10 * time.Minute) // nobody ticked
 	w, ok := c.Covered(ctx)
@@ -138,7 +144,9 @@ func TestBackfillFindsWhatPointedAtTheUserDuringTheWindow(t *testing.T) {
 		"app.bsky.graph.follow:subject": true, "app.bsky.feed.post:facets.features.did": true,
 		"app.bsky.feed.like:subject.uri": true, "app.bsky.feed.post:reply.parent.uri": true,
 	}
-	b.Targets = func(context.Context, string) []string { return []string{me, "at://" + me + "/app.bsky.feed.post/p1"} }
+	b.Targets = func(context.Context, string, Window) []string {
+		return []string{me, "at://" + me + "/app.bsky.feed.post/p1"}
+	}
 	var got []*classifier.Notification
 	b.Deliver = func(_ context.Context, did string, l Link) bool {
 		n := spacedust.ClassifyLink(&spacedust.Event{Link: spacedust.Link{Source: l.Source, SourceRecord: l.Record, Subject: l.Target}})
@@ -200,7 +208,7 @@ func TestUserKeepsTheNewestAndSkipsAFailedTarget(t *testing.T) {
 	b := NewBackfiller(rdb, svc.New(svc.Config{HTTP: srv.Client(), FailuresToOpen: 1000}), srv.URL)
 	b.Sources = map[string]bool{"app.bsky.graph.follow:subject": true, "app.bsky.feed.post:facets.features.did": true, "app.bsky.feed.like:subject.uri": true}
 	// A third target that fails (another host, unreachable).
-	b.Targets = func(context.Context, string) []string {
+	b.Targets = func(context.Context, string, Window) []string {
 		return []string{me, "at://" + me + "/app.bsky.feed.post/p1", "at://" + me + "/app.bsky.feed.post/huge"}
 	}
 	b.MaxStore = 2
@@ -214,5 +222,73 @@ func TestUserKeepsTheNewestAndSkipsAFailedTarget(t *testing.T) {
 	// so the newest lands on top of the inbox.
 	if !order[0].Before(order[1]) || !order[1].Equal(w.From.Add(2*time.Minute).Truncate(time.Millisecond)) {
 		t.Fatalf("order %v", order)
+	}
+}
+
+// A run that runs out of time isn't recorded as done.
+func TestCutShortRunIsRetried(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	w := Window{From: time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Millisecond), To: time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Millisecond)}
+	var down atomic.Bool
+	srv := fakeConstellation(t, w, &down)
+	b := NewBackfiller(rdb, svc.New(svc.Config{HTTP: srv.Client(), FailuresToOpen: 1000}), srv.URL)
+	b.Sources = map[string]bool{"app.bsky.graph.follow:subject": true}
+	ctx, cancel := context.WithCancel(context.Background())
+	b.Targets = func(context.Context, string, Window) []string {
+		cancel() // time runs out after listing targets
+		return []string{me, "at://" + me + "/app.bsky.feed.post/p1"}
+	}
+	b.Deliver = func(context.Context, string, Link) bool { return true }
+	if _, err := b.User(ctx, me, w); err == nil {
+		t.Fatal("no error for a run cut short")
+	}
+	if _, done := Found(context.Background(), rdb, w, me); done {
+		t.Fatal("a cut-short run recorded as done")
+	}
+}
+
+// Targets are records from before the window ended, paging back past newer
+// ones; keys that aren't TIDs are kept.
+func TestRepoTargetsComeFromBeforeTheWindow(t *testing.T) {
+	w := Window{From: time.Now().Add(-50 * time.Hour), To: time.Now().Add(-48 * time.Hour)}
+	newer := func(i int) string { return tid(time.Now().Add(-time.Duration(i) * time.Minute)) }
+	older := func(i int) string { return tid(w.To.Add(-time.Duration(i) * time.Minute)) }
+	pds := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		enc := json.NewEncoder(rw)
+		switch {
+		case r.URL.Path == "/xrpc/com.atproto.repo.describeRepo":
+			enc.Encode(map[string]any{"collections": []string{"app.bsky.feed.post", "social.grain.gallery", "com.other.thing"}})
+		case q.Get("collection") == "app.bsky.feed.post" && q.Get("cursor") == "":
+			var recs []map[string]string
+			for i := 1; i <= 100; i++ { // all written after the window
+				recs = append(recs, map[string]string{"uri": "at://" + me + "/app.bsky.feed.post/" + newer(i)})
+			}
+			enc.Encode(map[string]any{"records": recs, "cursor": "p2"})
+		case q.Get("collection") == "app.bsky.feed.post":
+			enc.Encode(map[string]any{"records": []map[string]string{
+				{"uri": "at://" + me + "/app.bsky.feed.post/" + older(1)},
+				{"uri": "at://" + me + "/app.bsky.feed.post/" + older(2)},
+			}})
+		case q.Get("collection") == "social.grain.gallery":
+			enc.Encode(map[string]any{"records": []map[string]string{
+				{"uri": "at://" + me + "/social.grain.gallery/" + newer(1)},
+				{"uri": "at://" + me + "/social.grain.gallery/self"},
+			}})
+		default:
+			t.Errorf("unexpected %s", r.URL)
+		}
+	}))
+	defer pds.Close()
+	targets := RepoTargets(svc.New(svc.Config{HTTP: pds.Client()}), func(context.Context, string) string { return pds.URL },
+		[]string{"app.bsky", "social.grain"})(context.Background(), me, w)
+	want := []string{me, "at://" + me + "/app.bsky.feed.post/" + older(1), "at://" + me + "/app.bsky.feed.post/" + older(2), "at://" + me + "/social.grain.gallery/self"}
+	if len(targets) != len(want) {
+		t.Fatalf("got %v", targets)
+	}
+	for i := range want {
+		if targets[i] != want[i] {
+			t.Fatalf("got %v, want %v", targets, want)
+		}
 	}
 }

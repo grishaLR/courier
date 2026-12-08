@@ -24,8 +24,18 @@ type catchupRunner struct {
 	now func() time.Time
 }
 
+// catchupLock is held while a run goes, extended as it does.
+const catchupLock = 10 * time.Minute
+
+// extendScript extends the lock only if it's still this run's.
+var extendScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
+return 0
+`)
+
 // all runs every recent window's catch-up for every user it hasn't run for
-// yet (or failed for). One machine at a time.
+// yet (or failed for). One machine at a time: the lock is extended before
+// each user, and a run that has lost it stops.
 func (c *catchupRunner) all() {
 	ctx := context.Background()
 	windows := catchup.Windows(ctx, c.rdb, c.now())
@@ -33,7 +43,7 @@ func (c *catchupRunner) all() {
 		return
 	}
 	token := strconv.FormatInt(time.Now().UnixNano(), 36) + os.Getenv("FLY_MACHINE_ID")
-	if !c.rdb.SetNX(ctx, "catchup_run", token, 30*time.Minute).Val() {
+	if !c.rdb.SetNX(ctx, "catchup_run", token, catchupLock).Val() {
 		return
 	}
 	defer releaseScript.Run(ctx, c.rdb, []string{"catchup_run"}, token)
@@ -45,6 +55,10 @@ func (c *catchupRunner) all() {
 		for _, did := range dids {
 			if _, done := catchup.Found(ctx, c.rdb, w, did); done {
 				continue
+			}
+			if n, _ := extendScript.Run(ctx, c.rdb, []string{"catchup_run"}, token, catchupLock.Milliseconds()).Int(); n != 1 {
+				log.Printf("catchup: lost the run lock; stopping")
+				return
 			}
 			uctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			n, err := c.bf.User(uctx, did, w)
@@ -88,6 +102,11 @@ func (c *catchupRunner) handler(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		for _, win := range catchup.Windows(ctx, c.rdb, c.now()) {
+			// Done already: running it again finds nothing new (what it
+			// stored is deduplicated) and would overwrite what it found.
+			if _, done := catchup.Found(ctx, c.rdb, win, did); done {
+				continue
+			}
 			if _, err := c.bf.User(ctx, did, win); err != nil {
 				log.Printf("catchup: %s for %s on request: %v", win.ID(), did, err)
 			}

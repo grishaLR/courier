@@ -1017,7 +1017,17 @@ func main() {
 			cancel()
 			e.CreatedAt = l.Made.UTC().Format(time.RFC3339)
 			e.Missed = true
-			storeNotification(reg, did, e)
+			// In time order, not on top: apps that show the list as
+			// sent (Android) would put last week's likes above today's.
+			sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer scancel()
+			if err := reg.InsertNotificationByTime(sctx, did, e.CreatedAt, e); err != nil {
+				log.Printf("catchup: store for %s: %v", did, err)
+				return false
+			}
+			if len(e.Incomplete) > 0 {
+				reg.MarkIncomplete(sctx, did)
+			}
 			return true
 		}
 		catchups = &catchupRunner{rdb: rdb, reg: reg, bf: bf, now: time.Now}
