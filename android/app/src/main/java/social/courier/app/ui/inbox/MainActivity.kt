@@ -52,9 +52,12 @@ import social.courier.app.api.BlogPrefRequest
 import social.courier.app.api.BlogSub
 import social.courier.app.api.ConnectableApp
 import social.courier.app.api.CatchupWindow
+import social.courier.app.api.HydrateBatchRequest
 import social.courier.app.api.HydrateRequest
 import social.courier.app.ui.status.CatchupDismissals
 import social.courier.app.ui.status.MissedActivityBanner
+import social.courier.app.ui.status.MissingDetailsBanner
+import social.courier.app.ui.status.NoticeArea
 import social.courier.app.model.AppGroup
 import social.courier.app.model.AppInfo
 import social.courier.app.model.CourierNotification
@@ -318,6 +321,8 @@ class MainActivity : ComponentActivity() {
         var loadingDetails by remember { mutableStateOf(setOf<String>()) }
         // URIs tried whose details are still missing.
         var detailsUnavailable by remember { mutableStateOf(setOf<String>()) }
+        // URIs that hit Courier's own rate limit: worth a retry soon.
+        var detailsBusy by remember { mutableStateOf(setOf<String>()) }
         val scope = rememberCoroutineScope()
         // A recent stretch Courier wasn't listening, offered as a banner.
         var catchupWindow by remember { mutableStateOf<CatchupWindow?>(null) }
@@ -361,6 +366,7 @@ class MainActivity : ComponentActivity() {
                             "Bearer ${authManager.sessionToken}", HydrateRequest(notif.uri),
                         )
                         notifications = notifications.map { if (it.uri == notif.uri) filled else it }
+                        detailsBusy = detailsBusy - notif.uri
                         // Still down: say so, or the tap looks ignored.
                         detailsUnavailable = if (filled.isIncomplete) detailsUnavailable + notif.uri
                         else detailsUnavailable - notif.uri
@@ -371,6 +377,8 @@ class MainActivity : ComponentActivity() {
                                 if (it.uri == notif.uri) it.copy(incomplete = null) else it
                             }
                             detailsUnavailable = detailsUnavailable - notif.uri
+                        } else if (e.code() == 429) {
+                            detailsBusy = detailsBusy + notif.uri
                         } else {
                             detailsUnavailable = detailsUnavailable + notif.uri
                         }
@@ -379,6 +387,40 @@ class MainActivity : ComponentActivity() {
                     }
                     loadingDetails = loadingDetails - notif.uri
                 }
+            }
+        }
+        // One request for all of them, so it doesn't use up the rate limit
+        // (the server works through them a few at a time).
+        val loadAllDetails: (List<CourierNotification>) -> Unit = { rows ->
+            val uris = rows.map { it.uri }.filter { it !in loadingDetails }.take(30)
+            if (uris.isNotEmpty()) scope.launch {
+                loadingDetails = loadingDetails + uris
+                try {
+                    val batch = ApiClient.api.hydrateNotifications(
+                        "Bearer ${authManager.sessionToken}", HydrateBatchRequest(uris),
+                    )
+                    val filled = batch.notifications.orEmpty().associateBy { it.uri }
+                    // Out of time before these were tried: left as they are,
+                    // still offered.
+                    val untried = batch.notReached.orEmpty().toSet()
+                    notifications = notifications.map { n ->
+                        when {
+                            n.uri !in uris || n.uri in untried -> n
+                            n.uri in filled -> filled.getValue(n.uri)
+                            else -> n.copy(incomplete = null) // the server no longer has it
+                        }
+                    }
+                    val still = uris.filter { filled[it]?.isIncomplete == true }
+                    val tried = uris.toSet() - untried
+                    detailsUnavailable = detailsUnavailable - tried + still
+                    detailsBusy = detailsBusy - tried
+                } catch (e: retrofit2.HttpException) {
+                    if (e.code() == 429) detailsBusy = detailsBusy + uris
+                    else detailsUnavailable = detailsUnavailable + uris
+                } catch (_: Exception) {
+                    detailsUnavailable = detailsUnavailable + uris
+                }
+                loadingDetails = loadingDetails - uris.toSet()
             }
         }
 
@@ -464,9 +506,11 @@ class MainActivity : ComponentActivity() {
                     onRefresh = refresh,
                     loadingDetails = loadingDetails,
                     detailsUnavailable = detailsUnavailable,
+                    detailsBusy = detailsBusy,
                     onLoadDetails = loadDetails,
-                    catchupBanner = {
-                        catchupWindow?.let { window ->
+                    onLoadAllDetails = loadAllDetails,
+                    catchupBanner = catchupWindow?.let { window ->
+                        {
                             MissedActivityBanner(
                                 window = window,
                                 checking = checkingCatchup,
@@ -511,7 +555,6 @@ class MainActivity : ComponentActivity() {
                                     catchupNote = null
                                 },
                             )
-                            HorizontalDivider()
                         }
                     },
                 )
@@ -533,8 +576,10 @@ class MainActivity : ComponentActivity() {
         onRefresh: () -> Unit,
         loadingDetails: Set<String>,
         detailsUnavailable: Set<String>,
+        detailsBusy: Set<String>,
         onLoadDetails: (CourierNotification) -> Unit,
-        catchupBanner: @Composable () -> Unit = {},
+        onLoadAllDetails: (List<CourierNotification>) -> Unit,
+        catchupBanner: (@Composable () -> Unit)? = null,
     ) {
         val status by StatusMonitor.status.collectAsState()
         val unreachable by StatusMonitor.unreachable.collectAsState()
@@ -550,11 +595,21 @@ class MainActivity : ComponentActivity() {
         }
 
         Column(modifier = Modifier.padding(padding)) {
-            StatusMonitor.bannerText(status, unreachable, fresh)?.let { text ->
-                OutageBanner(text, onClick = onShowStatus)
-                HorizontalDivider()
+            // Most important first: an outage, then missed activity, then
+            // rows missing details (when several are).
+            val toLoad = notifications.filter { it.isIncomplete && it.uri !in detailsUnavailable }
+            val notices = buildList<@Composable () -> Unit> {
+                StatusMonitor.bannerText(status, unreachable, fresh)?.let { text ->
+                    add { OutageBanner(text, onClick = onShowStatus) }
+                }
+                catchupBanner?.let { add(it) }
+                if (toLoad.size >= 2) add {
+                    MissingDetailsBanner(toLoad.size, loading = loadingDetails.isNotEmpty()) {
+                        onLoadAllDetails(toLoad)
+                    }
+                }
             }
-            catchupBanner()
+            NoticeArea(notices)
             if (filters.isNotEmpty()) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -613,6 +668,7 @@ class MainActivity : ComponentActivity() {
                             notif,
                             loadingDetails = notif.uri in loadingDetails,
                             detailsUnavailable = notif.uri in detailsUnavailable,
+                            detailsBusy = notif.uri in detailsBusy,
                             onLoadDetails = { onLoadDetails(notif) },
                         ) {
                             notif.deepLink?.let { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
@@ -629,6 +685,7 @@ class MainActivity : ComponentActivity() {
         notification: CourierNotification,
         loadingDetails: Boolean = false,
         detailsUnavailable: Boolean = false,
+        detailsBusy: Boolean = false,
         onLoadDetails: () -> Unit = {},
         onClick: () -> Unit,
     ) {
@@ -683,7 +740,7 @@ class MainActivity : ComponentActivity() {
                             withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
                                 append(notification.displayName)
                             }
-                            withStyle(SpanStyle(color = Color.Gray)) {
+                            withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
                                 append(" ${notification.actionText}")
                             }
                         },
@@ -731,7 +788,13 @@ class MainActivity : ComponentActivity() {
                             style = MaterialTheme.typography.labelMedium,
                         )
                     }
-                    if (detailsUnavailable && !loadingDetails) {
+                    if (detailsBusy && !loadingDetails) {
+                        Text(
+                            "Too many requests. Try again in a minute.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (detailsUnavailable && !loadingDetails) {
                         Text(
                             "Still unavailable. Try again later.",
                             style = MaterialTheme.typography.labelSmall,

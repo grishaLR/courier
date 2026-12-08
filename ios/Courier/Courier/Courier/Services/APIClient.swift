@@ -132,6 +132,17 @@ actor APIClient {
         return try JSONDecoder().decode(CourierNotification.self, from: data)
     }
 
+    /// "Load all details": fills in many at once (up to 30), in one
+    /// request. Rows the server no longer has are left out; `notReached`
+    /// are the ones it ran out of time for (untried).
+    func hydrateNotifications(uris: [String]) async throws -> HydrateBatch {
+        var req = try makeRequest("/notifications/hydrate", method: "POST")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["uris": uris])
+        let (data, response) = try await session.data(for: req)
+        try checkResponse(response)
+        return try JSONDecoder().decode(HydrateBatch.self, from: data)
+    }
+
     // MARK: - Missed activity
 
     /// Recent stretches Courier wasn't listening, and what catch-up found.
@@ -325,6 +336,11 @@ actor APIClient {
             throw APIError.httpError(http.statusCode)
         }
     }
+}
+
+struct HydrateBatch: Decodable {
+    let notifications: [CourierNotification]
+    var notReached: [String]? = nil
 }
 
 enum APIError: LocalizedError {

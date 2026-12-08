@@ -441,17 +441,24 @@ func (r *Resolver) RecordText(ctx context.Context, collection string, raw json.R
 
 func (r *Resolver) recordText(ctx context.Context, collection string, record map[string]interface{}) string {
 	// App-specific rich previews
-	if text := r.richPreview(ctx, collection, record); text != "" {
+	if text := flatten(r.richPreview(ctx, collection, record)); text != "" {
 		return truncate(text, 150)
 	}
 
 	// Generic fallback: try common text fields
 	for _, key := range []string{"text", "title", "name", "description"} {
-		if text := extractJSONString(record, key); text != "" {
+		if text := flatten(extractJSONString(record, key)); text != "" {
 			return truncate(text, 120)
 		}
 	}
 	return ""
+}
+
+// flatten makes a preview one line: line breaks and runs of spaces become
+// one space. Apps show previews on a single line, so a post starting with
+// blank lines showed nothing.
+func flatten(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // richPreview returns a formatted preview string for known collection types.
@@ -671,9 +678,11 @@ func (r *Resolver) richPreview(ctx context.Context, collection string, record ma
 	return ""
 }
 
+// truncate cuts s to max characters, never inside one (bytes could split
+// an emoji).
 func truncate(s string, max int) string {
-	if len(s) > max {
-		return s[:max] + "…"
+	if r := []rune(s); len(r) > max {
+		return string(r[:max]) + "…"
 	}
 	return s
 }

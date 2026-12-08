@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/grishalr/courier-social/api/handlers"
@@ -180,34 +181,114 @@ func hydrateHandler(d hydrateDeps) http.HandlerFunc {
 			return
 		}
 		var req struct {
-			URI string `json:"uri"`
+			URI  string   `json:"uri"`
+			URIs []string `json:"uris"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || req.URI == "" {
-			http.Error(w, `{"error":"uri is required"}`, http.StatusBadRequest)
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil ||
+			(req.URI == "" && len(req.URIs) == 0) {
+			http.Error(w, `{"error":"uri or uris is required"}`, http.StatusBadRequest)
 			return
-		}
-		raw, err := d.reg.FindNotification(r.Context(), did, req.URI)
-		if err != nil {
-			http.Error(w, `{"error":"failed to read notifications"}`, http.StatusInternalServerError)
-			return
-		}
-		if raw == nil {
-			http.Error(w, `{"error":"notification not found"}`, http.StatusNotFound)
-			return
-		}
-		var e EnrichedNotification
-		if err := json.Unmarshal(raw, &e); err != nil {
-			http.Error(w, `{"error":"notification unreadable"}`, http.StatusInternalServerError)
-			return
-		}
-		before := len(e.Incomplete)
-		ctx, cancel := context.WithTimeout(r.Context(), hydrateBudget)
-		rehydrate(ctx, d, &e)
-		cancel()
-		if len(e.Incomplete) < before {
-			d.reg.ReplaceNotification(context.WithoutCancel(r.Context()), did, e.URI, &e)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(&e)
+		if len(req.URIs) > 0 {
+			if len(req.URIs) > hydrateBatchMax {
+				http.Error(w, `{"error":"too many uris"}`, http.StatusBadRequest)
+				return
+			}
+			found, notReached := hydrateMany(r.Context(), d, did, req.URIs)
+			json.NewEncoder(w).Encode(hydrateBatchResponse{Notifications: found, NotReached: notReached})
+			return
+		}
+		e, err := hydrateOne(r.Context(), d, did, req.URI, hydrateBudget)
+		switch {
+		case err != nil:
+			http.Error(w, `{"error":"failed to read notifications"}`, http.StatusInternalServerError)
+		case e == nil:
+			http.Error(w, `{"error":"notification not found"}`, http.StatusNotFound)
+		default:
+			json.NewEncoder(w).Encode(e)
+		}
 	}
+}
+
+// "Load all details": one request for many rows, so it doesn't use up the
+// rate limits; worked through a few at a time, so services that are just
+// recovering aren't hit all at once.
+const (
+	hydrateBatchMax     = 30
+	hydrateBatchWorkers = 4
+	// Under Android's 10s read timeout, so the answer always arrives.
+	hydrateBatchBudget = 7 * time.Second
+)
+
+type hydrateBatchResponse struct {
+	Notifications []*EnrichedNotification `json:"notifications"`
+	// Rows out of time before they were tried: still worth loading, so
+	// the apps leave them as they are rather than "still unavailable".
+	NotReached []string `json:"notReached,omitempty"`
+}
+
+// hydrateMany fills in each of the caller's notifications named, in the
+// order given. Unknown ones are left out; ones the budget didn't reach are
+// listed in notReached instead.
+func hydrateMany(ctx context.Context, d hydrateDeps, did string, uris []string) (found []*EnrichedNotification, notReached []string) {
+	ctx, cancel := context.WithTimeout(ctx, hydrateBatchBudget)
+	defer cancel()
+	out := make([]*EnrichedNotification, len(uris))
+	skipped := make([]bool, len(uris))
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for i := 0; i < hydrateBatchWorkers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				if ctx.Err() != nil {
+					skipped[i] = true // out of time before trying it
+					continue
+				}
+				out[i], _ = hydrateOne(ctx, d, did, uris[i], hydrateBudget)
+			}
+		}()
+	}
+	seen := map[string]bool{}
+	for i, u := range uris {
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	found = make([]*EnrichedNotification, 0, len(out))
+	for i, e := range out {
+		if skipped[i] {
+			notReached = append(notReached, uris[i])
+		} else if e != nil {
+			found = append(found, e)
+		}
+	}
+	return found, notReached
+}
+
+// hydrateOne fills in one of the caller's notifications and saves what it
+// gained. nil when the caller has no such notification.
+func hydrateOne(ctx context.Context, d hydrateDeps, did, uri string, budget time.Duration) (*EnrichedNotification, error) {
+	raw, err := d.reg.FindNotification(context.WithoutCancel(ctx), did, uri)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	var e EnrichedNotification
+	if err := json.Unmarshal(raw, &e); err != nil {
+		return nil, err
+	}
+	before := len(e.Incomplete)
+	hctx, cancel := context.WithTimeout(ctx, budget)
+	rehydrate(hctx, d, &e)
+	cancel()
+	if len(e.Incomplete) < before {
+		d.reg.ReplaceNotification(context.WithoutCancel(ctx), did, e.URI, &e)
+	}
+	return &e, nil
 }

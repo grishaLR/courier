@@ -260,3 +260,53 @@ struct OutageBanner: View {
         .accessibilityHint("Shows the status of Courier's services")
     }
 }
+
+/// A notice above the inbox; see InboxView.noticeArea.
+enum InboxNotice: Identifiable {
+    case outage(String)
+    case missed(CatchupWindow)
+    case incomplete(Int)
+
+    var id: String {
+        switch self {
+        case .outage: return "outage"
+        case .missed(let w): return "missed-\(w.id)"
+        case .incomplete: return "incomplete"
+        }
+    }
+}
+
+/// Several rows are missing names or previews: offer to load them all.
+struct MissingDetailsBanner: View {
+    let count: Int
+    let loading: Bool
+    let onLoad: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "arrow.clockwise")
+                .foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(count) notifications are missing names or previews.")
+                    .font(.footnote)
+                Button(action: onLoad) {
+                    if loading {
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini)
+                            Text("Loading details…")
+                        }
+                    } else {
+                        Text("Load all details")
+                    }
+                }
+                .font(.footnote.weight(.semibold))
+                .buttonStyle(.borderless)
+                .disabled(loading)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.accentColor.opacity(0.06))
+    }
+}

@@ -13,9 +13,12 @@ struct InboxView: View {
     @State private var selectedFilter: String? = nil // nil = "All"
     @State private var loadingDetails: Set<String> = [] // URIs being filled in
     @State private var detailsUnavailable: Set<String> = [] // tried; still missing
+    @State private var detailsBusy: Set<String> = [] // hit Courier's rate limit
     @State private var catchupWindow: CatchupWindow?
     @State private var checkingCatchup = false
     @State private var catchupNote: String?
+    @State private var showAllNotices = false
+    @State private var loadingAllDetails = false
 
     /// Unique app names from current notifications for filter tabs
     private var appFilters: [String] {
@@ -31,24 +34,7 @@ struct InboxView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if let banner = statusMonitor.bannerText {
-                    OutageBanner(text: banner) { showStatus = true }
-                    Divider()
-                }
-                if let window = catchupWindow {
-                    MissedActivityBanner(
-                        window: window,
-                        checking: checkingCatchup,
-                        note: catchupNote,
-                        onCheck: { Task { await runCatchup() } },
-                        onDismiss: {
-                            if let did = authManager.did { CatchupDismissals.dismiss(window.id, did: did) }
-                            catchupWindow = nil
-                            catchupNote = nil
-                        }
-                    )
-                    Divider()
-                }
+                noticeArea
 
                 // Filter bar
                 if !notifications.isEmpty && !appFilters.isEmpty {
@@ -93,6 +79,7 @@ struct InboxView: View {
                                     notification: notif,
                                     loadingDetails: loadingDetails.contains(notif.uri),
                                     detailsUnavailable: detailsUnavailable.contains(notif.uri),
+                                    detailsBusy: detailsBusy.contains(notif.uri),
                                     onLoadDetails: { Task { await loadDetails(notif) } }
                                 )
                                     .onTapGesture {
@@ -174,6 +161,11 @@ struct InboxView: View {
             .onDisappear {
                 stream.disconnect()
             }
+            // Folded again once there's one notice, so the next pair
+            // doesn't arrive already open.
+            .onChange(of: notices.count) { _, count in
+                if count < 2 { showAllNotices = false }
+            }
             .onChange(of: stream.latestNotification) { _, notif in
                 if let notif {
                     notifications.insert(notif, at: 0)
@@ -194,6 +186,119 @@ struct InboxView: View {
         }
     }
 
+    // MARK: Notices
+
+    /// What may need the user's attention above the inbox, most important
+    /// first: an outage, then missed activity, then rows missing details.
+    private var notices: [InboxNotice] {
+        var out: [InboxNotice] = []
+        if let banner = statusMonitor.bannerText { out.append(.outage(banner)) }
+        if let window = catchupWindow { out.append(.missed(window)) }
+        let missing = incompleteToLoad.count
+        if missing >= 2 { out.append(.incomplete(missing)) }
+        return out
+    }
+
+    /// Rows still missing details that a retry might fill in.
+    private var incompleteToLoad: [CourierNotification] {
+        notifications.filter { $0.isIncomplete && !detailsUnavailable.contains($0.uri) }
+    }
+
+    /// One notice at a time: the most important shows, the rest fold into
+    /// "+N more" rather than stacking down the screen.
+    @ViewBuilder
+    private var noticeArea: some View {
+        let all = notices
+        if let first = all.first {
+            VStack(spacing: 0) {
+                noticeView(first)
+                if all.count > 1 {
+                    if showAllNotices {
+                        ForEach(all.dropFirst()) { notice in
+                            Divider()
+                            noticeView(notice)
+                        }
+                    }
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { showAllNotices.toggle() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(showAllNotices ? "Show fewer" : "+\(all.count - 1) more")
+                            Image(systemName: showAllNotices ? "chevron.up" : "chevron.down")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color("SecondaryText"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Divider()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func noticeView(_ notice: InboxNotice) -> some View {
+        switch notice {
+        case .outage(let text):
+            OutageBanner(text: text) { showStatus = true }
+        case .missed(let window):
+            MissedActivityBanner(
+                window: window,
+                checking: checkingCatchup,
+                note: catchupNote,
+                onCheck: { Task { await runCatchup() } },
+                onDismiss: {
+                    if let did = authManager.did { CatchupDismissals.dismiss(window.id, did: did) }
+                    catchupWindow = nil
+                    catchupNote = nil
+                }
+            )
+        case .incomplete(let count):
+            MissingDetailsBanner(count: count, loading: loadingAllDetails) {
+                Task { await loadAllDetails() }
+            }
+        }
+    }
+
+    /// Fills in every row missing details, one at a time.
+    private func loadAllDetails() async {
+        guard !loadingAllDetails else { return }
+        loadingAllDetails = true
+        defer { loadingAllDetails = false }
+        // One request for all of them, so it doesn't use up the rate limit.
+        let uris = incompleteToLoad.prefix(30).map(\.uri)
+        guard !uris.isEmpty else { return }
+        loadingDetails.formUnion(uris)
+        defer { loadingDetails.subtract(uris) }
+        do {
+            let batch = try await APIClient.shared.hydrateNotifications(uris: uris)
+            let byURI = Dictionary(batch.notifications.map { ($0.uri, $0) }, uniquingKeysWith: { a, _ in a })
+            let untried = Set(batch.notReached ?? [])
+            for uri in uris {
+                if untried.contains(uri) {
+                    // Out of time before it was tried: still offered.
+                } else if let n = byURI[uri] {
+                    if let i = notifications.firstIndex(where: { $0.uri == uri }) { notifications[i] = n }
+                    if n.isIncomplete { detailsUnavailable.insert(uri) } else { detailsUnavailable.remove(uri) }
+                } else if let i = notifications.firstIndex(where: { $0.uri == uri }) {
+                    // The server no longer has it: stop offering.
+                    notifications[i].incomplete = nil
+                    detailsUnavailable.remove(uri)
+                }
+                detailsBusy.remove(uri)
+            }
+            await NotificationCache.shared.save(notifications)
+        } catch APIError.httpError(429) {
+            detailsBusy.formUnion(uris)
+        } catch {
+            print("loadAllDetails error: \(error)")
+            detailsUnavailable.formUnion(uris)
+        }
+    }
+
     /// Asks the server to fill in what a down service left out, and shows
     /// the result.
     private func loadDetails(_ notif: CourierNotification) async {
@@ -206,6 +311,7 @@ struct InboxView: View {
                 notifications[i] = filled
                 await NotificationCache.shared.save(notifications)
             }
+            detailsBusy.remove(notif.uri)
             // The service is still down: say so, or the tap looks ignored.
             if filled.isIncomplete {
                 detailsUnavailable.insert(notif.uri)
@@ -220,6 +326,9 @@ struct InboxView: View {
                 await NotificationCache.shared.save(notifications)
             }
             detailsUnavailable.remove(notif.uri)
+        } catch APIError.httpError(429) {
+            // Courier's own limit, not the service: worth a retry soon.
+            detailsBusy.insert(notif.uri)
         } catch {
             print("loadDetails error: \(error)")
             detailsUnavailable.insert(notif.uri)
@@ -309,6 +418,7 @@ struct NotificationRow: View {
     let notification: CourierNotification
     var loadingDetails = false
     var detailsUnavailable = false
+    var detailsBusy = false
     var onLoadDetails: () -> Void = {}
 
     var body: some View {
@@ -386,7 +496,11 @@ struct NotificationRow: View {
                     .buttonStyle(.borderless) // its own tap, not the row's
                     .disabled(loadingDetails)
 
-                    if detailsUnavailable && !loadingDetails {
+                    if detailsBusy && !loadingDetails {
+                        Text("Too many requests. Try again in a minute.")
+                            .font(.caption2)
+                            .foregroundStyle(Color("SecondaryText"))
+                    } else if detailsUnavailable && !loadingDetails {
                         Text("Still unavailable. Try again later.")
                             .font(.caption2)
                             .foregroundStyle(Color("SecondaryText"))
