@@ -62,18 +62,23 @@ class OnboardingActivity : ComponentActivity() {
 
         setContent {
             CourierTheme((application as CourierApplication).themeManager) {
-                OnboardingScreen(
-                    oauthRedirect = _oauthRedirect.asStateFlow(),
-                    onSignIn = {
-                        // CLEAR_TOP recreates an inbox already open underneath
-                        // (adding an account), so it shows the new account.
-                        startActivity(
-                            Intent(this, MainActivity::class.java)
-                                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                        )
-                        finish()
-                    }
-                )
+                // The theme's own background: without it the screen draws
+                // on the (light) window, and in dark mode its text, field
+                // and error came out pale on light grey.
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    OnboardingScreen(
+                        oauthRedirect = _oauthRedirect.asStateFlow(),
+                        onSignIn = {
+                            // CLEAR_TOP recreates an inbox already open underneath
+                            // (adding an account), so it shows the new account.
+                            startActivity(
+                                Intent(this, MainActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                            )
+                            finish()
+                        }
+                    )
+                }
             }
         }
     }
