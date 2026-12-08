@@ -6,8 +6,8 @@ import SwiftUI
 struct NotificationDetailsView: View {
     let notification: CourierNotification
     let details: NotificationDetails
-    var onOpenImage: (MediaItem) -> Void = { _ in }
-    var onOpenVideo: () -> Void = {}
+    /// Opens the post in the person's app: Courier gives context, not a viewer.
+    var onOpenMedia: () -> Void = {}
     /// Sides whose sensitive media the person chose to see.
     @State private var revealed: Set<String> = []
 
@@ -67,7 +67,7 @@ struct NotificationDetailsView: View {
                         withAnimation(.easeInOut(duration: 0.2)) { _ = revealed.insert(side.uri) }
                     }
                 } else {
-                    MediaGrid(items: side.items, more: side.more, onOpenImage: onOpenImage, onOpenVideo: onOpenVideo)
+                    MediaGrid(items: side.items, more: side.more, onOpen: onOpenMedia)
                 }
             }
         }
@@ -107,8 +107,7 @@ struct SensitiveCover: View {
 struct MediaGrid: View {
     let items: [MediaItem]
     let more: Int
-    var onOpenImage: (MediaItem) -> Void
-    var onOpenVideo: () -> Void
+    var onOpen: () -> Void
 
     var body: some View {
         if let item = items.first {
@@ -120,9 +119,7 @@ struct MediaGrid: View {
     }
 
     private func tile(_ item: MediaItem, more: Int) -> some View {
-        Button {
-            item.isVideo ? onOpenVideo() : onOpenImage(item)
-        } label: {
+        Button(action: onOpen) {
             ZStack {
                 // The tile takes its size from this shape alone. The photo
                 // fills it as an overlay: drawn in the ZStack, a fill image
@@ -165,42 +162,5 @@ struct MediaGrid: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.isVideo ? "Video" : (item.alt?.isEmpty == false ? item.alt! : "Image"))
-    }
-}
-
-/// A full-size image and its description.
-struct ImageViewer: View {
-    let item: MediaItem
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                Spacer(minLength: 0)
-                if let full = item.full ?? item.thumb, let url = URL(string: full) {
-                    AsyncImage(url: url) { image in
-                        image.resizable().scaledToFit()
-                    } placeholder: {
-                        ProgressView()
-                    }
-                }
-                Spacer(minLength: 0)
-                if let alt = item.alt, !alt.isEmpty {
-                    Text(alt)
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.85))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-            .toolbarBackground(.black, for: .navigationBar)
-        }
     }
 }

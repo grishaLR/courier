@@ -22,7 +22,6 @@ struct InboxView: View {
     @State private var rowDetails: [String: NotificationDetails] = [:] // by uri
     @State private var loadingMore: Set<String> = [] // uris
     @State private var refetchDetails: Set<String> = [] // uris whose fetch partly failed
-    @State private var viewerItem: MediaItem?
     @State private var loadingAllDetails = false
 
     /// Unique app names from current notifications for filter tabs
@@ -90,8 +89,7 @@ struct InboxView: View {
                                     details: rowDetails[notif.uri],
                                     loadingMore: loadingMore.contains(notif.uri),
                                     onToggleMore: { Task { await toggleMore(notif) } },
-                                    onOpenImage: { viewerItem = $0 },
-                                    onOpenVideo: { open(notif) }
+                                    onOpenMedia: { open(notif) }
                                 )
                                     .onTapGesture { open(notif) }
                                     .listRowBackground(Color("BackgroundColor"))
@@ -113,9 +111,6 @@ struct InboxView: View {
                         .scrollContentBackground(.hidden)
                         .refreshable {
                             await loadNotifications()
-                        }
-                        .fullScreenCover(item: $viewerItem) { item in
-                            ImageViewer(item: item)
                         }
                     }
                 }
@@ -472,8 +467,7 @@ struct NotificationRow: View {
     var details: NotificationDetails? = nil
     var loadingMore = false
     var onToggleMore: () -> Void = {}
-    var onOpenImage: (MediaItem) -> Void = { _ in }
-    var onOpenVideo: () -> Void = {}
+    var onOpenMedia: () -> Void = {}
 
     /// Follows have nothing more to show.
     private var canExpand: Bool { notification.type != .follow }
@@ -536,8 +530,7 @@ struct NotificationRow: View {
                     NotificationDetailsView(
                         notification: notification,
                         details: details,
-                        onOpenImage: onOpenImage,
-                        onOpenVideo: onOpenVideo
+                        onOpenMedia: onOpenMedia
                     )
                     .padding(.top, 4)
                     .transition(.opacity)

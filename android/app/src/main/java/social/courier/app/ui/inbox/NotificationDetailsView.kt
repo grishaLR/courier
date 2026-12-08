@@ -22,8 +22,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import social.courier.app.model.CourierNotification
 import social.courier.app.model.DetailSide
@@ -39,8 +37,8 @@ import social.courier.app.model.NotificationDetails
 fun NotificationDetailsView(
     notification: CourierNotification,
     details: NotificationDetails,
-    onOpenImage: (MediaItem) -> Unit,
-    onOpenVideo: () -> Unit,
+    // Opens the post in the person's app: Courier gives context, not a viewer.
+    onOpenMedia: () -> Unit,
 ) {
     val bothHaveMedia = details.theirs?.items.orEmpty().isNotEmpty() && details.subject?.items.orEmpty().isNotEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
@@ -52,9 +50,9 @@ fun NotificationDetailsView(
                 Text("↳ $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        details.theirs?.let { Side(it, if (bothHaveMedia) "Theirs" else null, context = false, onOpenImage, onOpenVideo) }
+        details.theirs?.let { Side(it, if (bothHaveMedia) "Theirs" else null, context = false, onOpenMedia) }
         details.subject?.let {
-            Side(it, if (bothHaveMedia) "Yours" else null, context = details.theirs != null, onOpenImage, onOpenVideo)
+            Side(it, if (bothHaveMedia) "Yours" else null, context = details.theirs != null, onOpenMedia)
         }
         if (details.partlyMissing) {
             Text(
@@ -71,8 +69,7 @@ private fun Side(
     side: DetailSide,
     label: String?,
     context: Boolean,
-    onOpenImage: (MediaItem) -> Unit,
-    onOpenVideo: () -> Unit,
+    onOpenMedia: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         side.text?.takeIf { it.isNotBlank() }?.let { text ->
@@ -96,7 +93,7 @@ private fun Side(
             if (side.sensitive == true && !revealed) {
                 SensitiveCover(side.mediaCount ?: side.items.size) { revealed = true }
             } else {
-                MediaGrid(side.items, side.more, onOpenImage, onOpenVideo)
+                MediaGrid(side.items, side.more, onOpenMedia)
             }
         }
     }
@@ -133,11 +130,11 @@ private fun SensitiveCover(count: Int, onShow: () -> Unit) {
 
 /** The first image or video, large at its own shape, with "+N" when the post has more. */
 @Composable
-fun MediaGrid(items: List<MediaItem>, more: Int, onOpenImage: (MediaItem) -> Unit, onOpenVideo: () -> Unit) {
+fun MediaGrid(items: List<MediaItem>, more: Int, onOpen: () -> Unit) {
     // Only the first, with "+N" for the rest: one picture keeps the row short.
     val item = items.firstOrNull() ?: return
     Tile(
-        item, items.size - 1 + more, onOpenImage, onOpenVideo,
+        item, items.size - 1 + more, onOpen,
         // Height first: a portrait photo at full width would be taller
         // than the cap, and forcing both drew it over the text around it.
         // Capped, it narrows instead; a wide one still takes full width.
@@ -147,12 +144,12 @@ fun MediaGrid(items: List<MediaItem>, more: Int, onOpenImage: (MediaItem) -> Uni
 }
 
 @Composable
-private fun Tile(item: MediaItem, more: Int, onOpenImage: (MediaItem) -> Unit, onOpenVideo: () -> Unit, modifier: Modifier) {
+private fun Tile(item: MediaItem, more: Int, onOpen: () -> Unit, modifier: Modifier) {
     Box(
         modifier
             .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable { if (item.isVideo) onOpenVideo() else onOpenImage(item) }
+            .clickable(onClick = onOpen)
             .semantics { contentDescription = if (item.isVideo) "Video" else item.alt?.takeIf { it.isNotBlank() } ?: "Image" },
         contentAlignment = Alignment.Center,
     ) {
@@ -174,29 +171,6 @@ private fun Tile(item: MediaItem, more: Int, onOpenImage: (MediaItem) -> Unit, o
                     .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(50))
                     .padding(horizontal = 7.dp, vertical = 2.dp),
             )
-        }
-    }
-}
-
-/** A full-size image and its description; tap anywhere to close. */
-@Composable
-fun ImageViewer(item: MediaItem, onDismiss: () -> Unit) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black).clickable(onClick = onDismiss)) {
-            AsyncImage(
-                model = item.full ?: item.thumb,
-                contentDescription = item.alt,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-            )
-            item.alt?.takeIf { it.isNotBlank() }?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.align(Alignment.BottomStart).padding(16.dp).navigationBarsPadding(),
-                )
-            }
         }
     }
 }
