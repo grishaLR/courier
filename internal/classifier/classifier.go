@@ -209,6 +209,8 @@ func inferTypeFromCollection(collection string) NotificationType {
 		return Play
 	case strings.Contains(parts, "recommend"):
 		return Recommend
+	case strings.Contains(parts, "frontpage.vote"):
+		return Like // an upvote, not a poll vote
 	case strings.Contains(parts, "poll.vote") || strings.HasSuffix(parts, ".vote"):
 		return Vote
 	case strings.Contains(parts, "leaflet.graph.subscription"):
