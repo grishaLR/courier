@@ -731,7 +731,7 @@ class MainActivity : ComponentActivity() {
                             onToggleMore = { toggleMore(notif) },
                             onOpenMedia = openPost,
                             threadFollowed = ThreadFollows.isFollowed(notif, follows, followsLoaded),
-                            threadBusy = (notif.uri + notif.createdAt) in threadBusy,
+                            threadBusy = ThreadFollows.key(notif, follows)?.let { it in threadBusy } ?: false,
                             onToggleThread = { toggleThread(notif) },
                             onClick = openPost,
                         )
@@ -1493,7 +1493,13 @@ class MainActivity : ComponentActivity() {
                                 onTap = {
                                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(NotificationPoster.deepLinkFromURI(follow.root))))
                                 },
-                                onSilence = { scope.launch { ThreadFollows.silence(follow.root, authManager.sessionToken) } },
+                                onSilence = {
+                                    scope.launch {
+                                        ThreadFollows.silence(follow.root, authManager.sessionToken)?.let {
+                                            Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                },
                             )
                         }
                         RowDivider()

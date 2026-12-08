@@ -14,9 +14,16 @@ struct ThreadFollow: Codable, Identifiable, Equatable {
 
     /// When the last reply in their branch came (or the follow).
     var lastActivityDate: Date? {
-        ISO8601DateFormatter().date(from: lastActivity)
-            ?? { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f.date(from: lastActivity) }()
+        Self.plain.date(from: lastActivity) ?? Self.fractional.date(from: lastActivity)
     }
+
+    // Made once: Preferences reads every row's date on each render.
+    private static let plain = ISO8601DateFormatter()
+    private static let fractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
 }
 
 struct ThreadList: Codable {

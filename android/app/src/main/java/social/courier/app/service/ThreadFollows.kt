@@ -9,29 +9,43 @@ import social.courier.app.model.CourierNotification
 import social.courier.app.model.NotificationType
 import social.courier.app.model.ThreadFollow
 
-/** The threads this account follows, shared by the inbox and Preferences. */
+/**
+ * The threads this account follows, shared by the inbox and Preferences.
+ * Touched from the main thread only (Compose's scopes).
+ */
 object ThreadFollows {
     private val _follows = MutableStateFlow<List<ThreadFollow>>(emptyList())
     val follows: StateFlow<List<ThreadFollow>> = _follows
     private val _max = MutableStateFlow(50)
     val max: StateFlow<Int> = _max
-    /** Rows being followed or silenced, by notification id (uri + createdAt). */
+    /** Threads being followed or silenced, by thread key (see [key]). */
     private val _busy = MutableStateFlow<Set<String>>(emptySet())
     val busy: StateFlow<Set<String>> = _busy
     private val _loaded = MutableStateFlow(false)
     val loaded: StateFlow<Boolean> = _loaded
+    /**
+     * Bumped on account switch: a request from the old account that ends
+     * afterwards must not write its follows here.
+     */
+    @Volatile private var generation = 0
 
-    suspend fun load(sessionToken: String?) {
-        val token = sessionToken ?: return
-        val list = runCatching { ApiClient.api.listThreads("Bearer $token") }.getOrNull() ?: return
+    /** Fetches the list. Returns whether it loaded. */
+    suspend fun load(sessionToken: String?): Boolean {
+        val token = sessionToken ?: return false
+        val gen = generation
+        val list = runCatching { ApiClient.api.listThreads("Bearer $token") }.getOrNull() ?: return false
+        if (gen != generation) return false
         _follows.value = list.threads
         _max.value = list.max
         _loaded.value = true
+        return true
     }
 
     /** Switching or signing out of an account. */
     fun clear() {
+        generation++
         _follows.value = emptyList()
+        _busy.value = emptySet()
         _loaded.value = false
     }
 
@@ -57,6 +71,10 @@ object ThreadFollows {
         return follows.firstOrNull { it.root == anchor || anchor in it.anchors }
     }
 
+    /** One key per thread where it's known, so two rows in one thread can't change it at once. */
+    fun key(n: CourierNotification, follows: List<ThreadFollow>): String? =
+        n.threadRoot ?: followFor(n, follows)?.root ?: anchor(n)
+
     /** null: the row can't be followed. Otherwise whether it is. */
     fun isFollowed(n: CourierNotification, follows: List<ThreadFollow>, loaded: Boolean): Boolean? {
         if (anchor(n) == null) return null
@@ -69,18 +87,26 @@ object ThreadFollows {
     suspend fun toggle(n: CourierNotification, sessionToken: String?): String? {
         val token = sessionToken ?: return null
         val anchor = anchor(n) ?: return null
-        val followed = isFollowed(n, _follows.value, _loaded.value) ?: return null
-        val id = n.uri + n.createdAt
-        if (id in _busy.value) return null
-        _busy.value = _busy.value + id
+        val startKey = key(n, _follows.value) ?: return null
+        if (startKey in _busy.value) return null
+        val gen = generation
+        _busy.value = _busy.value + startKey
+        var followed = false
         try {
+            // Acting on a guess would follow twice or silence nothing: get
+            // the list first.
+            if (!_loaded.value && !load(token)) return "Couldn't reach Courier. Try again."
+            if (gen != generation) return null
+            followed = isFollowed(n, _follows.value, true) ?: return null
             if (followed) {
                 // Any post in the thread does; the root when it's known.
                 val target = n.threadRoot ?: followFor(n, _follows.value)?.root ?: anchor
                 val root = ApiClient.api.silenceThread("Bearer $token", ThreadUriRequest(target)).root
+                if (gen != generation) return null
                 _follows.value = _follows.value.filter { it.root != root }
             } else {
                 val f = ApiClient.api.followThread("Bearer $token", ThreadUriRequest(anchor))
+                if (gen != generation) return null
                 _follows.value = listOf(f) + _follows.value.filter { it.root != f.root }
             }
             return null
@@ -94,15 +120,24 @@ object ThreadFollows {
         } catch (_: Exception) {
             return "Couldn't change that. Try again."
         } finally {
-            _busy.value = _busy.value - id
+            if (gen == generation) _busy.value = _busy.value - startKey
         }
     }
 
-    /** Silences a thread from the Preferences list. */
-    suspend fun silence(root: String, sessionToken: String?) {
-        val token = sessionToken ?: return
-        if (runCatching { ApiClient.api.silenceThread("Bearer $token", ThreadUriRequest(root)) }.isSuccess) {
-            _follows.value = _follows.value.filter { it.root != root }
+    /** Silences a thread from the Preferences list. Returns a message to show when it didn't work. */
+    suspend fun silence(root: String, sessionToken: String?): String? {
+        val token = sessionToken ?: return null
+        if (root in _busy.value) return null
+        val gen = generation
+        _busy.value = _busy.value + root
+        try {
+            ApiClient.api.silenceThread("Bearer $token", ThreadUriRequest(root))
+            if (gen == generation) _follows.value = _follows.value.filter { it.root != root }
+            return null
+        } catch (_: Exception) {
+            return "Couldn't silence that thread. Try again."
+        } finally {
+            if (gen == generation) _busy.value = _busy.value - root
         }
     }
 }

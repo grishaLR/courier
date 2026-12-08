@@ -93,7 +93,7 @@ struct InboxView: View {
                                     onToggleMore: { Task { await toggleMore(notif) } },
                                     onOpenMedia: { open(notif) },
                                     threadFollowed: threadFollows.isFollowed(notif),
-                                    threadBusy: threadFollows.busy.contains(notif.id),
+                                    threadBusy: threadFollows.isBusy(notif),
                                     onToggleThread: { Task { threadMessage = await threadFollows.toggle(notif) } }
                                 )
                                     .onTapGesture { open(notif) }

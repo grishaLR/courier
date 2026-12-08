@@ -71,6 +71,7 @@ struct PreferencesView: View {
     @State private var isLoading = true
     @State private var isSaving = false
     @State private var saved = false
+    @State private var threadMessage: String?
     @State private var saveTask: Task<Void, Never>?
     @State private var connectable: [APIClient.ConnectableApp] = []
     @State private var connectingApp: String?
@@ -237,6 +238,14 @@ struct PreferencesView: View {
                 StatusView()
             }
             .navigationTitle("Preferences")
+            .alert("Threads", isPresented: Binding(
+                get: { threadMessage != nil },
+                set: { if !$0 { threadMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(threadMessage ?? "")
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -456,12 +465,12 @@ struct PreferencesView: View {
         .buttonStyle(.plain)
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button("Silence", role: .destructive) {
-                Task { await threadFollows.silence(root: follow.root) }
+                Task { threadMessage = await threadFollows.silence(root: follow.root) }
             }
         }
         .contextMenu {
             Button("Silence thread", systemImage: "bell.slash", role: .destructive) {
-                Task { await threadFollows.silence(root: follow.root) }
+                Task { threadMessage = await threadFollows.silence(root: follow.root) }
             }
         }
     }

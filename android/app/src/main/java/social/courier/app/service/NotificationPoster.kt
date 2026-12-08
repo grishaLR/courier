@@ -45,9 +45,7 @@ object NotificationPoster {
 
         // Its own id, so each notification keeps its own tap action (with a
         // shared request code, every tap opened the newest notification).
-        // A group (a thread's first reply, then its summary) shares one id,
-        // so the summary replaces the first push instead of joining it.
-        val id = if (group.isNotEmpty()) group.hashCode() else System.currentTimeMillis().toInt()
+        val id = System.currentTimeMillis().toInt()
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         // Courier's inbox, switched to the account this is for.
         val inbox = if (forDid.isNotEmpty()) {
@@ -100,7 +98,11 @@ object NotificationPoster {
         val notification = builder.build()
 
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(id, notification)
+        // A group (a thread's first reply, then its summary) is posted
+        // under its name as the tag, so the summary replaces the first push
+        // instead of joining it; a tag can't collide with an untagged id.
+        if (group.isNotEmpty()) manager.notify(group, GROUP_ID, notification)
+        else manager.notify(id, notification)
     }
 
     /**
@@ -169,6 +171,8 @@ object NotificationPoster {
     }
 
     private const val TAG = "NotificationPoster"
+    /** The id under a group's tag: one notification per group. */
+    private const val GROUP_ID = 1
     private const val MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
     private fun channelForType(type: String): String = when (type) {
