@@ -49,7 +49,10 @@ import social.courier.app.api.ApiClient
 import social.courier.app.api.BlogPrefRequest
 import social.courier.app.api.BlogSub
 import social.courier.app.api.ConnectableApp
+import social.courier.app.api.CatchupWindow
 import social.courier.app.api.HydrateRequest
+import social.courier.app.ui.status.CatchupDismissals
+import social.courier.app.ui.status.MissedActivityBanner
 import social.courier.app.model.AppGroup
 import social.courier.app.model.AppInfo
 import social.courier.app.model.CourierNotification
@@ -313,13 +316,30 @@ class MainActivity : ComponentActivity() {
         var loadingDetails by remember { mutableStateOf(setOf<String>()) }
         // URIs tried whose details are still missing.
         var detailsUnavailable by remember { mutableStateOf(setOf<String>()) }
-        var showStatus by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
+        // A recent stretch Courier wasn't listening, offered as a banner.
+        var catchupWindow by remember { mutableStateOf<CatchupWindow?>(null) }
+        var checkingCatchup by remember { mutableStateOf(false) }
+        var catchupNote by remember { mutableStateOf<String?>(null) }
+        val loadCatchup: () -> Unit = {
+            authManager.did?.let { did ->
+                scope.launch {
+                    try {
+                        val res = ApiClient.api.getCatchup("Bearer ${authManager.sessionToken}")
+                        catchupWindow = CatchupDismissals.toShow(
+                            res.windows.orEmpty(), CatchupDismissals.dismissed(this@MainActivity, did),
+                        )
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+        var showStatus by remember { mutableStateOf(false) }
 
         val refresh: () -> Unit = {
             authManager.did?.let { did ->
                 scope.launch {
                     isRefreshing = true
+                    loadCatchup()
                     try {
                         notifications = ApiClient.api.getNotifications("Bearer ${authManager.sessionToken}", did)
                     } catch (_: Exception) {}
@@ -365,6 +385,7 @@ class MainActivity : ComponentActivity() {
             authManager.did?.let { did ->
                 try { notifications = ApiClient.api.getNotifications("Bearer ${authManager.sessionToken}", did) } catch (_: Exception) {}
                 isLoading = false
+                loadCatchup()
             }
         }
 
@@ -439,6 +460,48 @@ class MainActivity : ComponentActivity() {
                     loadingDetails = loadingDetails,
                     detailsUnavailable = detailsUnavailable,
                     onLoadDetails = loadDetails,
+                    catchupBanner = {
+                        catchupWindow?.let { window ->
+                            MissedActivityBanner(
+                                window = window,
+                                checking = checkingCatchup,
+                                note = catchupNote,
+                                onCheck = {
+                                    val did = authManager.did
+                                    if (did != null && !checkingCatchup) scope.launch {
+                                        checkingCatchup = true
+                                        try {
+                                            val res = ApiClient.api.runCatchup("Bearer ${authManager.sessionToken}")
+                                            val w = res.windows.orEmpty().firstOrNull { it.id == window.id } ?: window
+                                            catchupWindow = w
+                                            catchupNote = when {
+                                                !w.done -> "Couldn't check right now. Try again later."
+                                                w.found == 0 -> {
+                                                    CatchupDismissals.dismiss(this@MainActivity, w.id, did)
+                                                    "Nothing was missed."
+                                                }
+                                                else -> null
+                                            }
+                                            if (w.done && w.found > 0) {
+                                                try {
+                                                    notifications = ApiClient.api.getNotifications("Bearer ${authManager.sessionToken}", did)
+                                                } catch (_: Exception) {}
+                                            }
+                                        } catch (_: Exception) {
+                                            catchupNote = "Couldn't check right now. Try again later."
+                                        }
+                                        checkingCatchup = false
+                                    }
+                                },
+                                onDismiss = {
+                                    authManager.did?.let { CatchupDismissals.dismiss(this@MainActivity, window.id, it) }
+                                    catchupWindow = null
+                                    catchupNote = null
+                                },
+                            )
+                            HorizontalDivider()
+                        }
+                    },
                 )
                 AppTab.Preferences -> PreferencesContent(padding = padding, onShowStatus = { showStatus = true })
             }
@@ -459,6 +522,7 @@ class MainActivity : ComponentActivity() {
         loadingDetails: Set<String>,
         detailsUnavailable: Set<String>,
         onLoadDetails: (CourierNotification) -> Unit,
+        catchupBanner: @Composable () -> Unit = {},
     ) {
         val status by StatusMonitor.status.collectAsState()
         val unreachable by StatusMonitor.unreachable.collectAsState()
@@ -478,6 +542,7 @@ class MainActivity : ComponentActivity() {
                 OutageBanner(text, onClick = onShowStatus)
                 HorizontalDivider()
             }
+            catchupBanner()
             if (filters.isNotEmpty()) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -621,6 +686,13 @@ class MainActivity : ComponentActivity() {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
+                    )
+                }
+                if (notification.missed == true) {
+                    Text(
+                        "While Courier wasn't listening",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 // A service was down when this arrived: offer to fetch

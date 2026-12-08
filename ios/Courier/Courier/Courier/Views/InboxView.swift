@@ -13,6 +13,9 @@ struct InboxView: View {
     @State private var selectedFilter: String? = nil // nil = "All"
     @State private var loadingDetails: Set<String> = [] // URIs being filled in
     @State private var detailsUnavailable: Set<String> = [] // tried; still missing
+    @State private var catchupWindow: CatchupWindow?
+    @State private var checkingCatchup = false
+    @State private var catchupNote: String?
 
     /// Unique app names from current notifications for filter tabs
     private var appFilters: [String] {
@@ -30,6 +33,20 @@ struct InboxView: View {
             VStack(spacing: 0) {
                 if let banner = statusMonitor.bannerText {
                     OutageBanner(text: banner) { showStatus = true }
+                    Divider()
+                }
+                if let window = catchupWindow {
+                    MissedActivityBanner(
+                        window: window,
+                        checking: checkingCatchup,
+                        note: catchupNote,
+                        onCheck: { Task { await runCatchup() } },
+                        onDismiss: {
+                            if let did = authManager.did { CatchupDismissals.dismiss(window.id, did: did) }
+                            catchupWindow = nil
+                            catchupNote = nil
+                        }
+                    )
                     Divider()
                 }
 
@@ -209,8 +226,39 @@ struct InboxView: View {
         }
     }
 
+    /// Shows a banner for a recent stretch Courier wasn't listening.
+    private func loadCatchup() async {
+        guard let did = authManager.did,
+              let res = try? await APIClient.shared.getCatchup() else { return }
+        catchupWindow = CatchupDismissals.toShow(res.windows, did: did)
+    }
+
+    /// "Check for missed activity": runs catch-up now and shows the result.
+    private func runCatchup() async {
+        guard let did = authManager.did, let shown = catchupWindow else { return }
+        checkingCatchup = true
+        defer { checkingCatchup = false }
+        do {
+            let res = try await APIClient.shared.runCatchup()
+            let window = res.windows.first { $0.id == shown.id } ?? shown
+            catchupWindow = window
+            if !window.done {
+                catchupNote = "Couldn't check right now. Try again later."
+            } else if window.found == 0 {
+                catchupNote = "Nothing was missed."
+                CatchupDismissals.dismiss(window.id, did: did)
+            } else {
+                catchupNote = nil
+                await loadNotifications()
+            }
+        } catch {
+            catchupNote = "Couldn't check right now. Try again later."
+        }
+    }
+
     private func loadNotifications() async {
         guard let did = authManager.did else { return }
+        Task { await loadCatchup() }
         isLoading = true
         do {
             let fetched = try await APIClient.shared.getNotifications(did: did)
@@ -299,6 +347,12 @@ struct NotificationRow: View {
 
                 // A service was down when this arrived: offer to fetch
                 // what's missing (the server also retries on its own).
+                if notification.missed == true {
+                    Label("While Courier wasn't listening", systemImage: "clock.arrow.circlepath")
+                        .font(.caption2)
+                        .foregroundStyle(Color("SecondaryText"))
+                }
+
                 if notification.isIncomplete {
                     Button(action: onLoadDetails) {
                         if loadingDetails {

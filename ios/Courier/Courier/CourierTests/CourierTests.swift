@@ -27,4 +27,17 @@ struct CourierTests {
         #expect(merged.first?.fromName == "Alice")
         #expect(merged.first?.isIncomplete == false)
     }
+
+    @Test func catchupBannerShowsTheLatestWorthShowing() throws {
+        let did = "did:plc:test-\(UUID().uuidString)"
+        let unchecked = CatchupWindow(from: "2026-12-01T10:00:00Z", to: "2026-12-01T11:00:00Z", done: false, found: 0)
+        let empty = CatchupWindow(from: "2026-12-03T10:00:00Z", to: "2026-12-03T11:00:00Z", done: true, found: 0)
+        let found = CatchupWindow(from: "2026-12-05T10:00:00.123Z", to: "2026-12-05T11:00:00Z", done: true, found: 4)
+        // Oldest first from the server; the latest worth showing wins, and
+        // one that found nothing isn't shown.
+        #expect(CatchupDismissals.toShow([unchecked, empty, found], did: did) == found)
+        CatchupDismissals.dismiss(found.id, did: did)
+        #expect(CatchupDismissals.toShow([unchecked, empty, found], did: did) == unchecked)
+        #expect(found.fromDate != nil && !found.rangeText.isEmpty)
+    }
 }

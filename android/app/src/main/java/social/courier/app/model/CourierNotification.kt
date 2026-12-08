@@ -19,6 +19,8 @@ data class CourierNotification(
     val createdAt: String,
     /** Details a service failed to give ("profile", "text"); see "Load details". */
     val incomplete: List<String>? = null,
+    /** Found by catch-up after Courier wasn't listening; never pushed. */
+    val missed: Boolean? = null,
 ) {
     val isIncomplete: Boolean
         get() = !incomplete.isNullOrEmpty()

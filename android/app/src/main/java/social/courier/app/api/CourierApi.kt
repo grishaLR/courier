@@ -38,6 +38,13 @@ data class StatusResponse(val status: String)
 
 data class HydrateRequest(val uri: String)
 
+/** A stretch Courier wasn't listening, and what catch-up found for this account. */
+data class CatchupWindow(val from: String, val to: String, val done: Boolean, val found: Int) {
+    val id: String get() = "$from|$to"
+}
+
+data class CatchupResponse(val windows: List<CatchupWindow>? = null)
+
 /** [did] releases the device for one account; without it, for every account on it. */
 data class ReleaseTokenRequest(val deviceToken: String, val did: String? = null)
 /** What /status says: each service Courier relies on, and a banner when delivery is affected. */
@@ -125,6 +132,14 @@ interface CourierApi {
 
     @DELETE("notifications")
     suspend fun clearNotifications(@Header("Authorization") bearer: String): StatusResponse
+
+    /** Recent stretches Courier wasn't listening, and what catch-up found. */
+    @GET("catchup")
+    suspend fun getCatchup(@Header("Authorization") bearer: String): CatchupResponse
+
+    /** Runs catch-up for this account now; returns the same as getCatchup. */
+    @POST("catchup")
+    suspend fun runCatchup(@Header("Authorization") bearer: String): CatchupResponse
 
     /** Fills in details a service failed to give; returns the notification. */
     @POST("notifications/hydrate")
