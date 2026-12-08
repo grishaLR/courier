@@ -1338,7 +1338,8 @@
     "faviconUrl": "",
     "spacedustSources": [
       "fyi.unravel.frontpage.vote:subject.uri",
-      "fyi.unravel.frontpage.comment:post.uri"
+      "fyi.unravel.frontpage.comment:post.uri",
+      "fyi.unravel.frontpage.comment:parent.uri"
     ]
   },
   {
@@ -3003,7 +3004,6 @@
     "spacedustSources": [
       "sh.tangled.feed.reaction:subject",
       "sh.tangled.feed.star:subject",
-      "sh.tangled.feed.star:subject.did",
       "sh.tangled.repo.issue.comment:issue",
       "sh.tangled.repo.pull.comment:pull"
     ]

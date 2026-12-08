@@ -124,7 +124,7 @@ func (r *Resolver) ResolveDeepLink(ctx context.Context, atURI string) string {
 	case strings.HasPrefix(parsed.Collection, "sh.tangled.repo.issue"):
 		return r.resolveTangledIssue(ctx, parsed, handle)
 
-	case strings.HasPrefix(parsed.Collection, "sh.tangled.repo.pr"):
+	case strings.HasPrefix(parsed.Collection, "sh.tangled.repo.pull"):
 		return r.resolveTangledPR(ctx, parsed, handle)
 
 	case strings.HasPrefix(parsed.Collection, "sh.tangled"):
@@ -307,7 +307,7 @@ func (r *Resolver) resolveTangledPR(ctx context.Context, parsed *ATURI, handle s
 		return fmt.Sprintf("https://tangled.org/%s", handle)
 	}
 
-	repoURI := extractJSONString(record, "repo")
+	repoURI := tangledPullRepo(record)
 	if repoURI == "" {
 		return fmt.Sprintf("https://tangled.org/%s", handle)
 	}
@@ -324,6 +324,43 @@ func (r *Resolver) resolveTangledPR(ctx context.Context, parsed *ATURI, handle s
 	}
 
 	return fmt.Sprintf("https://tangled.org/%s/%s/pulls", repoOwnerHandle, repoName)
+}
+
+// tangledPullRepo is the at-uri of the repo a pull request is for: under
+// target today (which may instead name the repo's own DID: no URI then), at
+// the top level in older records.
+func tangledPullRepo(record map[string]interface{}) string {
+	for _, keys := range [][]string{{"target", "repo"}, {"repo"}} {
+		if u := extractJSONString(record, keys...); strings.HasPrefix(u, "at://") {
+			return u
+		}
+	}
+	return ""
+}
+
+// tangledRepoName is a repo record's name: its name field, or in older
+// records (which have none) its record key.
+func tangledRepoName(record map[string]interface{}, rkey string) string {
+	if name := extractJSONString(record, "name"); name != "" {
+		return name
+	}
+	if isTID(rkey) {
+		return ""
+	}
+	return rkey
+}
+
+// isTID says whether s looks like a TID record key.
+func isTID(s string) bool {
+	if len(s) != 13 {
+		return false
+	}
+	for _, c := range s {
+		if !strings.ContainsRune("234567abcdefghijklmnopqrstuvwxyz", c) {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Resolver) resolveTangledRepoName(ctx context.Context, repoURI string) string {
@@ -343,7 +380,7 @@ func (r *Resolver) resolveTangledRepoName(ctx context.Context, repoURI string) s
 		return ""
 	}
 
-	name := extractJSONString(record, "name")
+	name := tangledRepoName(record, parsed.RKey)
 	if name != "" {
 		// Cache for 24h
 		r.cacheSet(ctx, cacheKey, name, 24*time.Hour)
@@ -425,7 +462,7 @@ func (r *Resolver) richPreview(ctx context.Context, collection string, record ma
 			title = extractJSONString(record, "body")
 		}
 		repoName := ""
-		if repoURI := extractJSONString(record, "repo"); repoURI != "" {
+		if repoURI := tangledPullRepo(record); repoURI != "" {
 			repoName = r.resolveTangledRepoName(ctx, repoURI)
 		}
 		if repoName != "" && title != "" {

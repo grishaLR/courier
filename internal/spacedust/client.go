@@ -65,10 +65,11 @@ var DefaultSources = []Source{
 	"app.bsky.feed.post:embed.record.uri",
 	"app.bsky.feed.post:facets.features.did",
 	"app.bsky.graph.follow:subject",
-	// Tangled (stars: older records name the repo's URI, newer its DID)
+	// Tangled. Newer stars name the repo's own DID (subject.did), which
+	// no user has: those can't reach the owner until repo DIDs are mapped
+	// to owners (their sh.tangled.repo records list repoDid).
 	"sh.tangled.feed.reaction:subject",
 	"sh.tangled.feed.star:subject",
-	"sh.tangled.feed.star:subject.did",
 	"sh.tangled.repo.issue.comment:issue",
 	"sh.tangled.repo.pull.comment:pull",
 	// Grain (subject is a bare at-uri)
