@@ -145,6 +145,8 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 		handle = did // we'll hydrate the handle later
 	}
 
+	// Without preferences in the request (the apps send none at sign-in),
+	// the account keeps its own; a new account starts with the defaults.
 	prefs := registry.DefaultPreferences()
 	if req.Preferences != nil {
 		prefs = *req.Preferences
@@ -159,6 +161,8 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 		PushP256dh:  p256dh,
 		PushAuth:    auth,
 		Preferences: prefs,
+
+		KeepPreferences: req.Preferences == nil,
 	}
 
 	if err := h.reg.Register(r.Context(), user); err != nil {

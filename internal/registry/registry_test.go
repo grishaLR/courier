@@ -262,3 +262,32 @@ func TestRegisterWithoutTokenKeepsTheStoredOne(t *testing.T) {
 		t.Fatalf("fresh: %+v", u)
 	}
 }
+
+// Signing in sends no preferences: the account keeps the ones it chose,
+// and a new account starts with the defaults.
+func TestRegisterWithoutPreferencesKeepsTheStoredOnes(t *testing.T) {
+	r := testRegistry(t)
+	ctx := context.Background()
+	chosen := DefaultPreferences()
+	chosen.Likes = false
+	chosen.Reposts = false
+	if err := r.Register(ctx, &User{DID: "did:plc:prefs", Handle: "a.test", DeviceToken: "abcdef", Platform: "ios", Preferences: chosen}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Register(ctx, &User{DID: "did:plc:prefs", Handle: "a.test", Preferences: DefaultPreferences(), KeepPreferences: true}); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := r.GetUser(ctx, "did:plc:prefs"); u == nil || u.Preferences.Likes || u.Preferences.Reposts || !u.Preferences.Replies {
+		t.Fatalf("preferences reset: %+v", u)
+	}
+	// Sent on purpose, they're stored.
+	r.Register(ctx, &User{DID: "did:plc:prefs", Handle: "a.test", Preferences: DefaultPreferences()})
+	if u, _ := r.GetUser(ctx, "did:plc:prefs"); !u.Preferences.Likes {
+		t.Fatalf("explicit preferences not stored: %+v", u.Preferences)
+	}
+	// A new account gets the defaults.
+	r.Register(ctx, &User{DID: "did:plc:newprefs", Handle: "b.test", Preferences: DefaultPreferences(), KeepPreferences: true})
+	if u, _ := r.GetUser(ctx, "did:plc:newprefs"); u == nil || u.Preferences != DefaultPreferences() {
+		t.Fatalf("new account: %+v", u)
+	}
+}

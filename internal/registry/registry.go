@@ -22,6 +22,9 @@ type User struct {
 	PushP256dh  string      `json:"-"`
 	PushAuth    string      `json:"-"`
 	Preferences Preferences `json:"preferences"`
+	// KeepPreferences: a sign-in that sent no preferences. Register then
+	// keeps the stored ones, writing Preferences only for a new account.
+	KeepPreferences bool `json:"-"`
 }
 
 type Preferences struct {
@@ -205,9 +208,15 @@ func (r *Registry) Register(ctx context.Context, u *User) error {
 	prefs, _ := json.Marshal(u.Preferences)
 	pipe := r.rdb.Pipeline()
 	fields := map[string]interface{}{
-		"did":         u.DID,
-		"handle":      u.Handle,
-		"preferences": string(prefs),
+		"did":    u.DID,
+		"handle": u.Handle,
+	}
+	// Signing in on another device mustn't reset the push settings chosen
+	// on this one: the apps send none at sign-in.
+	if u.KeepPreferences {
+		pipe.HSetNX(ctx, userKey(u.DID), "preferences", string(prefs))
+	} else {
+		fields["preferences"] = string(prefs)
 	}
 	// A device with no push token (a simulator, or push not allowed yet)
 	// signing in must not take pushes away from the device that has one:
