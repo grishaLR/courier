@@ -63,6 +63,7 @@ var DefaultSources = []Source{
 	"app.bsky.feed.repost:subject.uri",
 	"app.bsky.feed.post:reply.parent.uri",
 	"app.bsky.feed.post:embed.record.uri",
+	"app.bsky.feed.post:embed.record.record.uri", // quote with media
 	"app.bsky.feed.post:facets.features.did",
 	"app.bsky.graph.follow:subject",
 	// Tangled. Newer stars name the repo's own DID (subject.did), which
