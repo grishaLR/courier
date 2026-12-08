@@ -135,6 +135,11 @@ func classifyPost(record json.RawMessage, watchedDID string, base *Notification)
 			Type   string `json:"$type"`
 			Record *struct {
 				URI string `json:"uri"`
+				// app.bsky.embed.recordWithMedia: the quoted post is
+				// one level further in (embed.record.record.uri).
+				Record *struct {
+					URI string `json:"uri"`
+				} `json:"record,omitempty"`
 			} `json:"record,omitempty"`
 		} `json:"embed,omitempty"`
 	}
@@ -153,18 +158,8 @@ func classifyPost(record json.RawMessage, watchedDID string, base *Notification)
 	// Quote post (plain embed.record or embed.recordWithMedia wrapper)
 	if post.Embed != nil && post.Embed.Record != nil {
 		uri := post.Embed.Record.URI
-		if uri == "" {
-			// app.bsky.embed.recordWithMedia: quoted record is nested under embed.record.record
-			type recordWithMedia struct {
-				Record struct {
-					URI string `json:"uri"`
-				} `json:"record"`
-			}
-			var rwm recordWithMedia
-			if b, err := json.Marshal(post.Embed.Record); err == nil {
-				_ = json.Unmarshal(b, &rwm)
-				uri = rwm.Record.URI
-			}
+		if uri == "" && post.Embed.Record.Record != nil {
+			uri = post.Embed.Record.Record.URI
 		}
 		if strings.Contains(uri, watchedDID) {
 			base.Type = Quote

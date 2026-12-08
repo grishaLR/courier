@@ -31,7 +31,8 @@ func ClassifyLink(event *Event) *classifier.Notification {
 		switch link.Source {
 		case "app.bsky.feed.post:reply.parent.uri":
 			notif.Type = classifier.Reply
-		case "app.bsky.feed.post:embed.record.uri":
+		case "app.bsky.feed.post:embed.record.uri",
+			"app.bsky.feed.post:embed.record.record.uri": // quote with media
 			notif.Type = classifier.Quote
 		case "app.bsky.feed.post:facets.features.did":
 			notif.Type = classifier.Mention
