@@ -62,6 +62,11 @@ type CatalogApp struct {
 	// SpacedustSources lists the "collection:field" pairs Spacedust needs to deliver
 	// notifications for this app. Omit for apps with no interactive notification model.
 	SpacedustSources []string `json:"spacedustSources,omitempty"`
+	// AliasSources are "collection:path" pairs in a user's own records whose
+	// value is another DID they own: Tangled repos have their own DIDs,
+	// declared in sh.tangled.repo (repoDid). Records naming such a DID
+	// notify its owner. See internal/aliases.
+	AliasSources []string `json:"aliasSources,omitempty"`
 	// PushConnector is set for apps whose notifications can't be read from the
 	// firehose (e.g. private data in permissioned spaces) but which deliver Web
 	// Push to an endpoint the user registers. Courier registers its own
@@ -235,6 +240,15 @@ func SpacedustSources() []string {
 		if !strings.HasSuffix(src, ":$rkey") {
 			out = append(out, src)
 		}
+	}
+	return out
+}
+
+// AliasSources returns every app's alias sources.
+func AliasSources() []string {
+	var out []string
+	for _, app := range CatalogAll() {
+		out = append(out, app.AliasSources...)
 	}
 	return out
 }

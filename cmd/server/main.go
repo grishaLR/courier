@@ -26,6 +26,7 @@ import (
 	"google.golang.org/api/option"
 
 	"github.com/grishalr/courier-social/api/handlers"
+	"github.com/grishalr/courier-social/internal/aliases"
 	"github.com/grishalr/courier-social/internal/appicons"
 	"github.com/grishalr/courier-social/internal/auth"
 	"github.com/grishalr/courier-social/internal/blocks"
@@ -130,6 +131,10 @@ func main() {
 	// Accounts each user blocked on Bluesky: their notifications are dropped
 	// on every app.
 	blockStore := blocks.New(rdb, linkResolver.PDS, netguard.NewClient(15*time.Second))
+	// Other DIDs a user owns (Tangled repos have their own): records naming
+	// one notify its owner. Which records declare them comes from the
+	// catalog's aliasSources.
+	aliasStore := aliases.New(rdb, linkResolver.PDS, netguard.NewClient(15*time.Second), registry.AliasSources())
 	// Until a user's list has loaded (their PDS unreachable), Constellation
 	// says whether they've blocked an account.
 	if u := env("CONSTELLATION_URL", "https://constellation.microcosm.blue"); u != "off" {
@@ -180,6 +185,23 @@ func main() {
 	didSet := make(map[string]bool, len(watchedDIDs))
 	for _, d := range watchedDIDs {
 		didSet[d] = true
+	}
+
+	if err := aliasStore.Resync(ctx); err != nil {
+		log.Printf("aliases: initial load: %v", err)
+	}
+	// ownerOf says who a DID a record names is for: a watched user, or the
+	// watched owner of an alias, with the record declaring it (the repo).
+	ownerOf := func(did string) (owner, subject string, ok bool) {
+		didMu.RLock()
+		defer didMu.RUnlock()
+		if didSet[did] {
+			return did, "", true
+		}
+		if a, found := aliasStore.Owner(did); found && didSet[a.Owner] {
+			return a.Owner, a.Record, true
+		}
+		return "", "", false
 	}
 
 	cursor, _ := reg.GetCursor(ctx)
@@ -599,11 +621,7 @@ func main() {
 	// With wait set (a standby replaying an outage) it waits for queue space
 	// instead of dropping, until ctx is done.
 	classifyForWatched := func(ctx context.Context, event *jetstream.Event, wait bool) {
-		notifs := classifier.ClassifyWatched(event, func(did string) bool {
-			didMu.RLock()
-			defer didMu.RUnlock()
-			return didSet[did]
-		})
+		notifs := classifier.ClassifyFor(event, ownerOf)
 		for _, notif := range notifs {
 			if wait {
 				enqueueWait(ctx, notif)
@@ -629,6 +647,21 @@ func main() {
 				}
 			}
 			return
+		}
+		// A Courier user created or deleted a record declaring an alias
+		// (a Tangled repo, with its own DID).
+		if event.Commit != nil && aliasStore.Declares(event.Commit.Collection) {
+			didMu.RLock()
+			watched := didSet[event.Did]
+			didMu.RUnlock()
+			if watched {
+				switch event.Commit.Operation {
+				case "create", "update": // existing repos get their DID by an update
+					aliasStore.WrittenAsync(event.Did, event.Commit.Collection, event.Commit.RKey, event.Commit.Record)
+				case "delete":
+					aliasStore.Deleted(context.Background(), event.Did, event.Commit.Collection, event.Commit.RKey)
+				}
+			}
 		}
 		// In hybrid mode Jetstream only needs to handle non-bsky events.
 		// wantedDIDs filters server-side so only events FROM watched users/authors arrive.
@@ -665,6 +698,7 @@ func main() {
 				notif.ForDID = parts[0]
 			}
 		}
+		routeToOwner(notif, ownerOf)
 		// Skip only if the actor is acting on their own content
 		if notif.FromDID == notif.ForDID {
 			log.Printf("🔍 spacedust: skipping own write from %s", notif.FromDID)
@@ -702,7 +736,7 @@ func main() {
 				sdFailover.Gap(from, to, requested)
 			}
 		}))
-		sdClient = spacedust.NewClient(spacedustURLs, watchedDIDs, onSpacedustEvent, sdOpts...)
+		sdClient = spacedust.NewClient(spacedustURLs, append(append([]string{}, watchedDIDs...), aliasStore.All()...), onSpacedustEvent, sdOpts...)
 		log.Println("event source: spacedust (bluesky interactions)")
 
 		// Jetstream handles blog posts and subscription management only.
@@ -714,6 +748,7 @@ func main() {
 			jsOpts = append(jsOpts, jetstream.WithCursor(cursor))
 		}
 		jsCols := append(subscriptions.JetstreamCollections(registry.NonBskyNotificationCollections()), blocks.Collection)
+		jsCols = append(jsCols, aliasStore.Collections()...)
 		jsOpts = append(jsOpts, jetstream.WithCollections(jsCols))
 		// Blocks alone arrive many times a second, so minutes of silence
 		// means the stream is stuck even if it still answers pings.
@@ -771,6 +806,31 @@ func main() {
 		log.Println("event source: jetstream only")
 	}
 
+	// Spacedust follows alias DIDs (Tangled repos) as it does users, as they
+	// appear and go, here or on another machine.
+	aliasStore.OnChange = func(added, removed []string) {
+		if sdClient == nil {
+			return
+		}
+		for _, d := range added {
+			sdClient.AddDID(d)
+		}
+		for _, d := range removed {
+			sdClient.RemoveDID(d)
+		}
+		sdClient.Reconnect()
+	}
+	// Hourly (and now), reload the aliases of users not loaded in a day.
+	go aliasStore.Run(ctx, func() []string {
+		didMu.RLock()
+		defer didMu.RUnlock()
+		out := make([]string, 0, len(didSet))
+		for d := range didSet {
+			out = append(out, d)
+		}
+		return out
+	})
+
 	// HTTP API
 	// discover finds a user's blog subscriptions in the background.
 	discover := func(did string) {
@@ -800,6 +860,7 @@ func main() {
 			return false
 		}
 		blockStore.LoadAsync(did)
+		aliasStore.LoadAsync(did)
 		if sdClient != nil {
 			sdClient.AddDID(did)
 			sdClient.Reconnect() // Spacedust needs reconnect to update DIDs
@@ -987,7 +1048,10 @@ func main() {
 		for _, app := range registry.CatalogAll() {
 			prefixes = append(prefixes, app.Prefixes()...)
 		}
-		bf.Targets = catchup.RepoTargets(catchupSvc, linkResolver.PDS, prefixes)
+		repoTargets := catchup.RepoTargets(catchupSvc, linkResolver.PDS, prefixes)
+		bf.Targets = func(ctx context.Context, did string, w catchup.Window) []string {
+			return append(repoTargets(ctx, did, w), aliasStore.Of(did)...)
+		}
 		bf.Deliver = func(ctx context.Context, did string, l catchup.Link) bool {
 			notif := spacedust.ClassifyLink(&spacedust.Event{Kind: "link", Link: spacedust.Link{
 				Operation: "create", Source: l.Source, SourceRecord: l.Record, Subject: l.Target,
@@ -996,6 +1060,9 @@ func main() {
 				return false
 			}
 			notif.ForDID = did
+			if a, ok := aliasStore.Owner(notif.SubjectURI); ok && a.Owner == did {
+				notif.SubjectURI = a.Record
+			}
 			// Bluesky for a user with a grant: the Bluesky fetch pages
 			// back to its last fetch, with their mutes and filters.
 			if strings.HasPrefix(notif.Collection, "app.bsky.") && bskyFetcher.Handles(ctx, did) {
@@ -2077,4 +2144,18 @@ func publicStatusCORS(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// routeToOwner points a Spacedust link to an alias (a Tangled repo's own
+// DID) at the alias's watched owner, with the record declaring it (the
+// repo) as the subject when the link named the alias itself.
+func routeToOwner(n *classifier.Notification, route func(did string) (owner, subject string, ok bool)) {
+	owner, subject, ok := route(n.ForDID)
+	if !ok || owner == n.ForDID {
+		return
+	}
+	if n.SubjectURI == n.ForDID {
+		n.SubjectURI = subject
+	}
+	n.ForDID = owner
 }
