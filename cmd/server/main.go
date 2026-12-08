@@ -1725,6 +1725,11 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 	if n.SubjectText != "" {
 		preview = "\n" + n.SubjectText
 	}
+	if n.ContextText != "" {
+		// Their words first, then what they answered: marked, so an
+		// image-only reply's context can't read as theirs.
+		preview += "\n↳ " + shorten(n.ContextText, 80)
+	}
 
 	noun := subjectNoun(n.SubjectURI)
 
@@ -1824,7 +1829,10 @@ type EnrichedNotification struct {
 	AppName     string                      `json:"appName,omitempty"`
 	AppFavicon  string                      `json:"appFavicon,omitempty"`
 	SubjectText string                      `json:"subjectText,omitempty"`
-	CreatedAt   string                      `json:"createdAt"`
+	// ContextText is what a reply answered or a quote quoted (usually
+	// yours), when SubjectText is their words.
+	ContextText string `json:"contextText,omitempty"`
+	CreatedAt   string `json:"createdAt"`
 	// Count is how many people (this one included) did the same to the
 	// subject, when known; see addCount.
 	Count int `json:"count,omitempty"`
@@ -1892,10 +1900,12 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 	}
 
 	// Fetch subject text preview (what was liked/replied to)
+	var contextText string
+	var contextMissing bool
 	if lr != nil {
 		textURI := ""
 		switch {
-		case theirPost(notif):
+		case theirWords(notif):
 			// Their words, not your post: what they replied, quoted or
 			// mentioned you with. From the event when it came with the
 			// record (an image-only post has no text: nothing to fetch);
@@ -1905,6 +1915,16 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 				subjectText = lr.RecordText(ctx, notif.Collection, notif.Record)
 			} else {
 				textURI = notif.URI
+			}
+			// And what they replied to or quoted, as context (a mention
+			// has none: its subject is you).
+			if strings.HasPrefix(notif.SubjectURI, "at://") {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					text, err := lr.FetchRecordTextErr(ctx, notif.SubjectURI)
+					contextText, contextMissing = text, err != nil
+				}()
 			}
 		case notif.Type == classifier.Invite && notif.SubjectURI == "":
 			// Invited by DID: the invite itself says to what (an event).
@@ -1969,21 +1989,38 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 		e.FromAvatar = profile.Avatar
 	}
 	e.SubjectText = subjectText
+	e.ContextText = contextText
 	e.DeepLink = deepLink
 	if profileMissing {
 		e.Incomplete = append(e.Incomplete, missingProfile)
 	}
-	if textMissing {
+	if textMissing || contextMissing {
 		e.Incomplete = append(e.Incomplete, missingText)
 	}
 	addCount(ctx, ac, notif, e)
 	return e
 }
 
+// shorten cuts s to max characters (runes), with an ellipsis.
+func shorten(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return strings.TrimSpace(string(r[:max-1])) + "…"
+}
+
+// theirWords reports whether the push shows what someone wrote to you, with
+// what it answered as context: a reply in any app (a comment on your photo,
+// issue or post), and a Bluesky quote or mention.
+func theirWords(n *classifier.Notification) bool {
+	return n.Type == classifier.Reply || theirPost(n)
+}
+
 // theirPost reports whether the push is about a Bluesky post someone wrote
-// to you (a reply, quote or mention): it shows and opens their post. Other
-// apps' replies (Tangled, Grain and Arabica comments) keep showing what
-// was commented on.
+// to you (a reply, quote or mention): it opens their post. Other apps'
+// comments open what was commented on, where the app shows the comment
+// (their own record often links only to their profile).
 func theirPost(n *classifier.Notification) bool {
 	switch n.Type {
 	case classifier.Reply, classifier.Quote, classifier.Mention:

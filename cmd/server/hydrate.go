@@ -85,7 +85,14 @@ func rehydrate(ctx context.Context, d hydrateDeps, e *EnrichedNotification) bool
 		case missingProfile:
 			e.FromHandle, e.FromName, e.FromAvatar = fresh.FromHandle, fresh.FromName, fresh.FromAvatar
 		case missingText:
-			e.SubjectText = fresh.SubjectText
+			// Either may have been the one missing (their words, or what
+			// they answered): take what arrived, keep what was there.
+			if fresh.SubjectText != "" {
+				e.SubjectText = fresh.SubjectText
+			}
+			if fresh.ContextText != "" {
+				e.ContextText = fresh.ContextText
+			}
 		}
 	}
 	if e.DeepLink == "" {

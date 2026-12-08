@@ -355,6 +355,14 @@ struct NotificationRow: View {
                         .lineLimit(1)
                 }
 
+                // What their words answered, marked as such (as in the push).
+                if let context = notification.contextText, !context.isEmpty {
+                    Text("↳ " + context)
+                        .font(.caption2)
+                        .foregroundStyle(Color("SecondaryText").opacity(0.8))
+                        .lineLimit(1)
+                }
+
                 // A service was down when this arrived: offer to fetch
                 // what's missing (the server also retries on its own).
                 if notification.missed == true {

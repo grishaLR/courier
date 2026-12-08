@@ -10,6 +10,8 @@ data class CourierNotification(
     val uri: String,
     val subjectUri: String? = null,
     val subjectText: String? = null,
+    /** What a reply answered or a quote quoted, when subjectText is their words. */
+    val contextText: String? = null,
     val deepLink: String? = null,
     val fromHandle: String? = null,
     val fromName: String? = null,

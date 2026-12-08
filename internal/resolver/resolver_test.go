@@ -1,6 +1,10 @@
 package resolver
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"testing"
+)
 
 func TestTangledPullRepo(t *testing.T) {
 	repo := "at://did:plc:owner/sh.tangled.repo/3mcrg2wxh3422"
@@ -28,5 +32,26 @@ func TestTangledRepoName(t *testing.T) {
 	}
 	if got := tangledRepoName(map[string]interface{}{}, "3mjzbu2feiq22"); got != "" {
 		t.Errorf("no name, TID key: %q", got)
+	}
+}
+
+// Comments read as their own words, from the field each app uses.
+func TestCommentText(t *testing.T) {
+	r := &Resolver{}
+	for collection, record := range map[string]string{
+		"sh.tangled.repo.issue.comment": `{"body":"Fixed in 0.2.0","issue":"at://x/sh.tangled.repo.issue/1"}`,
+		"sh.tangled.repo.pull.comment":  `{"body":"lgtm!","pull":"at://x/sh.tangled.repo.pull/1"}`,
+		"fyi.unravel.frontpage.comment": `{"content":"This was such a good read.","post":{"uri":"at://x/fyi.unravel.frontpage.post/1"}}`,
+		"social.arabica.alpha.comment":  `{"text":"test comment","subject":{"uri":"at://x/y/1"}}`,
+		"social.grain.comment":          `{"text":"lovely","subject":"at://x/social.grain.photo/1"}`,
+		"sh.tangled.feed.comment":       `{"body":"nice catch","subject":{"uri":"at://x/sh.tangled.repo.issue/1"}}`,
+		"org.tangled.feed.comment":      `{"body":"merged","subject":{"uri":"at://x/sh.tangled.repo.pull/1"},"replyTo":{"uri":"at://x/org.tangled.feed.comment/1"}}`,
+	} {
+		var want map[string]interface{}
+		_ = json.Unmarshal([]byte(record), &want)
+		got := r.RecordText(context.Background(), collection, json.RawMessage(record))
+		if got == "" || (got != want["body"] && got != want["content"] && got != want["text"]) {
+			t.Errorf("%s: %q", collection, got)
+		}
 	}
 }
