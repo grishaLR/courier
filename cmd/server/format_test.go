@@ -23,3 +23,19 @@ func TestFormatPushInboundMention(t *testing.T) {
 		t.Errorf("body = %q", body)
 	}
 }
+
+func TestFormatPushInvites(t *testing.T) {
+	for _, tc := range []struct {
+		collection, text, want string
+	}{
+		{"community.lexicon.calendar.unspecced.invite", "Atmosphere Meetup", "Alice invited you\nAtmosphere Meetup"},
+		{"sh.tangled.repo.collaborator", "", "Alice added you as a collaborator"},
+	} {
+		_, body := formatPush(&EnrichedNotification{
+			Type: classifier.Invite, Collection: tc.collection, FromName: "Alice", SubjectText: tc.text,
+		})
+		if body != tc.want {
+			t.Errorf("%s: body = %q", tc.collection, body)
+		}
+	}
+}

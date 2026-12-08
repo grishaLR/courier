@@ -190,9 +190,10 @@ func CatalogByHost(host string) (*CatalogApp, bool) {
 	return nil, false
 }
 
-// SpacedustSources returns the union of all SpacedustSources across the catalog.
-// Used to build the global Spacedust subscription.
-func SpacedustSources() []string {
+// NotificationSources returns every "collection:path" source in the catalog:
+// the fields of an app's records that point at the person they're for. The
+// firehose classifier matches all of them.
+func NotificationSources() []string {
 	seen := make(map[string]bool)
 	var out []string
 	for _, app := range CatalogAll() {
@@ -201,6 +202,20 @@ func SpacedustSources() []string {
 				seen[src] = true
 				out = append(out, src)
 			}
+		}
+	}
+	return out
+}
+
+// SpacedustSources is NotificationSources without those keyed by record key
+// ("collection:$rkey"): Spacedust and Constellation only see links inside a
+// record, so those come from the firehose alone. Used for the Spacedust
+// subscription and catch-up.
+func SpacedustSources() []string {
+	var out []string
+	for _, src := range NotificationSources() {
+		if !strings.HasSuffix(src, ":$rkey") {
+			out = append(out, src)
 		}
 	}
 	return out

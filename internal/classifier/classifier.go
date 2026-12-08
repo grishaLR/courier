@@ -27,6 +27,7 @@ const (
 	Play         NotificationType = "play"
 	Recommend    NotificationType = "recommend"
 	Vote         NotificationType = "vote"
+	Invite       NotificationType = "invite" // to an event, or onto a repo as a collaborator
 	BlogPost     NotificationType = "blogPost"
 	Generic      NotificationType = "generic"
 	Unknown      NotificationType = "unknown"
@@ -98,7 +99,15 @@ func Classify(event *jetstream.Event, watchedDID string) *Notification {
 			return base
 		}
 	default:
-		// Unknown collection: scan for any at:// URI referencing the watched DID
+		// Other apps: the catalog says which fields point at the person a
+		// record is for (the same paths Spacedust matches), so a follow
+		// naming them by DID counts, and a URI elsewhere in the record
+		// (a source, a label) doesn't.
+		if paths := sourcePaths(c.Collection); len(paths) > 0 {
+			return matchPaths(c.RKey, c.Record, paths, watchedDID, base)
+		}
+		// No paths for it (blog subscriptions and documents): any at:// URI
+		// referencing the watched DID.
 		if refersTo(c.Record, watchedDID) {
 			base.Type = inferTypeFromCollection(c.Collection)
 			base.SubjectURI = extractFirstATURI(c.Record, watchedDID)
@@ -187,6 +196,8 @@ func inferTypeFromCollection(collection string) NotificationType {
 
 	// App-specific matches first (more specific wins)
 	switch {
+	case strings.Contains(parts, "invite") || strings.Contains(parts, "collaborator"):
+		return Invite
 	case strings.Contains(parts, "feed.star") || strings.HasSuffix(parts, ".star"):
 		return Star
 	case strings.Contains(parts, "feed.reaction") || strings.HasSuffix(parts, ".reaction"):

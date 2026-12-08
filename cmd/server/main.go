@@ -168,6 +168,8 @@ func main() {
 	} else {
 		log.Printf("catalog file not found (%s), using built-in catalog", catalogPath)
 	}
+	// Which fields of other apps' records point at the person they're for.
+	classifier.SetSources(registry.NotificationSources())
 
 	// Seed app registry
 	if err := reg.SeedDefaultApps(ctx); err != nil {
@@ -1702,6 +1704,11 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 		return "New Recommend" + titleSuffix, fmt.Sprintf("%s recommended your post%s", name, preview)
 	case classifier.Vote:
 		return "New Vote" + titleSuffix, fmt.Sprintf("%s voted on your poll%s", name, preview)
+	case classifier.Invite:
+		if strings.Contains(n.Collection, "collaborator") {
+			return "New Invite" + titleSuffix, fmt.Sprintf("%s added you as a collaborator%s", name, preview)
+		}
+		return "New Invite" + titleSuffix, fmt.Sprintf("%s invited you%s", name, preview)
 	case classifier.BlogPost:
 		return "New Post" + titleSuffix, fmt.Sprintf("%s published a new post%s", name, preview)
 	default:
@@ -1827,6 +1834,13 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 			// record (an image-only post has no text: nothing to fetch);
 			// fetched otherwise (Spacedust sends only the link). If that
 			// fails, no preview: your own post would read as theirs.
+			if len(notif.Record) > 0 {
+				subjectText = lr.RecordText(ctx, notif.Collection, notif.Record)
+			} else {
+				textURI = notif.URI
+			}
+		case notif.Type == classifier.Invite && notif.SubjectURI == "":
+			// Invited by DID: the invite itself says to what (an event).
 			if len(notif.Record) > 0 {
 				subjectText = lr.RecordText(ctx, notif.Collection, notif.Record)
 			} else {

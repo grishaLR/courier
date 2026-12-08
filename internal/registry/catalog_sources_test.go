@@ -34,3 +34,21 @@ func TestCatalogSourcesAreKnownKinds(t *testing.T) {
 		}
 	}
 }
+
+// Sources keyed by record key reach the firehose classifier but never
+// Spacedust or catch-up, which only see links inside records.
+func TestRecordKeySourcesStayOffSpacedust(t *testing.T) {
+	SetCatalog([]CatalogApp{{CollectionPrefix: "org.tangled", SpacedustSources: []string{
+		"org.tangled.graph.follow:$rkey", "org.tangled.feed.comment:subject.uri",
+	}}})
+	t.Cleanup(func() { SetCatalog(nil) })
+	if got := NotificationSources(); len(got) != 2 {
+		t.Fatalf("notification sources: %v", got)
+	}
+	if got := SpacedustSources(); len(got) != 1 || got[0] != "org.tangled.feed.comment:subject.uri" {
+		t.Fatalf("spacedust sources: %v", got)
+	}
+	if got := NonBskyNotificationCollections(); len(got) != 2 {
+		t.Fatalf("firehose collections: %v", got) // the follow collection is still subscribed
+	}
+}

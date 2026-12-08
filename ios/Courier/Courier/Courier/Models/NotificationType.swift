@@ -17,6 +17,7 @@ enum NotificationType: String, Codable, CaseIterable {
     case play
     case recommend
     case vote
+    case invite
     case blogPost
     case generic
     case unknown
@@ -44,6 +45,7 @@ enum NotificationType: String, Codable, CaseIterable {
         case .play: return "Plays"
         case .recommend: return "Recommends"
         case .vote: return "Votes"
+        case .invite: return "Invites"
         case .blogPost: return "New Posts"
         case .generic: return "Other"
         case .unknown: return "Other"
@@ -68,6 +70,7 @@ enum NotificationType: String, Codable, CaseIterable {
         case .play: return "play.circle.fill"
         case .recommend: return "hand.thumbsup.fill"
         case .vote: return "chart.bar.fill"
+        case .invite: return "envelope.open.fill"
         case .blogPost: return "doc.text.fill"
         case .generic: return "bell.fill"
         case .unknown: return "bell.fill"

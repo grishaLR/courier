@@ -100,6 +100,9 @@ struct CourierNotification: Codable, Identifiable, Equatable {
         case .play: return "played your track\(context)"
         case .recommend: return "recommended your post\(context)"
         case .vote: return "voted on your poll\(context)"
+        case .invite:
+            if collection.contains("collaborator") { return "added you as a collaborator\(context)" }
+            return "invited you\(context)"
         case .blogPost:
             if let app = appName, !app.isEmpty {
                 return "published a new post on \(app)"

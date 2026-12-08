@@ -759,6 +759,7 @@ class MainActivity : ComponentActivity() {
         NotificationType.PLAY -> Icons.Default.PlayArrow
         NotificationType.RECOMMEND -> Icons.Default.ThumbUp
         NotificationType.VOTE -> Icons.Default.BarChart
+        NotificationType.INVITE -> Icons.Default.Email
         NotificationType.BLOG_POST -> Icons.Default.Description
         NotificationType.GENERIC, NotificationType.UNKNOWN, null -> Icons.Default.Notifications
     }
@@ -780,6 +781,7 @@ class MainActivity : ComponentActivity() {
         NotificationType.PLAY -> Color(0xFF00BCD4)
         NotificationType.RECOMMEND -> Color(0xFF4CAF50)
         NotificationType.VOTE -> Color(0xFF3F51B5)
+        NotificationType.INVITE -> Color(0xFFE91E63)
         NotificationType.BLOG_POST -> Color(0xFF2196F3)
         NotificationType.GENERIC, NotificationType.UNKNOWN, null -> Color.Gray
     }
