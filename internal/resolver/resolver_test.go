@@ -3,7 +3,9 @@ package resolver
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestTangledPullRepo(t *testing.T) {
@@ -53,5 +55,24 @@ func TestCommentText(t *testing.T) {
 		if got == "" || (got != want["body"] && got != want["content"] && got != want["text"]) {
 			t.Errorf("%s: %q", collection, got)
 		}
+	}
+}
+
+// A post starting with blank lines (zeens.app shares) showed as an empty
+// preview: apps show one line.
+func TestPreviewIsOneLine(t *testing.T) {
+	r := &Resolver{}
+	got := r.RecordText(context.Background(), "app.bsky.feed.post",
+		json.RawMessage(`{"text":"\n\n📷 https://zeens.app/profile/x/post/1\n  second   line"}`))
+	if got != "📷 https://zeens.app/profile/x/post/1 second line" {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestTruncateKeepsCharactersWhole(t *testing.T) {
+	s := strings.Repeat("📷", 130)
+	got := truncate(s, 120)
+	if !utf8.ValidString(got) || []rune(got)[119] != '📷' || !strings.HasSuffix(got, "…") {
+		t.Fatalf("%q", got)
 	}
 }

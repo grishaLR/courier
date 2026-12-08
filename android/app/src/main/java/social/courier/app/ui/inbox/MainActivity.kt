@@ -55,6 +55,8 @@ import social.courier.app.api.CatchupWindow
 import social.courier.app.api.HydrateRequest
 import social.courier.app.ui.status.CatchupDismissals
 import social.courier.app.ui.status.MissedActivityBanner
+import social.courier.app.ui.status.MissingDetailsBanner
+import social.courier.app.ui.status.NoticeArea
 import social.courier.app.model.AppGroup
 import social.courier.app.model.AppInfo
 import social.courier.app.model.CourierNotification
@@ -465,8 +467,8 @@ class MainActivity : ComponentActivity() {
                     loadingDetails = loadingDetails,
                     detailsUnavailable = detailsUnavailable,
                     onLoadDetails = loadDetails,
-                    catchupBanner = {
-                        catchupWindow?.let { window ->
+                    catchupBanner = catchupWindow?.let { window ->
+                        {
                             MissedActivityBanner(
                                 window = window,
                                 checking = checkingCatchup,
@@ -511,7 +513,6 @@ class MainActivity : ComponentActivity() {
                                     catchupNote = null
                                 },
                             )
-                            HorizontalDivider()
                         }
                     },
                 )
@@ -534,7 +535,7 @@ class MainActivity : ComponentActivity() {
         loadingDetails: Set<String>,
         detailsUnavailable: Set<String>,
         onLoadDetails: (CourierNotification) -> Unit,
-        catchupBanner: @Composable () -> Unit = {},
+        catchupBanner: (@Composable () -> Unit)? = null,
     ) {
         val status by StatusMonitor.status.collectAsState()
         val unreachable by StatusMonitor.unreachable.collectAsState()
@@ -550,11 +551,22 @@ class MainActivity : ComponentActivity() {
         }
 
         Column(modifier = Modifier.padding(padding)) {
-            StatusMonitor.bannerText(status, unreachable, fresh)?.let { text ->
-                OutageBanner(text, onClick = onShowStatus)
-                HorizontalDivider()
+            // Most important first: an outage, then missed activity, then
+            // rows missing details (when several are).
+            val toLoad = notifications.filter { it.isIncomplete && it.uri !in detailsUnavailable }
+            val notices = buildList<@Composable () -> Unit> {
+                StatusMonitor.bannerText(status, unreachable, fresh)?.let { text ->
+                    add { OutageBanner(text, onClick = onShowStatus) }
+                }
+                catchupBanner?.let { add(it) }
+                if (toLoad.size >= 2) add {
+                    // Each load runs on its own; the banner spins while any do.
+                    MissingDetailsBanner(toLoad.size, loading = loadingDetails.isNotEmpty()) {
+                        toLoad.take(30).forEach(onLoadDetails)
+                    }
+                }
             }
-            catchupBanner()
+            NoticeArea(notices)
             if (filters.isNotEmpty()) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -683,7 +695,7 @@ class MainActivity : ComponentActivity() {
                             withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
                                 append(notification.displayName)
                             }
-                            withStyle(SpanStyle(color = Color.Gray)) {
+                            withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
                                 append(" ${notification.actionText}")
                             }
                         },

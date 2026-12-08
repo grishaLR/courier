@@ -16,6 +16,8 @@ struct InboxView: View {
     @State private var catchupWindow: CatchupWindow?
     @State private var checkingCatchup = false
     @State private var catchupNote: String?
+    @State private var showAllNotices = false
+    @State private var loadingAllDetails = false
 
     /// Unique app names from current notifications for filter tabs
     private var appFilters: [String] {
@@ -31,24 +33,7 @@ struct InboxView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if let banner = statusMonitor.bannerText {
-                    OutageBanner(text: banner) { showStatus = true }
-                    Divider()
-                }
-                if let window = catchupWindow {
-                    MissedActivityBanner(
-                        window: window,
-                        checking: checkingCatchup,
-                        note: catchupNote,
-                        onCheck: { Task { await runCatchup() } },
-                        onDismiss: {
-                            if let did = authManager.did { CatchupDismissals.dismiss(window.id, did: did) }
-                            catchupWindow = nil
-                            catchupNote = nil
-                        }
-                    )
-                    Divider()
-                }
+                noticeArea
 
                 // Filter bar
                 if !notifications.isEmpty && !appFilters.isEmpty {
@@ -191,6 +176,93 @@ struct InboxView: View {
                     AppSuggestionSheet(collection: collection)
                 }
             }
+        }
+    }
+
+    // MARK: Notices
+
+    /// What may need the user's attention above the inbox, most important
+    /// first: an outage, then missed activity, then rows missing details.
+    private var notices: [InboxNotice] {
+        var out: [InboxNotice] = []
+        if let banner = statusMonitor.bannerText { out.append(.outage(banner)) }
+        if let window = catchupWindow { out.append(.missed(window)) }
+        let missing = incompleteToLoad.count
+        if missing >= 2 { out.append(.incomplete(missing)) }
+        return out
+    }
+
+    /// Rows still missing details that a retry might fill in.
+    private var incompleteToLoad: [CourierNotification] {
+        notifications.filter { $0.isIncomplete && !detailsUnavailable.contains($0.uri) }
+    }
+
+    /// One notice at a time: the most important shows, the rest fold into
+    /// "+N more" rather than stacking down the screen.
+    @ViewBuilder
+    private var noticeArea: some View {
+        let all = notices
+        if let first = all.first {
+            VStack(spacing: 0) {
+                noticeView(first)
+                if all.count > 1 {
+                    if showAllNotices {
+                        ForEach(all.dropFirst()) { notice in
+                            Divider()
+                            noticeView(notice)
+                        }
+                    }
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { showAllNotices.toggle() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(showAllNotices ? "Show fewer" : "+\(all.count - 1) more")
+                            Image(systemName: showAllNotices ? "chevron.up" : "chevron.down")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color("SecondaryText"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Divider()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func noticeView(_ notice: InboxNotice) -> some View {
+        switch notice {
+        case .outage(let text):
+            OutageBanner(text: text) { showStatus = true }
+        case .missed(let window):
+            MissedActivityBanner(
+                window: window,
+                checking: checkingCatchup,
+                note: catchupNote,
+                onCheck: { Task { await runCatchup() } },
+                onDismiss: {
+                    if let did = authManager.did { CatchupDismissals.dismiss(window.id, did: did) }
+                    catchupWindow = nil
+                    catchupNote = nil
+                }
+            )
+        case .incomplete(let count):
+            MissingDetailsBanner(count: count, loading: loadingAllDetails) {
+                Task { await loadAllDetails() }
+            }
+        }
+    }
+
+    /// Fills in every row missing details, one at a time.
+    private func loadAllDetails() async {
+        guard !loadingAllDetails else { return }
+        loadingAllDetails = true
+        defer { loadingAllDetails = false }
+        for notif in incompleteToLoad.prefix(30) {
+            await loadDetails(notif)
         }
     }
 
