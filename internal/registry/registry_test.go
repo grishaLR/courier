@@ -232,3 +232,33 @@ func TestInsertNotificationByTime(t *testing.T) {
 		t.Fatalf("order %v", order)
 	}
 }
+
+// Signing in on a device with no push token (a simulator, or push not
+// allowed yet) kept the account's other device from getting pushes.
+func TestRegisterWithoutTokenKeepsTheStoredOne(t *testing.T) {
+	r := testRegistry(t)
+	ctx := context.Background()
+	phone := &User{DID: "did:plc:keep", Handle: "a.test", DeviceToken: "abcdef0123", Platform: "ios", Preferences: DefaultPreferences()}
+	if err := r.Register(ctx, phone); err != nil {
+		t.Fatal(err)
+	}
+	sim := &User{DID: "did:plc:keep", Handle: "a.test", Platform: "android", Preferences: DefaultPreferences()}
+	if err := r.Register(ctx, sim); err != nil {
+		t.Fatal(err)
+	}
+	u, err := r.GetUser(ctx, "did:plc:keep")
+	if err != nil || u == nil || u.DeviceToken != "abcdef0123" || u.Platform != "ios" {
+		t.Fatalf("token or platform lost: %+v %v", u, err)
+	}
+	// A device that has a token still takes over.
+	other := &User{DID: "did:plc:keep", Handle: "a.test", DeviceToken: "fcm:xyz", Platform: "android", Preferences: DefaultPreferences()}
+	r.Register(ctx, other)
+	if u, _ := r.GetUser(ctx, "did:plc:keep"); u.DeviceToken != "fcm:xyz" || u.Platform != "android" {
+		t.Fatalf("new token not stored: %+v", u)
+	}
+	// A first sign-in without a token is still registered.
+	r.Register(ctx, &User{DID: "did:plc:fresh", Handle: "b.test", Preferences: DefaultPreferences()})
+	if u, _ := r.GetUser(ctx, "did:plc:fresh"); u == nil || u.DeviceToken != "" {
+		t.Fatalf("fresh: %+v", u)
+	}
+}

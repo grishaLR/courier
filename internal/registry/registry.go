@@ -204,15 +204,21 @@ func notifKey(did string) string { return "notifications:" + did }
 func (r *Registry) Register(ctx context.Context, u *User) error {
 	prefs, _ := json.Marshal(u.Preferences)
 	pipe := r.rdb.Pipeline()
-	pipe.HSet(ctx, userKey(u.DID), map[string]interface{}{
+	fields := map[string]interface{}{
 		"did":         u.DID,
 		"handle":      u.Handle,
-		"deviceToken": u.DeviceToken,
-		"platform":    u.Platform,
-		"pushP256dh":  u.PushP256dh,
-		"pushAuth":    u.PushAuth,
 		"preferences": string(prefs),
-	})
+	}
+	// A device with no push token (a simulator, or push not allowed yet)
+	// signing in must not take pushes away from the device that has one:
+	// the account keeps one delivery target, so leave it alone.
+	if u.DeviceToken != "" {
+		fields["deviceToken"] = u.DeviceToken
+		fields["platform"] = u.Platform
+		fields["pushP256dh"] = u.PushP256dh
+		fields["pushAuth"] = u.PushAuth
+	}
+	pipe.HSet(ctx, userKey(u.DID), fields)
 	pipe.SAdd(ctx, "watched_dids", u.DID)
 	if u.DeviceToken != "" {
 		indexToken(ctx, pipe, u.DeviceToken, u.DID)
