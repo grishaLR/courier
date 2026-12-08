@@ -46,10 +46,16 @@ func (h *OAuthHandlers) keepGrant(ctx context.Context, st *oauth.OAuthState, tok
 func NewOAuthHandlers(sessions *oauth.SessionStore, baseURL string) *OAuthHandlers {
 	var clientMetadataURL, redirectURI string
 	if strings.HasPrefix(baseURL, "http://localhost") {
-		// ATProto OAuth requires 127.0.0.1 per RFC 8252, not "localhost"
+		// ATProto's development client: the client ID is exactly
+		// "http://localhost" (no port), naming its redirect and scope in the
+		// query; the redirect itself goes to 127.0.0.1 (RFC 8252), port
+		// and all. A client ID on 127.0.0.1:8080 is refused as
+		// invalid_client_metadata.
 		loopback := strings.Replace(baseURL, "localhost", "127.0.0.1", 1)
 		redirectURI = loopback + "/auth/callback"
-		clientMetadataURL = loopback + "?redirect_uri=" + redirectURI + "&scope=atproto"
+		clientMetadataURL = "http://localhost?" + url.Values{
+			"redirect_uri": {redirectURI}, "scope": {"atproto"},
+		}.Encode()
 	} else {
 		clientMetadataURL = "https://courier.social/oauth-client-metadata.json"
 		redirectURI = "https://api.courier.social/auth/callback"
