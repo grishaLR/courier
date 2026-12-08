@@ -230,7 +230,10 @@ struct InboxView: View {
     private func loadCatchup() async {
         guard let did = authManager.did,
               let res = try? await APIClient.shared.getCatchup() else { return }
-        catchupWindow = CatchupDismissals.toShow(res.windows, did: did)
+        let window = CatchupDismissals.toShow(res.windows, did: did)
+        // A note belongs to the window it was about, as it was then.
+        if window != catchupWindow { catchupNote = nil }
+        catchupWindow = window
     }
 
     /// "Check for missed activity": runs catch-up now and shows the result.
@@ -239,7 +242,14 @@ struct InboxView: View {
         checkingCatchup = true
         defer { checkingCatchup = false }
         do {
-            let res = try await APIClient.shared.runCatchup()
+            var res = try await APIClient.shared.runCatchup()
+            // The server checks in the background: wait for it, up to about
+            // as long as it allows itself. (Older servers answer when done.)
+            let giveUp = Date().addingTimeInterval(150)
+            while res.checking == true && Date() < giveUp {
+                try await Task.sleep(for: .seconds(3))
+                res = try await APIClient.shared.getCatchup()
+            }
             let window = res.windows.first { $0.id == shown.id } ?? shown
             catchupWindow = window
             if !window.done {

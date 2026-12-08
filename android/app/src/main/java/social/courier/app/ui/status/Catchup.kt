@@ -36,12 +36,18 @@ object CatchupDismissals {
     private const val PREFS = "catchup"
     private fun key(did: String) = "dismissed.$did"
 
-    fun dismissed(context: Context, did: String): Set<String> =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getStringSet(key(did), emptySet()) ?: emptySet()
+    // One string, newline-separated, in the order dismissed (a string set
+    // has no order), so the oldest go first past 50.
+    private fun ordered(context: Context, did: String): List<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key(did), null)
+            ?.split("\n")?.filter { it.isNotEmpty() } ?: emptyList()
+
+    fun dismissed(context: Context, did: String): Set<String> = ordered(context, did).toSet()
 
     fun dismiss(context: Context, id: String, did: String) {
-        val ids = (dismissed(context, did) + id).toList().takeLast(50).toSet()
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putStringSet(key(did), ids).apply()
+        val ids = (ordered(context, did) - id + id).takeLast(50)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(key(did), ids.joinToString("\n")).apply()
     }
 
     /** The latest window not dismissed that hasn't been checked or found something. */

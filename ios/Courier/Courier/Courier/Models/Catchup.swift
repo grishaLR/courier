@@ -35,6 +35,8 @@ struct CatchupWindow: Codable, Equatable, Identifiable {
 
 struct CatchupResponse: Codable {
     let windows: [CatchupWindow]
+    /// Catch-up is running for this account now (nil from older servers).
+    var checking: Bool? = nil
 }
 
 enum CatchupDismissals {
@@ -44,9 +46,11 @@ enum CatchupDismissals {
         Set(UserDefaults.standard.stringArray(forKey: key(did)) ?? [])
     }
 
+    /// Kept in the order dismissed, so the oldest go first past 50.
     static func dismiss(_ id: String, did: String) {
-        var ids = dismissed(did: did)
-        ids.insert(id)
+        var ids = UserDefaults.standard.stringArray(forKey: key(did)) ?? []
+        ids.removeAll { $0 == id }
+        ids.append(id)
         UserDefaults.standard.set(Array(ids.suffix(50)), forKey: key(did))
     }
 

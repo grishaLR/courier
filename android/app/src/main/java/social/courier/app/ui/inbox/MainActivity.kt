@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import social.courier.app.CourierApplication
 import social.courier.app.api.ApiClient
@@ -326,9 +327,12 @@ class MainActivity : ComponentActivity() {
                 scope.launch {
                     try {
                         val res = ApiClient.api.getCatchup("Bearer ${authManager.sessionToken}")
-                        catchupWindow = CatchupDismissals.toShow(
+                        val window = CatchupDismissals.toShow(
                             res.windows.orEmpty(), CatchupDismissals.dismissed(this@MainActivity, did),
                         )
+                        // A note belongs to the window it was about, as it was then.
+                        if (window != catchupWindow) catchupNote = null
+                        catchupWindow = window
                     } catch (_: Exception) {}
                 }
             }
@@ -471,7 +475,14 @@ class MainActivity : ComponentActivity() {
                                     if (did != null && !checkingCatchup) scope.launch {
                                         checkingCatchup = true
                                         try {
-                                            val res = ApiClient.api.runCatchup("Bearer ${authManager.sessionToken}")
+                                            var res = ApiClient.api.runCatchup("Bearer ${authManager.sessionToken}")
+                                            // The server checks in the background: wait for it, up to
+                                            // about as long as it allows itself. (Older servers answer when done.)
+                                            val giveUp = System.currentTimeMillis() + 150_000
+                                            while (res.checking == true && System.currentTimeMillis() < giveUp) {
+                                                delay(3_000)
+                                                res = ApiClient.api.getCatchup("Bearer ${authManager.sessionToken}")
+                                            }
                                             val w = res.windows.orEmpty().firstOrNull { it.id == window.id } ?: window
                                             catchupWindow = w
                                             catchupNote = when {

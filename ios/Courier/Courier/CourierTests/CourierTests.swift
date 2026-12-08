@@ -40,4 +40,21 @@ struct CourierTests {
         #expect(CatchupDismissals.toShow([unchecked, empty, found], did: did) == unchecked)
         #expect(found.fromDate != nil && !found.rangeText.isEmpty)
     }
+
+    @Test func catchupDismissalsKeepTheLatest() {
+        let did = "did:plc:test-\(UUID().uuidString)"
+        for i in 0..<55 { CatchupDismissals.dismiss("w\(i)", did: did) }
+        CatchupDismissals.dismiss("w10", did: did) // again: moves to the end
+        let kept = CatchupDismissals.dismissed(did: did)
+        #expect(kept.count == 50)
+        #expect(kept.contains("w54") && kept.contains("w10"))
+        #expect(!kept.contains("w0") && !kept.contains("w4") && kept.contains("w5"))
+    }
+
+    @Test func catchupResponseDecodesChecking() throws {
+        let now = try JSONDecoder().decode(CatchupResponse.self, from: Data(#"{"windows":[],"checking":true}"#.utf8))
+        #expect(now.checking == true)
+        let older = try JSONDecoder().decode(CatchupResponse.self, from: Data(#"{"windows":[]}"#.utf8))
+        #expect(older.checking == nil)
+    }
 }
