@@ -81,3 +81,19 @@ func TestCollectionsWithoutPathsStillMatchURIs(t *testing.T) {
 		t.Fatalf("%+v", n)
 	}
 }
+
+// Dispatch finds the person a follow is keyed by, not only the DIDs inside
+// the record: an org.tangled follow has none inside.
+func TestClassifyWatchedFindsRecordKeyedPeople(t *testing.T) {
+	withSources(t, "org.tangled.graph.follow:$rkey")
+	watched := func(did string) bool { return did == alice }
+	got := ClassifyWatched(commitKeyed(bob, "org.tangled.graph.follow", alice, `{"createdAt":"2026-10-19T23:36:32Z"}`), watched)
+	if len(got) != 1 || got[0].ForDID != alice || got[0].Type != Follow {
+		t.Fatalf("%+v", got)
+	}
+	// A record key that happens to be a DID, in a collection not keyed by
+	// person, isn't a follow of them.
+	if got := ClassifyWatched(commitKeyed(bob, "x.other.thing", alice, `{}`), watched); len(got) != 0 {
+		t.Fatalf("%+v", got)
+	}
+}

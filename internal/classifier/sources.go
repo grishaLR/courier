@@ -32,6 +32,15 @@ func SetSources(list []string) {
 	sourcesMu.Unlock()
 }
 
+func hasRKeySource(collection string) bool {
+	for _, p := range sourcePaths(collection) {
+		if p == RKeyPath {
+			return true
+		}
+	}
+	return false
+}
+
 func sourcePaths(collection string) []string {
 	sourcesMu.RLock()
 	defer sourcesMu.RUnlock()
