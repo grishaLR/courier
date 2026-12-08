@@ -27,4 +27,34 @@ struct CourierTests {
         #expect(merged.first?.fromName == "Alice")
         #expect(merged.first?.isIncomplete == false)
     }
+
+    @Test func catchupBannerShowsTheLatestWorthShowing() throws {
+        let did = "did:plc:test-\(UUID().uuidString)"
+        let unchecked = CatchupWindow(from: "2026-12-01T10:00:00Z", to: "2026-12-01T11:00:00Z", done: false, found: 0)
+        let empty = CatchupWindow(from: "2026-12-03T10:00:00Z", to: "2026-12-03T11:00:00Z", done: true, found: 0)
+        let found = CatchupWindow(from: "2026-12-05T10:00:00.123Z", to: "2026-12-05T11:00:00Z", done: true, found: 4)
+        // Oldest first from the server; the latest worth showing wins, and
+        // one that found nothing isn't shown.
+        #expect(CatchupDismissals.toShow([unchecked, empty, found], did: did) == found)
+        CatchupDismissals.dismiss(found.id, did: did)
+        #expect(CatchupDismissals.toShow([unchecked, empty, found], did: did) == unchecked)
+        #expect(found.fromDate != nil && !found.rangeText.isEmpty)
+    }
+
+    @Test func catchupDismissalsKeepTheLatest() {
+        let did = "did:plc:test-\(UUID().uuidString)"
+        for i in 0..<55 { CatchupDismissals.dismiss("w\(i)", did: did) }
+        CatchupDismissals.dismiss("w10", did: did) // again: moves to the end
+        let kept = CatchupDismissals.dismissed(did: did)
+        #expect(kept.count == 50)
+        #expect(kept.contains("w54") && kept.contains("w10"))
+        #expect(!kept.contains("w0") && !kept.contains("w4") && kept.contains("w5"))
+    }
+
+    @Test func catchupResponseDecodesChecking() throws {
+        let now = try JSONDecoder().decode(CatchupResponse.self, from: Data(#"{"windows":[],"checking":true}"#.utf8))
+        #expect(now.checking == true)
+        let older = try JSONDecoder().decode(CatchupResponse.self, from: Data(#"{"windows":[]}"#.utf8))
+        #expect(older.checking == nil)
+    }
 }

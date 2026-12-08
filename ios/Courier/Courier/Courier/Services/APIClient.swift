@@ -132,6 +132,21 @@ actor APIClient {
         return try JSONDecoder().decode(CourierNotification.self, from: data)
     }
 
+    // MARK: - Missed activity
+
+    /// Recent stretches Courier wasn't listening, and what catch-up found.
+    func getCatchup() async throws -> CatchupResponse {
+        return try await get("/catchup")
+    }
+
+    /// Runs catch-up for this account now; returns the same as getCatchup.
+    func runCatchup() async throws -> CatchupResponse {
+        let req = try makeRequest("/catchup", method: "POST")
+        let (data, response) = try await session.data(for: req)
+        try checkResponse(response)
+        return try JSONDecoder().decode(CatchupResponse.self, from: data)
+    }
+
     // MARK: - Status
 
     func getStatus() async throws -> ServiceStatus {

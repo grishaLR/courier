@@ -177,6 +177,63 @@ private struct ComponentRow: View {
 }
 
 /// One line at the top of the inbox while notifications may be delayed.
+/// Offers to check for activity missed while Courier wasn't listening, or
+/// says what catch-up found.
+struct MissedActivityBanner: View {
+    let window: CatchupWindow
+    let checking: Bool
+    let note: String?
+    let onCheck: () -> Void
+    let onDismiss: () -> Void
+
+    private var text: String {
+        if let note { return note }
+        if window.done && window.found > 0 {
+            let n = window.found == 1 ? "1 notification" : "\(window.found) notifications"
+            return "Added \(n) from while Courier wasn't listening (\(window.rangeText))."
+        }
+        return "Courier wasn't listening \(window.rangeText). You may have missed some activity."
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "clock.arrow.circlepath")
+                .foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(text)
+                    .font(.footnote)
+                    .multilineTextAlignment(.leading)
+                if !window.done {
+                    Button(action: onCheck) {
+                        if checking {
+                            HStack(spacing: 4) {
+                                ProgressView().controlSize(.mini)
+                                Text("Checking…")
+                            }
+                        } else {
+                            Text("Check for missed activity")
+                        }
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    .disabled(checking)
+                }
+            }
+            Spacer(minLength: 0)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.accentColor.opacity(0.10))
+    }
+}
+
 struct OutageBanner: View {
     let text: String
     let onTap: () -> Void

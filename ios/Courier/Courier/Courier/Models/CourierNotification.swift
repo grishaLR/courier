@@ -17,6 +17,8 @@ struct CourierNotification: Codable, Identifiable, Equatable {
     let createdAt: String
     /// Details a service failed to give ("profile", "text"); see "Load details".
     var incomplete: [String]? = nil
+    /// Found by catch-up after Courier wasn't listening; never pushed.
+    var missed: Bool? = nil
 
     var id: String { uri + createdAt }
 
