@@ -21,6 +21,10 @@ struct CourierNotification: Codable, Identifiable, Equatable {
     var incomplete: [String]? = nil
     /// Found by catch-up after Courier wasn't listening; never pushed.
     var missed: Bool? = nil
+    /// For a thread notification: the followed thread it's in.
+    var threadRoot: String? = nil
+    /// For a thread notification: how many replies this row stands for.
+    var count: Int? = nil
 
     var id: String { uri + createdAt }
 
@@ -110,6 +114,11 @@ struct CourierNotification: Codable, Identifiable, Equatable {
                 return "published a new post on \(app)"
             }
             return "published a new post\(context)"
+        case .thread:
+            if let n = count, n > 1 {
+                return "and \(n - 1) other\(n == 2 ? "" : "s") replied in a thread you follow"
+            }
+            return "replied in a thread you follow\(context)"
         case .generic: return "via \(appName ?? collectionShortName)"
         case .unknown: return "via \(appName ?? collectionShortName)"
         }

@@ -47,7 +47,7 @@ enum AppTheme: String, CaseIterable {
 
 /// The sections of Preferences. Only one is open at a time.
 enum PrefSection: Hashable {
-    case appearance, notificationTypes, connectedApps, blogs, yourApps, discover
+    case appearance, notificationTypes, connectedApps, blogs, threads, yourApps, discover
 }
 
 struct PreferencesView: View {
@@ -67,6 +67,7 @@ struct PreferencesView: View {
     private let sharedLexicons: Set<String> = ["app.bsky", "community.lexicon.calendar"]
     @State private var blogSubs: [APIClient.BlogSub] = []
     @State private var isRefreshingBlogs = false
+    @ObservedObject private var threadFollows = ThreadFollows.shared
     @State private var isLoading = true
     @State private var isSaving = false
     @State private var saved = false
@@ -166,6 +167,26 @@ struct PreferencesView: View {
                                     .foregroundStyle(Color.accentColor)
                                 }
                                 .disabled(isRefreshingBlogs)
+                            }
+                        }
+                        .listRowBackground(card)
+
+                        Section {
+                            sectionHeader(.threads, title: "Threads You Follow", icon: "bubble.left.and.bubble.right.fill",
+                                          tint: .teal, count: threadFollows.follows.count)
+                            if openSection == .threads {
+                                if threadFollows.follows.isEmpty {
+                                    Text("Follow a Bluesky conversation from your inbox: swipe right or press and hold a reply, mention or quote. Replies under it will notify you.")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                                ForEach(threadFollows.follows) { follow in
+                                    threadRow(follow)
+                                }
+                            }
+                        } footer: {
+                            if openSection == .threads {
+                                Text("\(threadFollows.follows.count) of \(threadFollows.max). A thread with no new replies under your post for 14 days is unfollowed on its own. Swipe left to silence one.")
                             }
                         }
                         .listRowBackground(card)
@@ -413,6 +434,35 @@ struct PreferencesView: View {
             .controlSize(.small)
             .tint(Color.accentColor)
             .accessibilityLabel("Add \(app.appName)")
+        }
+    }
+
+    private func threadRow(_ follow: ThreadFollow) -> some View {
+        Button {
+            DeepLinkHandler.open(atURI: follow.root)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(follow.title.flatMap { $0.isEmpty ? nil : $0 } ?? "A thread on Bluesky")
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                if let date = follow.lastActivityDate {
+                    Text("Last reply \(date.formatted(.relative(presentation: .named)))")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button("Silence", role: .destructive) {
+                Task { await threadFollows.silence(root: follow.root) }
+            }
+        }
+        .contextMenu {
+            Button("Silence thread", systemImage: "bell.slash", role: .destructive) {
+                Task { await threadFollows.silence(root: follow.root) }
+            }
         }
     }
 
@@ -681,6 +731,7 @@ struct PreferencesView: View {
 
             // Load blog subscriptions
             blogSubs = (try? await APIClient.shared.getBlogSubs()) ?? []
+            await threadFollows.load()
         } catch {
         }
         isLoading = false

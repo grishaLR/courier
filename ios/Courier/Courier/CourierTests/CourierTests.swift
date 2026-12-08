@@ -10,6 +10,38 @@ struct CourierTests {
 
     private let base = #""type":"like","fromDid":"did:plc:them","forDid":"did:plc:me","collection":"app.bsky.feed.like","uri":"at://did:plc:them/app.bsky.feed.like/1","createdAt":"2026-12-07T12:00:00Z""#
 
+    private let threadBase = #""type":"thread","fromDid":"did:plc:carol","forDid":"did:plc:me","collection":"app.bsky.feed.post","uri":"at://did:plc:carol/app.bsky.feed.post/r","subjectUri":"at://did:plc:bob/app.bsky.feed.post/p","threadRoot":"at://did:plc:me/app.bsky.feed.post/root","createdAt":"2026-12-08T12:00:00Z""#
+
+    /// A reply in a followed thread, alone or standing for a burst.
+    @Test func decodesThreadRows() throws {
+        let one = try notification("{\(threadBase)}")
+        #expect(one.type == .thread)
+        #expect(one.threadRoot == "at://did:plc:me/app.bsky.feed.post/root")
+        #expect(one.actionText == "replied in a thread you follow")
+        #expect(try notification("{\(threadBase),\"count\":4}").actionText == "and 3 others replied in a thread you follow")
+        #expect(try notification("{\(threadBase),\"count\":2}").actionText == "and 1 other replied in a thread you follow")
+    }
+
+    @Test func decodesThreadList() throws {
+        let json = #"{"threads":[{"root":"at://did:plc:me/app.bsky.feed.post/root","anchors":["at://did:plc:me/app.bsky.feed.post/root"],"how":"manual","title":"hello","followedAt":"2026-12-08T10:00:00Z","lastActivity":"2026-12-08T11:00:00Z"},{"root":"at://x/app.bsky.feed.post/y","anchors":[],"how":"replied","followedAt":"2026-12-08T10:00:00Z","lastActivity":"2026-12-08T10:00:00.5Z"}],"max":50}"#
+        let list = try JSONDecoder().decode(ThreadList.self, from: Data(json.utf8))
+        #expect(list.max == 50)
+        #expect(list.threads.count == 2)
+        #expect(list.threads[0].title == "hello")
+        #expect(list.threads[1].title == nil)
+        #expect(list.threads[0].lastActivityDate != nil)
+        #expect(list.threads[1].lastActivityDate != nil)
+    }
+
+    /// Which post a row follows from: yours for a reply, theirs otherwise;
+    /// nothing outside Bluesky posts.
+    @Test @MainActor func threadAnchors() throws {
+        let reply = try notification(#"{"type":"reply","fromDid":"did:plc:bob","forDid":"did:plc:me","collection":"app.bsky.feed.post","uri":"at://did:plc:bob/app.bsky.feed.post/b","subjectUri":"at://did:plc:me/app.bsky.feed.post/mine","createdAt":"2026-12-08T12:00:00Z"}"#)
+        #expect(ThreadFollows.anchor(for: reply) == "at://did:plc:me/app.bsky.feed.post/mine")
+        #expect(ThreadFollows.anchor(for: try notification("{\(threadBase)}")) == "at://did:plc:carol/app.bsky.feed.post/r")
+        #expect(ThreadFollows.anchor(for: try notification("{\(base)}")) == nil)
+    }
+
     @Test func decodesIncomplete() throws {
         let missing = try notification("{\(base),\"incomplete\":[\"profile\"]}")
         #expect(missing.isIncomplete)

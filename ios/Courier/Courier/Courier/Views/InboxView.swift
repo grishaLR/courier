@@ -23,6 +23,8 @@ struct InboxView: View {
     @State private var loadingMore: Set<String> = [] // uris
     @State private var refetchDetails: Set<String> = [] // uris whose fetch partly failed
     @State private var loadingAllDetails = false
+    @ObservedObject private var threadFollows = ThreadFollows.shared
+    @State private var threadMessage: String?
 
     /// Unique app names from current notifications for filter tabs
     private var appFilters: [String] {
@@ -89,10 +91,19 @@ struct InboxView: View {
                                     details: rowDetails[notif.uri],
                                     loadingMore: loadingMore.contains(notif.uri),
                                     onToggleMore: { Task { await toggleMore(notif) } },
-                                    onOpenMedia: { open(notif) }
+                                    onOpenMedia: { open(notif) },
+                                    threadFollowed: threadFollows.isFollowed(notif),
+                                    threadBusy: threadFollows.busy.contains(notif.id),
+                                    onToggleThread: { Task { threadMessage = await threadFollows.toggle(notif) } }
                                 )
                                     .onTapGesture { open(notif) }
                                     .listRowBackground(Color("BackgroundColor"))
+                                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                        threadAction(notif)
+                                    }
+                                    .contextMenu {
+                                        threadAction(notif)
+                                    }
                             }
                             .onDelete { indexSet in
                                 // Map filtered indices back to main array
@@ -134,6 +145,14 @@ struct InboxView: View {
             }
             .sheet(isPresented: $showStatus) {
                 StatusView()
+            }
+            .alert("Threads", isPresented: Binding(
+                get: { threadMessage != nil },
+                set: { if !$0 { threadMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(threadMessage ?? "")
             }
             .alert("Clear Notifications", isPresented: $showClearConfirm) {
                 Button("Clear All", role: .destructive) {
@@ -418,9 +437,23 @@ struct InboxView: View {
         }
     }
 
+    /// Follow or Silence for a row in a Bluesky conversation.
+    @ViewBuilder private func threadAction(_ notif: CourierNotification) -> some View {
+        if let followed = threadFollows.isFollowed(notif) {
+            Button {
+                Task { threadMessage = await threadFollows.toggle(notif) }
+            } label: {
+                Label(followed ? "Silence thread" : "Follow thread",
+                      systemImage: followed ? "bell.slash" : "bubble.left.and.bubble.right")
+            }
+            .tint(followed ? .gray : .accentColor)
+        }
+    }
+
     private func loadNotifications() async {
         guard let did = authManager.did else { return }
         Task { await loadCatchup() }
+        Task { await threadFollows.load() }
         isLoading = true
         do {
             let fetched = try await APIClient.shared.getNotifications(did: did)
@@ -468,6 +501,10 @@ struct NotificationRow: View {
     var loadingMore = false
     var onToggleMore: () -> Void = {}
     var onOpenMedia: () -> Void = {}
+    /// nil: not a Bluesky conversation. Otherwise whether its thread is followed.
+    var threadFollowed: Bool? = nil
+    var threadBusy = false
+    var onToggleThread: () -> Void = {}
 
     /// Follows have nothing more to show.
     private var canExpand: Bool { notification.type != .follow }
@@ -534,6 +571,22 @@ struct NotificationRow: View {
                     )
                     .padding(.top, 4)
                     .transition(.opacity)
+
+                    if let followed = threadFollowed {
+                        Button(action: onToggleThread) {
+                            HStack(spacing: 4) {
+                                if threadBusy {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: followed ? "bell.slash" : "bubble.left.and.bubble.right")
+                                }
+                                Text(followed ? "Silence thread" : "Follow thread")
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderless) // its own tap, not the row's
+                        .disabled(threadBusy)
+                    }
                 }
 
                 // A service was down when this arrived: offer to fetch
@@ -630,6 +683,7 @@ struct NotificationRow: View {
         case .vote: return .indigo
         case .invite: return .pink
         case .blogPost: return .blue
+        case .thread: return .teal
         case .generic: return .gray
         case .unknown: return .gray
         }

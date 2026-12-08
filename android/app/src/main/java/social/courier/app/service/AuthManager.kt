@@ -125,6 +125,8 @@ class AuthManager(context: Context) {
     }
 
     private fun saveAccounts(list: List<Account>, active: Account?) {
+        // Another account's followed threads mustn't show for this one.
+        ThreadFollows.clear()
         val json = JSONArray()
         list.forEach {
             json.put(JSONObject().put("did", it.did).put("handle", it.handle ?: "").put("session", it.sessionToken))

@@ -23,6 +23,10 @@ data class CourierNotification(
     val incomplete: List<String>? = null,
     /** Found by catch-up after Courier wasn't listening; never pushed. */
     val missed: Boolean? = null,
+    /** For a thread notification: the followed thread it's in. */
+    val threadRoot: String? = null,
+    /** For a thread notification: how many replies this row stands for. */
+    val count: Int? = null,
 ) {
     val isIncomplete: Boolean
         get() = !incomplete.isNullOrEmpty()
@@ -112,6 +116,11 @@ data class CourierNotification(
                 val name = resolvedAppName
                 if (!name.isNullOrEmpty()) "published a new post on $name" else "published a new post$context"
             }
+            NotificationType.THREAD -> {
+                val n = count ?: 1
+                if (n > 1) "and ${n - 1} other${if (n == 2) "" else "s"} replied in a thread you follow"
+                else "replied in a thread you follow$context"
+            }
             NotificationType.GENERIC, NotificationType.UNKNOWN, null ->
                 "via ${resolvedAppName ?: collectionShortName}"
         }
@@ -138,6 +147,7 @@ enum class NotificationType {
     @SerializedName("vote") VOTE,
     @SerializedName("invite") INVITE,
     @SerializedName("blogPost") BLOG_POST,
+    @SerializedName("thread") THREAD,
     @SerializedName("generic") GENERIC,
     @SerializedName("unknown") UNKNOWN,
 }

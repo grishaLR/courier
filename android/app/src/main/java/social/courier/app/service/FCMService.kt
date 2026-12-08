@@ -31,6 +31,7 @@ class FCMService : FirebaseMessagingService() {
             quiet = message.data["quiet"] == "1",
             forHandle = message.data["forHandle"] ?: "",
             forDid = message.data["forDid"] ?: "",
+            group = message.data["group"] ?: "",
         )
     }
 

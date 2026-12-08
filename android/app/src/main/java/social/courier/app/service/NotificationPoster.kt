@@ -38,13 +38,16 @@ object NotificationPoster {
         quiet: Boolean = false,
         forHandle: String = "",
         forDid: String = "",
+        group: String = "",
     ) {
         val link = deepLink.takeIf { it.startsWith("https://") }
             ?: uri.takeIf { it.isNotEmpty() }?.let(::deepLinkFromURI)
 
         // Its own id, so each notification keeps its own tap action (with a
         // shared request code, every tap opened the newest notification).
-        val id = System.currentTimeMillis().toInt()
+        // A group (a thread's first reply, then its summary) shares one id,
+        // so the summary replaces the first push instead of joining it.
+        val id = if (group.isNotEmpty()) group.hashCode() else System.currentTimeMillis().toInt()
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         // Courier's inbox, switched to the account this is for.
         val inbox = if (forDid.isNotEmpty()) {
@@ -175,10 +178,12 @@ object NotificationPoster {
         "repost" -> "reposts"
         "mention" -> "mentions"
         "quote" -> "quotes"
+        "thread" -> "replies"
         else -> "other"
     }
 
-    private fun deepLinkFromURI(uri: String): String {
+    /** A Bluesky web link for an at-uri (a post, or else the profile). */
+    fun deepLinkFromURI(uri: String): String {
         if (uri.startsWith("https://")) return uri
         // at:// URI → bsky.app fallback
         val stripped = uri.removePrefix("at://")

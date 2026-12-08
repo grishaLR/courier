@@ -8,6 +8,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
+import androidx.compose.foundation.combinedClickable
+import social.courier.app.service.ThreadFollows
+import social.courier.app.service.NotificationPoster
+import social.courier.app.model.ThreadFollow
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -595,6 +599,17 @@ class MainActivity : ComponentActivity() {
         var loadingMore by remember { mutableStateOf(setOf<String>()) }
         var refetchDetails by remember { mutableStateOf(setOf<String>()) }
         val detailsScope = rememberCoroutineScope()
+        val follows by ThreadFollows.follows.collectAsState()
+        val followsLoaded by ThreadFollows.loaded.collectAsState()
+        val threadBusy by ThreadFollows.busy.collectAsState()
+        LaunchedEffect(authManager.did) { ThreadFollows.load(authManager.sessionToken) }
+        val toggleThread: (CourierNotification) -> Unit = { notif ->
+            detailsScope.launch {
+                ThreadFollows.toggle(notif, authManager.sessionToken)?.let {
+                    Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
         val toggleMore: (CourierNotification) -> Unit = { notif ->
             val id = notif.uri + notif.createdAt
             if (id in expandedRows) {
@@ -715,6 +730,9 @@ class MainActivity : ComponentActivity() {
                             loadingMore = notif.uri in loadingMore,
                             onToggleMore = { toggleMore(notif) },
                             onOpenMedia = openPost,
+                            threadFollowed = ThreadFollows.isFollowed(notif, follows, followsLoaded),
+                            threadBusy = (notif.uri + notif.createdAt) in threadBusy,
+                            onToggleThread = { toggleThread(notif) },
                             onClick = openPost,
                         )
                         HorizontalDivider(modifier = Modifier.padding(start = 72.dp))
@@ -724,6 +742,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
     @Composable
     fun NotificationRow(
         notification: CourierNotification,
@@ -736,14 +755,24 @@ class MainActivity : ComponentActivity() {
         loadingMore: Boolean = false,
         onToggleMore: () -> Unit = {},
         onOpenMedia: () -> Unit = {},
+        /** null: not a Bluesky conversation. Otherwise whether its thread is followed. */
+        threadFollowed: Boolean? = null,
+        threadBusy: Boolean = false,
+        onToggleThread: () -> Unit = {},
         onClick: () -> Unit,
     ) {
         // The expanded part replaces the one-line previews.
         val showingDetails = expanded && details != null
+        var menuOpen by remember { mutableStateOf(false) }
+        Box {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClickLabel = threadFollowed?.let { if (it) "Silence thread" else "Follow thread" },
+                    onLongClick = if (threadFollowed != null) ({ menuOpen = true }) else null,
+                )
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.Top,
         ) {
@@ -820,6 +849,29 @@ class MainActivity : ComponentActivity() {
                 }
                 if (showingDetails && details != null) {
                     NotificationDetailsView(notification, details, onOpenMedia)
+                    if (threadFollowed != null) {
+                        TextButton(
+                            onClick = onToggleThread,
+                            enabled = !threadBusy,
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 36.dp),
+                        ) {
+                            if (threadBusy) {
+                                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp)
+                            } else {
+                                Icon(
+                                    if (threadFollowed) Icons.Default.NotificationsOff else Icons.Default.Forum,
+                                    null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (threadFollowed) "Silence thread" else "Follow thread",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
                 }
                 if (notification.missed == true) {
                     Text(
@@ -885,6 +937,22 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // Press and hold: follow or silence the conversation.
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            if (threadFollowed != null) {
+                DropdownMenuItem(
+                    text = { Text(if (threadFollowed) "Silence thread" else "Follow thread") },
+                    leadingIcon = {
+                        Icon(if (threadFollowed) Icons.Default.NotificationsOff else Icons.Default.Forum, null)
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onToggleThread()
+                    },
+                )
+            }
+        }
+        }
     }
 
     private fun monogramColor(name: String): Color {
@@ -916,6 +984,7 @@ class MainActivity : ComponentActivity() {
         NotificationType.VOTE -> Icons.Default.BarChart
         NotificationType.INVITE -> Icons.Default.Email
         NotificationType.BLOG_POST -> Icons.Default.Description
+        NotificationType.THREAD -> Icons.Default.Forum
         NotificationType.GENERIC, NotificationType.UNKNOWN, null -> Icons.Default.Notifications
     }
 
@@ -938,6 +1007,7 @@ class MainActivity : ComponentActivity() {
         NotificationType.VOTE -> Color(0xFF3F51B5)
         NotificationType.INVITE -> Color(0xFFE91E63)
         NotificationType.BLOG_POST -> Color(0xFF2196F3)
+        NotificationType.THREAD -> Color(0xFF30B0C7)
         NotificationType.GENERIC, NotificationType.UNKNOWN, null -> Color.Gray
     }
 
@@ -1212,7 +1282,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** The sections of Preferences. Only one is open at a time. */
-    enum class PrefSection { Appearance, Delivery, Connected, Blogs, YourApps, Discover }
+    enum class PrefSection { Appearance, Delivery, Connected, Blogs, Threads, YourApps, Discover }
 
     @Composable
     fun PreferencesContent(padding: PaddingValues, onShowStatus: () -> Unit) {
@@ -1228,6 +1298,8 @@ class MainActivity : ComponentActivity() {
         var open by remember { mutableStateOf<PrefSection?>(null) }
         // Bumped on every app change; saving waits for a pause.
         var appEdits by remember { mutableStateOf(0) }
+        val follows by ThreadFollows.follows.collectAsState()
+        val maxFollows by ThreadFollows.max.collectAsState()
 
         val scope = rememberCoroutineScope()
 
@@ -1253,6 +1325,7 @@ class MainActivity : ComponentActivity() {
                 subs = runCatching { ApiClient.api.refreshBlogSubs(bearer) }.getOrDefault(emptyList())
             }
             blogSubs = subs
+            ThreadFollows.load(authManager.sessionToken)
 
             isLoading = false
         }
@@ -1394,6 +1467,42 @@ class MainActivity : ComponentActivity() {
                                 }
                             )
                         }
+                    }
+                }
+            }
+
+            item {
+                PrefCard {
+                    SectionHeader(
+                        "Threads You Follow", Icons.Default.Forum, Color(0xFF30B0C7),
+                        open == PrefSection.Threads, count = follows.size,
+                    ) { toggle(PrefSection.Threads) }
+                    if (open == PrefSection.Threads) {
+                        if (follows.isEmpty()) {
+                            Text(
+                                "Follow a Bluesky conversation from your inbox: press and hold a reply, mention or quote. Replies under it will notify you.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                        follows.forEach { follow ->
+                            RowDivider()
+                            ThreadFollowRow(
+                                follow,
+                                onTap = {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(NotificationPoster.deepLinkFromURI(follow.root))))
+                                },
+                                onSilence = { scope.launch { ThreadFollows.silence(follow.root, authManager.sessionToken) } },
+                            )
+                        }
+                        RowDivider()
+                        Text(
+                            "${follows.size} of $maxFollows. A thread with no new replies under your post for 14 days is unfollowed on its own.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
                     }
                 }
             }
@@ -1570,6 +1679,35 @@ class MainActivity : ComponentActivity() {
             modifier = Modifier.padding(start = start),
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
         )
+    }
+
+    @Composable
+    fun ThreadFollowRow(follow: ThreadFollow, onTap: () -> Unit, onSilence: () -> Unit) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).clickable(onClick = onTap).padding(vertical = 4.dp)) {
+                Text(
+                    follow.title?.takeIf { it.isNotBlank() } ?: "A thread on Bluesky",
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                follow.lastActivityInstant?.let {
+                    Text(
+                        "Last reply " + android.text.format.DateUtils.getRelativeTimeSpanString(
+                            it.toEpochMilli(), System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            IconButton(onClick = onSilence) {
+                Icon(Icons.Default.NotificationsOff, contentDescription = "Silence thread")
+            }
+        }
     }
 
     @Composable
