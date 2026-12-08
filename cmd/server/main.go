@@ -985,7 +985,7 @@ func main() {
 		}
 		var prefixes []string
 		for _, app := range registry.CatalogAll() {
-			prefixes = append(prefixes, app.CollectionPrefix)
+			prefixes = append(prefixes, app.Prefixes()...)
 		}
 		bf.Targets = catchup.RepoTargets(catchupSvc, linkResolver.PDS, prefixes)
 		bf.Deliver = func(ctx context.Context, did string, l catchup.Link) bool {

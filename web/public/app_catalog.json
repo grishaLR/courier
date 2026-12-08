@@ -3000,6 +3000,9 @@
   },
   {
     "collectionPrefix": "sh.tangled",
+    "extraPrefixes": [
+      "org.tangled"
+    ],
     "appName": "Tangled",
     "appUrl": "https://tangled.org",
     "category": "Developer Tools",
@@ -3010,6 +3013,7 @@
       "sh.tangled.feed.star:subject",
       "sh.tangled.repo.issue.comment:issue",
       "sh.tangled.repo.pull.comment:pull",
+      "sh.tangled.repo.pull.comment:repo",
       "sh.tangled.graph.follow:subject",
       "sh.tangled.feed.comment:subject.uri",
       "sh.tangled.feed.comment:replyTo.uri",
@@ -3017,17 +3021,7 @@
       "sh.tangled.repo.issue.comment:repo",
       "sh.tangled.repo.issue:repo",
       "sh.tangled.repo.pull:target.repo",
-      "sh.tangled.repo.collaborator:subject"
-    ]
-  },
-  {
-    "collectionPrefix": "org.tangled",
-    "appName": "Tangled",
-    "appUrl": "https://tangled.org",
-    "category": "Developer Tools",
-    "description": "A decentralized, social code hosting platform for git repositories, built to kee",
-    "faviconUrl": "https://tangled.org/static/logos/dolly.png",
-    "spacedustSources": [
+      "sh.tangled.repo.collaborator:subject",
       "org.tangled.graph.follow:$rkey",
       "org.tangled.feed.comment:subject.uri"
     ]

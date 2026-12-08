@@ -46,12 +46,16 @@ const (
 )
 
 type CatalogApp struct {
-	CollectionPrefix string      `json:"collectionPrefix"`
-	AppName          string      `json:"appName"`
-	AppURL           string      `json:"appUrl"`
-	Category         AppCategory `json:"category"`
-	Description      string      `json:"description,omitempty"`
-	FaviconURL       string      `json:"faviconUrl,omitempty"`
+	CollectionPrefix string `json:"collectionPrefix"`
+	// ExtraPrefixes are other namespaces the same app writes (Tangled moving
+	// to org.tangled). Records under them belong to this app: one entry in
+	// lists, one on/off setting, keyed by CollectionPrefix.
+	ExtraPrefixes []string    `json:"extraPrefixes,omitempty"`
+	AppName       string      `json:"appName"`
+	AppURL        string      `json:"appUrl"`
+	Category      AppCategory `json:"category"`
+	Description   string      `json:"description,omitempty"`
+	FaviconURL    string      `json:"faviconUrl,omitempty"`
 	// AlternativeFor marks this app as an alternative client for another collection prefix.
 	// e.g., Graysky is an alternative for "app.bsky"
 	AlternativeFor string `json:"alternativeFor,omitempty"`
@@ -159,12 +163,26 @@ func CatalogAll() []CatalogApp {
 	return DefaultCatalog()
 }
 
-// CatalogByCollection returns a map of collection prefix → CatalogApp for fast lookup.
+// Prefixes are every namespace the app writes: its own, then any extra.
+func (a CatalogApp) Prefixes() []string {
+	return append([]string{a.CollectionPrefix}, a.ExtraPrefixes...)
+}
+
+// CatalogByCollection returns a map of collection prefix → CatalogApp for fast
+// lookup. An app's extra prefixes map to it too, unless another app has that
+// prefix as its own.
 func CatalogByCollection() map[string]CatalogApp {
 	catalog := CatalogAll()
 	m := make(map[string]CatalogApp, len(catalog))
 	for _, app := range catalog {
 		m[app.CollectionPrefix] = app
+	}
+	for _, app := range catalog {
+		for _, p := range app.ExtraPrefixes {
+			if _, taken := m[p]; !taken {
+				m[p] = app
+			}
+		}
 	}
 	return m
 }
