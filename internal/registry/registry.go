@@ -393,6 +393,37 @@ func (r *Registry) StoreNotification(ctx context.Context, did string, notif inte
 	return err
 }
 
+// insertByTimeScript inserts ARGV[2] before the first notification older
+// than ARGV[1] (createdAt, RFC 3339 in UTC, which sorts as text), or at the
+// end, then trims to the newest 50.
+var insertByTimeScript = redis.NewScript(`
+local vals = redis.call('LRANGE', KEYS[1], 0, -1)
+local placed = false
+for _, v in ipairs(vals) do
+  local ok, n = pcall(cjson.decode, v)
+  if ok and type(n) == 'table' and type(n.createdAt) == 'string' and n.createdAt < ARGV[1] then
+    redis.call('LINSERT', KEYS[1], 'BEFORE', v, ARGV[2])
+    placed = true
+    break
+  end
+end
+if not placed then redis.call('RPUSH', KEYS[1], ARGV[2]) end
+redis.call('LTRIM', KEYS[1], 0, 49)
+redis.call('PEXPIRE', KEYS[1], ARGV[3])
+return 1
+`)
+
+// InsertNotificationByTime stores notif in time order (the list is newest
+// first) rather than on top: for one that happened a while ago (found by
+// catch-up). One older than the 50 kept is dropped.
+func (r *Registry) InsertNotificationByTime(ctx context.Context, did, createdAt string, notif interface{}) error {
+	data, err := json.Marshal(notif)
+	if err != nil {
+		return err
+	}
+	return insertByTimeScript.Run(ctx, r.rdb, []string{notifKey(did)}, createdAt, string(data), (30 * 24 * time.Hour).Milliseconds()).Err()
+}
+
 // GetNotifications returns recent notifications for a user.
 func (r *Registry) GetNotifications(ctx context.Context, did string) ([]json.RawMessage, error) {
 	vals, err := r.rdb.LRange(ctx, notifKey(did), 0, 49).Result()

@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -207,5 +208,27 @@ func TestUnmarkKeepsAUserMarkedDuringTheSweep(t *testing.T) {
 	r.UnmarkIncomplete(ctx, "did:plc:new", started)
 	if users, _ := r.IncompleteUsers(ctx); len(users) != 1 || users[0] != "did:plc:new" {
 		t.Fatalf("marked: %v", users)
+	}
+}
+
+func TestInsertNotificationByTime(t *testing.T) {
+	r := testRegistry(t)
+	ctx := context.Background()
+	did := "did:plc:me"
+	r.StoreNotification(ctx, did, map[string]any{"uri": "at://old", "createdAt": "2026-12-01T10:00:00Z"})
+	r.StoreNotification(ctx, did, map[string]any{"uri": "at://new", "createdAt": "2026-12-07T10:00:00Z"})
+	r.InsertNotificationByTime(ctx, did, "2026-12-03T10:00:00Z", map[string]any{"uri": "at://mid", "createdAt": "2026-12-03T10:00:00Z"})
+	r.InsertNotificationByTime(ctx, did, "2026-11-01T10:00:00Z", map[string]any{"uri": "at://oldest", "createdAt": "2026-11-01T10:00:00Z"})
+	all, _ := r.GetNotifications(ctx, did)
+	var order []string
+	for _, v := range all {
+		var n struct {
+			URI string `json:"uri"`
+		}
+		json.Unmarshal(v, &n)
+		order = append(order, n.URI)
+	}
+	if strings.Join(order, " ") != "at://new at://mid at://old at://oldest" {
+		t.Fatalf("order %v", order)
 	}
 }
