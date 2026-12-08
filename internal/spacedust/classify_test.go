@@ -45,6 +45,8 @@ func TestOtherAppsLinks(t *testing.T) {
 		"events.smokesignal.calendar.rsvp:subject.uri":        classifier.RSVP,
 		"app.bsky.feed.post:facets.features.did":              classifier.Mention,
 		"app.bsky.feed.post:reply.parent.uri":                 classifier.Reply,
+		"app.bsky.feed.post:embed.record.uri":                 classifier.Quote,
+		"app.bsky.feed.post:embed.record.record.uri":          classifier.Quote,
 	} {
 		if got := classify(source, "at://did:plc:me/x.y.z/1").Type; got != want {
 			t.Errorf("%s: %s, want %s", source, got, want)
