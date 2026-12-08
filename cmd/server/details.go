@@ -55,6 +55,12 @@ func appViewLabels(sc *svc.Client, base string) media.Labels {
 				Labels []struct {
 					Val string `json:"val"`
 				} `json:"labels"`
+				// An account labelled adult as a whole, whatever its posts say.
+				Author struct {
+					Labels []struct {
+						Val string `json:"val"`
+					} `json:"labels"`
+				} `json:"author"`
 			} `json:"posts"`
 		}
 		u := strings.TrimRight(base, "/") + "/xrpc/app.bsky.feed.getPosts?" + url.Values{"uris": {uri}}.Encode()
@@ -64,6 +70,9 @@ func appViewLabels(sc *svc.Client, base string) media.Labels {
 		var out []string
 		for _, p := range res.Posts {
 			for _, l := range p.Labels {
+				out = append(out, l.Val)
+			}
+			for _, l := range p.Author.Labels {
 				out = append(out, l.Val)
 			}
 		}

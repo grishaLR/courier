@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"github.com/grishalr/courier-social/api/handlers"
 	"github.com/grishalr/courier-social/internal/media"
 	"github.com/grishalr/courier-social/internal/registry"
+	"github.com/grishalr/courier-social/internal/svc"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -126,5 +128,24 @@ func TestDetailsCachePerSubject(t *testing.T) {
 	}
 	if got := call("did:plc:bob"); got.Subject != nil {
 		t.Fatalf("bob after alice: %+v", got.Subject)
+	}
+}
+
+// The AppView's labels on a post and on its author's account both count;
+// records that aren't Bluesky posts aren't asked about.
+func TestAppViewLabels(t *testing.T) {
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		w.Write([]byte(`{"posts":[{"labels":[{"val":"bot"}],"author":{"labels":[{"val":"porn"}]}}]}`))
+	}))
+	defer srv.Close()
+	labels := appViewLabels(svc.New(svc.Config{HTTP: srv.Client()}), srv.URL)
+	got, err := labels(context.Background(), "at://did:plc:x/app.bsky.feed.post/1")
+	if err != nil || !media.Warns(got) || len(got) != 2 {
+		t.Fatalf("%v %v", got, err)
+	}
+	if got, _ := labels(context.Background(), "at://did:plc:x/social.grain.gallery/1"); got != nil || asked != 1 {
+		t.Fatalf("asked about another app's record: %v, %d", got, asked)
 	}
 }

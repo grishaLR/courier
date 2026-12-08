@@ -128,8 +128,15 @@ func TestGalleryMediaVia(t *testing.T) {
 	if s.Text != "protect black cats!\n\ndefend" || s.Count != 17 || s.Missing {
 		t.Fatalf("%+v", s)
 	}
-	if len(s.Media) != 2 || s.Media[0].Alt != "first" || s.Media[1].Alt != "second" {
-		t.Fatalf("order %+v", s.Media)
+	if len(s.Media) != 2 || s.Media[0].Alt != "first" || s.Media[1].Alt != "second" || s.Sensitive {
+		t.Fatalf("order %+v", s)
+	}
+	// A photo its author labelled hides the gallery's media, though the
+	// gallery itself isn't labelled.
+	records["at://did:plc:me/social.grain.photo/p1"] = `{"alt":"second","photo":` + blobJSON("p1cid", "image/jpeg") +
+		`,"labels":{"values":[{"val":"graphic-media"}]}}`
+	if s := d.Side(context.Background(), gallery); !s.Sensitive {
+		t.Fatalf("labelled photo: %+v", s)
 	}
 }
 

@@ -253,8 +253,10 @@ func (d *Details) Side(ctx context.Context, uri string) Side {
 		}
 	}
 	count := len(items)
+	viaWarns := false
 	if via, ok := d.Via[col]; ok && d.Backlinks != nil {
-		more, total, err := d.via(ctx, uri, via)
+		more, total, warns, err := d.via(ctx, uri, via)
+		viaWarns = warns
 		if err != nil {
 			s.Missing = true
 		}
@@ -266,7 +268,7 @@ func (d *Details) Side(ctx context.Context, uri string) Side {
 	}
 	s.Media, s.Count = items, count
 	if len(items) > 0 {
-		s.Sensitive = Warns(SelfLabels(rec))
+		s.Sensitive = viaWarns || Warns(SelfLabels(rec))
 		if !s.Sensitive && d.Labels != nil {
 			labels, err := d.Labels(ctx, uri)
 			if err != nil {
@@ -282,20 +284,22 @@ func (d *Details) Side(ctx context.Context, uri string) Side {
 }
 
 // via follows links to the records holding uri's media, in their own
-// order (a "position" field) when they have one.
-func (d *Details) via(ctx context.Context, uri string, v Via) ([]Item, int, error) {
+// order (a "position" field) when they have one. warns: one of those
+// records (a link or a photo) is self-labelled adult or graphic.
+func (d *Details) via(ctx context.Context, uri string, v Via) (items []Item, total int, warns bool, err error) {
 	limit := d.MaxVia
 	if limit <= 0 {
 		limit = 10
 	}
 	links, total, err := d.Backlinks(ctx, uri, v.Source, limit)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	type hop struct {
 		pos   float64
 		order int
 		items []Item
+		warns bool
 	}
 	hops := make([]hop, len(links))
 	var wg sync.WaitGroup
@@ -334,6 +338,7 @@ func (d *Details) via(ctx context.Context, uri string, v Via) ([]Item, int, erro
 				return
 			}
 			h.items = Find(tdid, trec)
+			h.warns = Warns(SelfLabels(rec)) || Warns(SelfLabels(trec))
 		}(i, link)
 	}
 	wg.Wait()
@@ -343,11 +348,11 @@ func (d *Details) via(ctx context.Context, uri string, v Via) ([]Item, int, erro
 		}
 		return hops[a].order < hops[b].order
 	})
-	var out []Item
 	for _, h := range hops {
-		out = append(out, h.items...)
+		items = append(items, h.items...)
+		warns = warns || h.warns
 	}
-	return out, total, failed
+	return items, total, warns, failed
 }
 
 // split reads an at-uri's DID and collection.
