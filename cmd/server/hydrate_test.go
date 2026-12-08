@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/grishalr/courier-social/api/handlers"
@@ -178,5 +179,22 @@ func TestHydrateBatch(t *testing.T) {
 	many := `{"uris":[` + strings.Repeat(`"at://x",`, hydrateBatchMax) + `"at://x"]}`
 	if w := call(many); w.Code != 400 {
 		t.Fatalf("over the cap: %d", w.Code)
+	}
+}
+
+// Rows the batch had no time for are listed, not returned as tried: the
+// apps keep offering them. And the answer must beat Android's 10s timeout.
+func TestHydrateBatchNotReached(t *testing.T) {
+	if hydrateBatchBudget >= 9*time.Second {
+		t.Fatalf("batch budget %v leaves no room under Android's 10s read timeout", hydrateBatchBudget)
+	}
+	d, _, _ := hydrateSetup(t)
+	e := enrichNotification(context.Background(), like(), nil, d.hyd, nil, nil, nil)
+	storeNotification(d.reg, "did:plc:me", e)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // out of time before any is tried
+	found, notReached := hydrateMany(ctx, d, "did:plc:me", []string{e.URI, "at://nope"})
+	if len(found) != 0 || len(notReached) != 2 || notReached[0] != e.URI {
+		t.Fatalf("found %d, notReached %v", len(found), notReached)
 	}
 }

@@ -195,7 +195,8 @@ func hydrateHandler(d hydrateDeps) http.HandlerFunc {
 				http.Error(w, `{"error":"too many uris"}`, http.StatusBadRequest)
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]interface{}{"notifications": hydrateMany(r.Context(), d, did, req.URIs)})
+			found, notReached := hydrateMany(r.Context(), d, did, req.URIs)
+			json.NewEncoder(w).Encode(hydrateBatchResponse{Notifications: found, NotReached: notReached})
 			return
 		}
 		e, err := hydrateOne(r.Context(), d, did, req.URI, hydrateBudget)
@@ -216,16 +217,25 @@ func hydrateHandler(d hydrateDeps) http.HandlerFunc {
 const (
 	hydrateBatchMax     = 30
 	hydrateBatchWorkers = 4
-	hydrateBatchBudget  = 12 * time.Second
+	// Under Android's 10s read timeout, so the answer always arrives.
+	hydrateBatchBudget = 7 * time.Second
 )
 
+type hydrateBatchResponse struct {
+	Notifications []*EnrichedNotification `json:"notifications"`
+	// Rows out of time before they were tried: still worth loading, so
+	// the apps leave them as they are rather than "still unavailable".
+	NotReached []string `json:"notReached,omitempty"`
+}
+
 // hydrateMany fills in each of the caller's notifications named, in the
-// order given. Unknown ones are left out; ones the budget didn't reach come
-// back as they are, still incomplete, to be tried again.
-func hydrateMany(ctx context.Context, d hydrateDeps, did string, uris []string) []*EnrichedNotification {
+// order given. Unknown ones are left out; ones the budget didn't reach are
+// listed in notReached instead.
+func hydrateMany(ctx context.Context, d hydrateDeps, did string, uris []string) (found []*EnrichedNotification, notReached []string) {
 	ctx, cancel := context.WithTimeout(ctx, hydrateBatchBudget)
 	defer cancel()
 	out := make([]*EnrichedNotification, len(uris))
+	skipped := make([]bool, len(uris))
 	next := make(chan int)
 	var wg sync.WaitGroup
 	for i := 0; i < hydrateBatchWorkers; i++ {
@@ -233,11 +243,11 @@ func hydrateMany(ctx context.Context, d hydrateDeps, did string, uris []string) 
 		go func() {
 			defer wg.Done()
 			for i := range next {
-				budget := hydrateBudget
 				if ctx.Err() != nil {
-					budget = 0 // out of time: as stored
+					skipped[i] = true // out of time before trying it
+					continue
 				}
-				out[i], _ = hydrateOne(ctx, d, did, uris[i], budget)
+				out[i], _ = hydrateOne(ctx, d, did, uris[i], hydrateBudget)
 			}
 		}()
 	}
@@ -251,18 +261,19 @@ func hydrateMany(ctx context.Context, d hydrateDeps, did string, uris []string) 
 	}
 	close(next)
 	wg.Wait()
-	found := make([]*EnrichedNotification, 0, len(out))
-	for _, e := range out {
-		if e != nil {
+	found = make([]*EnrichedNotification, 0, len(out))
+	for i, e := range out {
+		if skipped[i] {
+			notReached = append(notReached, uris[i])
+		} else if e != nil {
 			found = append(found, e)
 		}
 	}
-	return found
+	return found, notReached
 }
 
 // hydrateOne fills in one of the caller's notifications and saves what it
-// gained. nil when the caller has no such notification. A zero budget
-// returns it as stored.
+// gained. nil when the caller has no such notification.
 func hydrateOne(ctx context.Context, d hydrateDeps, did, uri string, budget time.Duration) (*EnrichedNotification, error) {
 	raw, err := d.reg.FindNotification(context.WithoutCancel(ctx), did, uri)
 	if err != nil || raw == nil {
@@ -271,9 +282,6 @@ func hydrateOne(ctx context.Context, d hydrateDeps, did, uri string, budget time
 	var e EnrichedNotification
 	if err := json.Unmarshal(raw, &e); err != nil {
 		return nil, err
-	}
-	if budget <= 0 {
-		return &e, nil
 	}
 	before := len(e.Incomplete)
 	hctx, cancel := context.WithTimeout(ctx, budget)

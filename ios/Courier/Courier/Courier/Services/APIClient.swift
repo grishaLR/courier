@@ -142,14 +142,14 @@ actor APIClient {
     }
 
     /// "Load all details": fills in many at once (up to 30), in one
-    /// request. Rows the server no longer has are left out.
-    func hydrateNotifications(uris: [String]) async throws -> [CourierNotification] {
+    /// request. Rows the server no longer has are left out; `notReached`
+    /// are the ones it ran out of time for (untried).
+    func hydrateNotifications(uris: [String]) async throws -> HydrateBatch {
         var req = try makeRequest("/notifications/hydrate", method: "POST")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["uris": uris])
         let (data, response) = try await session.data(for: req)
         try checkResponse(response)
-        struct Batch: Decodable { let notifications: [CourierNotification] }
-        return try JSONDecoder().decode(Batch.self, from: data).notifications
+        return try JSONDecoder().decode(HydrateBatch.self, from: data)
     }
 
     // MARK: - Missed activity
@@ -345,6 +345,11 @@ actor APIClient {
             throw APIError.httpError(http.statusCode)
         }
     }
+}
+
+struct HydrateBatch: Decodable {
+    let notifications: [CourierNotification]
+    var notReached: [String]? = nil
 }
 
 enum APIError: LocalizedError {

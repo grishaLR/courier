@@ -89,4 +89,14 @@ struct CourierTests {
         let expanded: Set<String> = [before.id]
         #expect(expanded.contains(after.id))
     }
+
+    @Test func decodesHydrateBatch() throws {
+        let json = "{\"notifications\":[{\(base)}],\"notReached\":[\"at://later\"]}"
+        let batch = try JSONDecoder().decode(HydrateBatch.self, from: Data(json.utf8))
+        #expect(batch.notifications.count == 1)
+        #expect(batch.notReached == ["at://later"])
+        // All reached: the list is left out.
+        let all = try JSONDecoder().decode(HydrateBatch.self, from: Data(#"{"notifications":[]}"#.utf8))
+        #expect(all.notReached == nil)
+    }
 }
