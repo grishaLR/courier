@@ -288,7 +288,8 @@
     "description": "A decentralized events calendar for the AT Protocol. Create, discover, and join ",
     "faviconUrl": "https://atmo.rsvp/favicon.svg",
     "spacedustSources": [
-      "community.lexicon.calendar.rsvp:subject.uri"
+      "community.lexicon.calendar.rsvp:subject.uri",
+      "community.lexicon.calendar.unspecced.invite:invitee"
     ]
   },
   {
@@ -1395,7 +1396,9 @@
     "faviconUrl": "https://grain.social/favicon.png",
     "spacedustSources": [
       "social.grain.favorite:subject",
-      "social.grain.comment:subject"
+      "social.grain.comment:subject",
+      "social.grain.graph.follow:subject",
+      "social.grain.comment:replyTo"
     ]
   },
   {
@@ -1547,7 +1550,8 @@
     "faviconUrl": "https://arabica.social/favicon.ico",
     "spacedustSources": [
       "social.arabica.alpha.like:subject.uri",
-      "social.arabica.alpha.comment:subject.uri"
+      "social.arabica.alpha.comment:subject.uri",
+      "social.arabica.alpha.comment:parent.uri"
     ]
   },
   {
@@ -2998,6 +3002,9 @@
   },
   {
     "collectionPrefix": "sh.tangled",
+    "extraPrefixes": [
+      "org.tangled"
+    ],
     "appName": "Tangled",
     "appUrl": "https://tangled.org",
     "category": "Developer Tools",
@@ -3007,7 +3014,18 @@
       "sh.tangled.feed.reaction:subject",
       "sh.tangled.feed.star:subject",
       "sh.tangled.repo.issue.comment:issue",
-      "sh.tangled.repo.pull.comment:pull"
+      "sh.tangled.repo.pull.comment:pull",
+      "sh.tangled.repo.pull.comment:repo",
+      "sh.tangled.graph.follow:subject",
+      "sh.tangled.feed.comment:subject.uri",
+      "sh.tangled.feed.comment:replyTo.uri",
+      "sh.tangled.repo.issue.comment:replyTo",
+      "sh.tangled.repo.issue.comment:repo",
+      "sh.tangled.repo.issue:repo",
+      "sh.tangled.repo.pull:target.repo",
+      "sh.tangled.repo.collaborator:subject",
+      "org.tangled.graph.follow:$rkey",
+      "org.tangled.feed.comment:subject.uri"
     ]
   },
   {

@@ -118,7 +118,9 @@ func (r *Resolver) ResolveDeepLink(ctx context.Context, atURI string) string {
 	// otherwise be taken for an issue.
 	case parsed.Collection == "sh.tangled.repo.issue.comment",
 		parsed.Collection == "sh.tangled.repo.pull.comment",
-		parsed.Collection == "sh.tangled.repo.comment": // older name
+		parsed.Collection == "sh.tangled.repo.comment", // older name
+		parsed.Collection == "sh.tangled.feed.comment",
+		parsed.Collection == "org.tangled.feed.comment":
 		return r.resolveTangledComment(ctx, parsed, handle)
 
 	case strings.HasPrefix(parsed.Collection, "sh.tangled.repo.issue"):
@@ -127,8 +129,18 @@ func (r *Resolver) ResolveDeepLink(ctx context.Context, atURI string) string {
 	case strings.HasPrefix(parsed.Collection, "sh.tangled.repo.pull"):
 		return r.resolveTangledPR(ctx, parsed, handle)
 
-	case strings.HasPrefix(parsed.Collection, "sh.tangled"):
+	case strings.HasPrefix(parsed.Collection, "sh.tangled"),
+		strings.HasPrefix(parsed.Collection, "org.tangled"):
 		return fmt.Sprintf("https://tangled.org/%s", handle)
+
+	// An invite opens the event it's to.
+	case parsed.Collection == "community.lexicon.calendar.unspecced.invite":
+		if record := r.fetchRecord(ctx, parsed); record != nil {
+			if event := extractJSONString(record, "subject", "uri"); event != "" {
+				return r.ResolveDeepLink(ctx, event)
+			}
+		}
+		return fmt.Sprintf("https://atmo.rsvp/p/%s", handle)
 
 	case strings.HasPrefix(parsed.Collection, "community.lexicon.calendar"):
 		// Try to extract the event's own web URL from uris array
@@ -291,9 +303,14 @@ func (r *Resolver) resolveTangledComment(ctx context.Context, parsed *ATURI, han
 		return fmt.Sprintf("https://tangled.org/%s", handle)
 	}
 
+	// What it's on: the issue or pull (repo.*.comment), or subject.uri
+	// (feed.comment, which can also be on a string or snippet).
 	parent := extractJSONString(record, "issue")
 	if parent == "" {
 		parent = extractJSONString(record, "pull")
+	}
+	if parent == "" {
+		parent = extractJSONString(record, "subject", "uri")
 	}
 	if parent == "" {
 		return fmt.Sprintf("https://tangled.org/%s", handle)
@@ -494,6 +511,13 @@ func (r *Resolver) richPreview(ctx context.Context, collection string, record ma
 		return ""
 
 	// Calendar events: name + date + location
+	// An invite reads as the event it's to.
+	case collection == "community.lexicon.calendar.unspecced.invite":
+		if event := extractJSONString(record, "subject", "uri"); event != "" {
+			return r.FetchRecordText(ctx, event)
+		}
+		return ""
+
 	case strings.HasPrefix(collection, "community.lexicon.calendar.event"):
 		name := extractJSONString(record, "name")
 		if name == "" {

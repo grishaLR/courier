@@ -104,6 +104,8 @@ data class CourierNotification(
             NotificationType.PLAY -> "played your track$context"
             NotificationType.RECOMMEND -> "recommended your post$context"
             NotificationType.VOTE -> "voted on your poll$context"
+            NotificationType.INVITE ->
+                if (collection.contains("collaborator")) "added you as a collaborator$context" else "invited you$context"
             NotificationType.BLOG_POST -> {
                 val name = resolvedAppName
                 if (!name.isNullOrEmpty()) "published a new post on $name" else "published a new post$context"
@@ -132,6 +134,7 @@ enum class NotificationType {
     @SerializedName("play") PLAY,
     @SerializedName("recommend") RECOMMEND,
     @SerializedName("vote") VOTE,
+    @SerializedName("invite") INVITE,
     @SerializedName("blogPost") BLOG_POST,
     @SerializedName("generic") GENERIC,
     @SerializedName("unknown") UNKNOWN,

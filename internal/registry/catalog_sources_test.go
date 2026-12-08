@@ -1,8 +1,12 @@
 package registry
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/grishalr/courier-social/internal/classifier"
 )
@@ -32,5 +36,48 @@ func TestCatalogSourcesAreKnownKinds(t *testing.T) {
 		if classifier.InferType(collection) == classifier.Generic {
 			t.Errorf("%s: no notification type for %s", s, collection)
 		}
+	}
+}
+
+// Sources keyed by record key reach the firehose classifier but never
+// Spacedust or catch-up, which only see links inside records.
+func TestRecordKeySourcesStayOffSpacedust(t *testing.T) {
+	SetCatalog([]CatalogApp{{CollectionPrefix: "org.tangled", SpacedustSources: []string{
+		"org.tangled.graph.follow:$rkey", "org.tangled.feed.comment:subject.uri",
+	}}})
+	t.Cleanup(func() { SetCatalog(nil) })
+	if got := NotificationSources(); len(got) != 2 {
+		t.Fatalf("notification sources: %v", got)
+	}
+	if got := SpacedustSources(); len(got) != 1 || got[0] != "org.tangled.feed.comment:subject.uri" {
+		t.Fatalf("spacedust sources: %v", got)
+	}
+	if got := NonBskyNotificationCollections(); len(got) != 2 {
+		t.Fatalf("firehose collections: %v", got) // the follow collection is still subscribed
+	}
+}
+
+// An app's extra namespace is the same app: one entry, one on/off switch.
+func TestExtraPrefixesAreTheSameApp(t *testing.T) {
+	SetCatalog([]CatalogApp{
+		{CollectionPrefix: "sh.tangled", AppName: "Tangled", ExtraPrefixes: []string{"org.tangled"}},
+		{CollectionPrefix: "org.other", AppName: "Other", ExtraPrefixes: []string{"sh.tangled"}}, // can't take it
+	})
+	t.Cleanup(func() { SetCatalog(nil) })
+	m := CatalogByCollection()
+	if app := MatchApp("org.tangled.feed.comment", m); app == nil || app.CollectionPrefix != "sh.tangled" {
+		t.Fatalf("org.tangled → %+v", app)
+	}
+	if app := MatchApp("sh.tangled.feed.star", m); app == nil || app.AppName != "Tangled" {
+		t.Fatalf("sh.tangled → %+v", app)
+	}
+
+	reg := New(redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()}))
+	ctx := context.Background()
+	if err := reg.SetAppPreferences(ctx, "did:plc:me", map[string]bool{"sh.tangled": false}); err != nil {
+		t.Fatal(err)
+	}
+	if reg.IsAppEnabled(ctx, "did:plc:me", "org.tangled.graph.follow") {
+		t.Fatal("Tangled is off, but its org.tangled records still notify")
 	}
 }

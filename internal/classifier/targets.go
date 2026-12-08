@@ -2,6 +2,7 @@ package classifier
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/grishalr/courier-social/internal/jetstream"
 )
@@ -48,8 +49,19 @@ func ClassifyWatched(event *jetstream.Event, watched func(did string) bool) []*N
 	if event.Commit == nil {
 		return nil
 	}
+	candidates := ReferencedDIDs(event.Commit.Record)
+	// A record keyed by the person ("$rkey" sources: org.tangled follows)
+	// names them only in its key.
+	if rk := event.Commit.RKey; strings.HasPrefix(rk, "did:") && hasRKeySource(event.Commit.Collection) {
+		candidates = append(candidates, rk)
+	}
 	var out []*Notification
-	for _, did := range ReferencedDIDs(event.Commit.Record) {
+	seen := map[string]bool{}
+	for _, did := range candidates {
+		if seen[did] {
+			continue
+		}
+		seen[did] = true
 		if !watched(did) {
 			continue
 		}

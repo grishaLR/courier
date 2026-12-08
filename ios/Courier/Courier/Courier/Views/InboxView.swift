@@ -420,6 +420,7 @@ struct NotificationRow: View {
         case .play: return .cyan
         case .recommend: return .green
         case .vote: return .indigo
+        case .invite: return .pink
         case .blogPost: return .blue
         case .generic: return .gray
         case .unknown: return .gray
