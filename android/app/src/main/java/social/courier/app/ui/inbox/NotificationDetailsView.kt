@@ -138,8 +138,11 @@ fun MediaGrid(items: List<MediaItem>, more: Int, onOpenImage: (MediaItem) -> Uni
         val item = items.first()
         Tile(
             item, more, onOpenImage, onOpenVideo,
-            Modifier.fillMaxWidth().heightIn(max = 320.dp)
-                .aspectRatio((item.aspectRatio?.value ?: 1f).coerceIn(0.6f, 2f)),
+            // Height first: a portrait photo at full width would be taller
+            // than the cap, and forcing both drew it over the text around it.
+            // Capped, it narrows instead; a wide one still takes full width.
+            Modifier.heightIn(max = 320.dp)
+                .aspectRatio((item.aspectRatio?.value ?: 1f).coerceIn(0.6f, 2f), matchHeightConstraintsFirst = true),
         )
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
