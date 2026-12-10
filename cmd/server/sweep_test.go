@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -14,12 +15,20 @@ import (
 )
 
 func TestSweepPushBody(t *testing.T) {
-	n := stalesweep.Notice{Summary: "Dry run: delete 10 account(s)"}
-	for i := 0; i < 10; i++ {
-		n.Lines = append(n.Lines, "delete x")
+	n := stalesweep.Notice{Summary: "Dry run: delete 20 account(s)"}
+	for i := 0; i < 20; i++ {
+		n.Lines = append(n.Lines, "delete did:plc:abcdefghijklmnopqrstuvwx: no device, no one signed in")
 	}
 	body := sweepPushBody(n)
-	if strings.Count(body, "• ") != sweepPushLines || !strings.HasSuffix(body, "\n+2 more") {
+	if len(body) > sweepPushBudget || !strings.Contains(body, " more") {
+		t.Fatalf("%d bytes: %q", len(body), body)
+	}
+	shown := strings.Count(body, "• ")
+	if !strings.HasSuffix(body, fmt.Sprintf("\n+%d more", 20-shown)) {
+		t.Fatalf("count off: %q", body)
+	}
+	// Everything fits: no "more".
+	if body := sweepPushBody(stalesweep.Notice{Summary: "s", Lines: []string{"a", "b"}}); body != "s\n• a\n• b" {
 		t.Fatalf("%q", body)
 	}
 }

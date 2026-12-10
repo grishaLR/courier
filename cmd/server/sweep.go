@@ -13,21 +13,27 @@ import (
 	stalesweep "github.com/grishalr/courier-social/internal/stale"
 )
 
-// sweepPushLines is how many of the report's entries the admins' push
-// lists; the rest are counted.
-const sweepPushLines = 8
+// sweepPushBudget is the most of the admins' push body the lines may fill:
+// native pushes cut the body at 500 bytes (see push.fitNativePayload).
+const sweepPushBudget = 480
 
 // sweepPushBody is the admins' push: the summary, then what's due, one per
-// line (all of it shows when the notification is expanded).
+// line, as many whole lines as fit, then how many more.
 func sweepPushBody(n stalesweep.Notice) string {
 	var b strings.Builder
 	b.WriteString(n.Summary)
 	for i, l := range n.Lines {
-		if i == sweepPushLines {
+		line := "\n• " + l
+		rest := len(n.Lines) - i - 1
+		more := ""
+		if rest > 0 {
+			more = fmt.Sprintf("\n+%d more", rest+1) // room to say so if this one doesn't fit either
+		}
+		if b.Len()+len(line)+len(more) > sweepPushBudget {
 			fmt.Fprintf(&b, "\n+%d more", len(n.Lines)-i)
 			break
 		}
-		b.WriteString("\n• " + l)
+		b.WriteString(line)
 	}
 	return b.String()
 }

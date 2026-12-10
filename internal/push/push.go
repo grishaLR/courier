@@ -3,6 +3,7 @@ package push
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -439,13 +440,44 @@ func fitNativePayload(n *Notification) *Notification {
 			out.Data[k] = v
 		}
 	}
-	// FCM sends the title and body twice (notification and data).
-	size := 2 * (len(out.Title) + len(out.Body))
-	for k, v := range out.Data {
-		size += len(k) + len(v) + 6 // quotes, colon, comma
+	// Measured as encoded (escaping can multiply text): drop the extras
+	// in order, then cut the body, then the title, until it fits.
+	for _, k := range []string{DataDetails, "subjectText", "fromAvatar", "appFavicon", "deepLink", "fromName", "appName", "fromHandle"} {
+		if nativeSize(&out) <= maxNativeTotal {
+			return &out
+		}
+		delete(out.Data, k)
 	}
-	if size > maxNativeTotal {
-		delete(out.Data, DataDetails)
+	for nativeSize(&out) > maxNativeTotal && (out.Body != "" || out.Title != "") {
+		if out.Body != "" {
+			out.Body = shrinkUTF8(out.Body)
+		} else {
+			out.Title = shrinkUTF8(out.Title)
+		}
 	}
 	return &out
+}
+
+// shrinkUTF8 cuts s to about two thirds, on a character boundary.
+func shrinkUTF8(s string) string {
+	keep := len(s) * 2 / 3
+	if keep < 8 {
+		return ""
+	}
+	return truncateUTF8(s, keep)
+}
+
+// nativeSize is the push's size as encoded, with FCM's title and body
+// twice (notification and data); escaping counts.
+func nativeSize(n *Notification) int {
+	b, err := json.Marshal(map[string]any{
+		"data":         n.Data,
+		"title":        n.Title,
+		"body":         n.Body,
+		"notification": map[string]string{"title": n.Title, "body": n.Body},
+	})
+	if err != nil {
+		return 1 << 20
+	}
+	return len(b)
 }

@@ -206,6 +206,12 @@ func TestDetailsLink(t *testing.T) {
 	if w := call(`{}`); w.Code != 400 {
 		t.Fatalf("no token: %d", w.Code)
 	}
+	// Signed out (or swept): its links stop working.
+	reg.RemoveDevice(ctx, "did:plc:me", "phone")
+	if w := call(`{"t":"` + tok + `"}`); w.Code != 403 {
+		t.Fatalf("device gone: %d", w.Code)
+	}
+	reg.PutDevice(ctx, "did:plc:me", registry.Device{ID: "phone", Token: "tok", Platform: "ios"})
 	// A valid link to something not in that inbox.
 	if w := call(`{"t":"` + links.Sign("did:plc:me", "at://did:plc:x/app.bsky.feed.post/nope", "phone") + `"}`); w.Code != 404 {
 		t.Fatalf("not in the inbox: %d", w.Code)
@@ -219,7 +225,7 @@ func TestFollowProfileCard(t *testing.T) {
 	reg := registry.New(rdb)
 	const follow = "at://did:plc:them/app.bsky.graph.follow/f1"
 	storeNotification(reg, "did:plc:me", &EnrichedNotification{
-		Type: "follow", FromDID: "did:plc:them", ForDID: "did:plc:me", FromName: "Them", FromHandle: "them.test",
+		Type: "follow", FromDID: "did:plc:them", ForDID: "did:plc:me", FromName: "Them", FromHandle: "them.test", FromAvatar: "https://a/x.jpg",
 		Collection: "app.bsky.graph.follow", URI: follow, CreatedAt: "2026-12-08T00:00:00Z",
 	})
 	call := func(d detailsDeps) NotificationDetails {
@@ -234,7 +240,7 @@ func TestFollowProfileCard(t *testing.T) {
 	failing := detailsDeps{reg: reg, rdb: rdb, details: &media.Details{}, profile: func(context.Context, string) (*ProfileCard, error) {
 		return nil, errors.New("down")
 	}}
-	if got := call(failing); got.Profile == nil || got.Profile.DisplayName != "Them" || got.Profile.Description != "" || got.Theirs != nil {
+	if got := call(failing); got.Profile == nil || got.Profile.DisplayName != "Them" || got.Profile.Description != "" || got.Profile.Avatar != "" || got.Theirs != nil {
 		t.Fatalf("fallback: %+v", got.Profile)
 	}
 	asked := 0

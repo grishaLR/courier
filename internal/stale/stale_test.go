@@ -436,3 +436,50 @@ func TestBusy(t *testing.T) {
 		t.Fatalf("apply: %v", err)
 	}
 }
+
+// An approved account deletion waits when one of its devices became due
+// after the report: deleting the account would take that device too.
+func TestApproveHoldsAccountWithUnapprovedDevice(t *testing.T) {
+	f := setup(t)
+	f.s.Enabled, f.s.Approve = true, true
+	f.account("did:a", "a.test", registry.Device{ID: "gone", Platform: "ios", DeadSince: ago(8 * day)})
+	f.run()
+	sig := f.notices[0].Sig
+
+	f.account("did:a", "a.test", registry.Device{ID: "late", Platform: "ios", DeadSince: ago(8 * day)})
+	rep, err := f.s.Apply(context.Background(), sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.deleted) != 0 {
+		t.Fatalf("deleted %v with an unapproved device on it", f.deleted)
+	}
+	devs := f.devices("did:a")
+	if len(devs) != 1 || devs[0].ID != "late" {
+		t.Fatalf("devices: %+v", devs)
+	}
+	if rep.Pending() != 2 { // "late" and the account
+		t.Fatalf("pending: %+v", rep.Entries)
+	}
+}
+
+// A run that outlasted its lock doesn't free the next run's.
+func TestLockIsOwned(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	unlock, err := f.s.lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rdb.Set(ctx, lockKey, "someone-else", time.Minute) // expired, retaken
+	unlock()
+	if v, _ := f.rdb.Get(ctx, lockKey).Result(); v != "someone-else" {
+		t.Fatalf("freed another run's lock: %q", v)
+	}
+	f.rdb.Del(ctx, lockKey)
+	unlock, _ = f.s.lock(ctx)
+	unlock()
+	if n, _ := f.rdb.Exists(ctx, lockKey).Result(); n != 0 {
+		t.Fatal("own lock kept")
+	}
+}

@@ -23,6 +23,7 @@ package stale
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -56,7 +57,7 @@ const (
 
 var (
 	// ErrStale: what was approved isn't the latest report any more.
-	ErrStale = errors.New("the report changed since; a new one was sent")
+	ErrStale = errors.New("the report changed since: the latest one has what's waiting")
 	// ErrBusy: a sweep is running.
 	ErrBusy = errors.New("a sweep is running")
 	// ErrNothing: the report has nothing waiting for approval.
@@ -197,29 +198,49 @@ func (s *Sweeper) now() time.Time {
 // Run sweeps every account once, stores the report and, when it changed,
 // tells the admins.
 func (s *Sweeper) Run(ctx context.Context) (*Report, error) {
-	ok, err := s.RDB.SetNX(ctx, lockKey, "1", lockTTL).Result()
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return s.run(ctx)
+}
+
+// lock takes the sweep lock, or ErrBusy. The unlock only frees it while
+// it's still this run's: one that outlasted lockTTL mustn't free the next
+// run's.
+func (s *Sweeper) lock(ctx context.Context) (func(), error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return nil, err
+	}
+	token := hex.EncodeToString(buf)
+	ok, err := s.RDB.SetNX(ctx, lockKey, token, lockTTL).Result()
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
 		return nil, ErrBusy
 	}
-	defer s.RDB.Del(context.WithoutCancel(ctx), lockKey)
-	return s.run(ctx)
+	return func() {
+		unlockScript.Run(context.WithoutCancel(ctx), s.RDB, []string{lockKey}, token)
+	}, nil
 }
+
+var unlockScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0
+`)
 
 // Apply carries out what the report named by sig has waiting for
 // approval, as far as it still holds: an account someone signed back in to
 // is kept. A newer report than sig: ErrStale, and the admins get it.
 func (s *Sweeper) Apply(ctx context.Context, sig string) (*Report, error) {
-	ok, err := s.RDB.SetNX(ctx, lockKey, "1", lockTTL).Result()
+	unlock, err := s.lock(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		return nil, ErrBusy
-	}
-	defer s.RDB.Del(context.WithoutCancel(ctx), lockKey)
+	defer unlock()
 	cur, err := s.RDB.Get(ctx, sigKey).Result()
 	if err != nil && err != redis.Nil {
 		return nil, err
@@ -321,6 +342,7 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 	allGo := true
 	going := map[string]bool{} // sessions of devices on their way out
 	var due []registry.Device
+	devicePending := false
 	for _, d := range devs {
 		e, ok := deviceEntry(d, now, live)
 		if !ok {
@@ -330,6 +352,7 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 		e.DID, e.Handle = did, handle
 		if e.On <= now.Unix() && s.Enabled && !s.mayAct(entryKey(did, d.ID, e.Action)) {
 			e.Pending = true
+			devicePending = true
 		}
 		rep.Entries = append(rep.Entries, e)
 		if d.Session != "" {
@@ -365,7 +388,9 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 		// Since: when the last device's reason began (0 with no devices:
 		// unknown).
 		e := Entry{DID: did, Handle: handle, Action: "delete account", Reason: reason, Since: since, On: on}
-		if on <= now.Unix() && s.Enabled && !s.mayAct(entryKey(did, "", e.Action)) {
+		// A device on it waiting for approval holds the account too:
+		// deleting it would take that device with it.
+		if on <= now.Unix() && s.Enabled && (devicePending || !s.mayAct(entryKey(did, "", e.Action))) {
 			e.Pending = true
 			deleteAccount = false
 		}

@@ -319,7 +319,48 @@ func TestFitNativePayloadDetails(t *testing.T) {
 	if _, ok := n.Data[DataDetails]; ok {
 		t.Fatalf("link kept in a push near the limit")
 	}
-	if n.Data["subjectText"] == "" {
-		t.Fatalf("dropped text instead of the link")
+	// Just over with the link: only the link goes.
+	url := "https://x/" + strings.Repeat("u", 380)
+	long := strings.Repeat("l", 650)
+	n = fitNativePayload(&Notification{Title: strings.Repeat("t", 150), Body: strings.Repeat("b", 500), Data: map[string]string{
+		DataDetails: long, "subjectText": strings.Repeat("s", 290), "type": "like",
+		"fromAvatar": url, "appFavicon": url, "deepLink": url, "uri": url,
+	}})
+	if _, ok := n.Data[DataDetails]; ok || n.Data["subjectText"] == "" || len(n.Body) != 500 {
+		t.Fatalf("link %v, text %d, body %d", ok, len(n.Data["subjectText"]), len(n.Body))
+	}
+}
+
+// Escaping counts: text that grows when encoded (quotes, control
+// characters) can't push the encoded payload past the limit.
+func TestFitNativePayloadEscaped(t *testing.T) {
+	esc := strings.Repeat("\x01", 140) // 6 bytes each, encoded
+	link := strings.Repeat("a", 650)
+	n := fitNativePayload(&Notification{Title: esc, Body: strings.Repeat("\"", 480), Data: map[string]string{
+		DataDetails: link, "subjectText": strings.Repeat("\x02", 290), "type": "reply",
+		"fromName": strings.Repeat("\x03", 120), "appName": strings.Repeat("\x04", 120),
+	}})
+	b, _ := json.Marshal(map[string]any{"data": n.Data, "title": n.Title, "body": n.Body,
+		"notification": map[string]string{"title": n.Title, "body": n.Body}})
+	if len(b) > 4000 {
+		t.Fatalf("payload %d bytes", len(b))
+	}
+	if _, ok := n.Data[DataDetails]; ok {
+		t.Fatal("link kept in a push that encodes near the limit")
+	}
+}
+
+// Web Push drops the link before the preview.
+func TestWebPushDropsLinkFirst(t *testing.T) {
+	b, err := webPushPayload(&Notification{Title: "t", Body: strings.Repeat("b", 2400), Data: map[string]string{
+		DataDetails: strings.Repeat("a", 700), "subjectText": strings.Repeat("s", 1000),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]string
+	json.Unmarshal(b, &m)
+	if m[DataDetails] != "" || m["subjectText"] == "" {
+		t.Fatalf("link %d bytes, preview %d bytes", len(m[DataDetails]), len(m["subjectText"]))
 	}
 }

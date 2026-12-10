@@ -1607,7 +1607,10 @@ func main() {
 	r.Group(func(r chi.Router) {
 		// A notification's details for the phone's notification
 		// extensions, by the signed link its push carried.
-		r.Post("/notifications/details/link", detailsLinkHandler(detailsD))
+		// One per long-press (iOS) or arriving push (Android): under the
+		// global per-IP limit, a tighter one for an endpoint without a session.
+		r.With(httprate.Limit(30, time.Minute, httprate.WithKeyFuncs(clientIPKey))).
+			Post("/notifications/details/link", detailsLinkHandler(detailsD))
 
 		// Auth flow
 		r.Post("/auth/challenge", ah.RequestChallenge)

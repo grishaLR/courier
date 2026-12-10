@@ -215,8 +215,10 @@ func (d detailsDeps) profileDetails(ctx context.Context, e *EnrichedNotification
 			return out
 		}
 	}
+	// No avatar: without the profile service, whether it's labelled
+	// adult or graphic isn't known.
 	return &NotificationDetails{Profile: &ProfileCard{
-		DID: e.FromDID, Handle: e.FromHandle, DisplayName: e.FromName, Avatar: e.FromAvatar,
+		DID: e.FromDID, Handle: e.FromHandle, DisplayName: e.FromName,
 	}}
 }
 
@@ -264,7 +266,13 @@ func detailsLinkHandler(d detailsDeps) http.HandlerFunc {
 			http.Error(w, `{"error":"`+err.Error()+`"}`, status)
 			return
 		}
-		if req.Expanded && c.Device != "" {
+		// The link lasts only as long as the device it was sent to: one
+		// signed out or swept can't read the account's notifications.
+		if dev, err := d.reg.Device(r.Context(), c.DID, c.Device); err != nil || dev == nil {
+			http.Error(w, `{"error":"device signed out"}`, http.StatusForbidden)
+			return
+		}
+		if req.Expanded {
 			if _, err := d.reg.MarkActive(r.Context(), c.DID, c.Device); err != nil {
 				log.Printf("details: marking %s's %s active: %v", c.DID, c.Device, err)
 			}
