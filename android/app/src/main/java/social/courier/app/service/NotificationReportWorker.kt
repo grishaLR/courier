@@ -15,10 +15,16 @@ import androidx.work.WorkerParameters
  * in Doze, once there's a network; and when the app comes back.
  */
 class NotificationReportWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun doWork(): Result =
-        if (PushTransport.reportNotificationsIfChanged(applicationContext)) Result.success() else Result.retry()
+    override suspend fun doWork(): Result = when {
+        PushTransport.reportNotificationsIfChanged(applicationContext) -> Result.success()
+        // Not forever: the next time the app comes back tries again.
+        runAttemptCount >= MAX_ATTEMPTS -> Result.failure()
+        else -> Result.retry()
+    }
 
     companion object {
+        private const val MAX_ATTEMPTS = 5
+
         fun enqueue(context: Context) {
             val request = OneTimeWorkRequestBuilder<NotificationReportWorker>()
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())

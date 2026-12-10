@@ -162,20 +162,24 @@ final class AuthManager: ObservableObject {
         }
     }
 
-    /// Runs send for each account's session: true if there was at least
-    /// one account and every send worked.
+    /// Runs send for every account's session, whatever the others do:
+    /// true if there was at least one account and none is left to retry.
+    /// An account whose session the server refuses (401/403, signed out
+    /// or expired) is done: retrying it can't work.
     private func forAllAccounts(_ send: (String) async throws -> Void) async -> Bool {
-        var sent = 0
+        guard !accounts.isEmpty else { return false }
+        var retry = false
         for account in accounts {
-            guard let session = KeychainHelper.load(forKey: tokenKey(account.did)) else { return false }
+            guard let session = KeychainHelper.load(forKey: tokenKey(account.did)) else { continue }
             do {
                 try await send(session)
-                sent += 1
+            } catch APIError.httpError(let code) where code == 401 || code == 403 {
+                continue
             } catch {
-                return false
+                retry = true
             }
         }
-        return sent > 0
+        return !retry
     }
 
     /// Signs out of the active account only. Another signed-in account, if

@@ -317,8 +317,10 @@ object PushTransport {
         if (accounts.isEmpty()) return@withLock
         val p = prefs(context)
         val sendEmpty = allowEmpty || p.getBoolean(KEY_SERVER_CLEAR_PENDING, false)
-        val target = currentTarget(context, fcmToken)
-            ?: if (sendEmpty) DeviceTokenRequest("", PLATFORM_FCM) else return@withLock
+        val target = (currentTarget(context, fcmToken)
+            ?: if (sendEmpty) DeviceTokenRequest("", PLATFORM_FCM) else return@withLock)
+            // No token: not a report of the notification setting.
+            .let { if (it.deviceToken.isEmpty()) it.copy(notificationsOn = null) else it }
         if (target.deviceToken.isEmpty() && !sendEmpty) return@withLock
         var allSent = true
         for (account in accounts) {
@@ -357,14 +359,18 @@ object PushTransport {
         if (p.contains(KEY_REPORTED_NOTIFS) && p.getBoolean(KEY_REPORTED_NOTIFS, on) == on) return@withLock true
         val accounts = AuthManager.accounts(context)
         if (accounts.isEmpty()) return@withLock true
-        val allSent = accounts.all { account ->
+        // Every account, whatever the others do. A refused session
+        // (401/403: signed out or expired) is done: retrying can't work.
+        val results = accounts.map { account ->
             runCatching {
-                ApiClient.api.setNotifications("Bearer ${account.sessionToken}", NotificationsReport(on)).isSuccessful
+                val code = ApiClient.api.setNotifications("Bearer ${account.sessionToken}", NotificationsReport(on)).code()
+                code in 200..299 || code == 401 || code == 403
             }.getOrElse { e ->
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 false
             }
         }
+        val allSent = results.all { it }
         if (allSent) p.edit().putBoolean(KEY_REPORTED_NOTIFS, on).apply()
         allSent
     }
