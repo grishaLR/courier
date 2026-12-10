@@ -55,8 +55,16 @@ fun NotificationDetailsView(
             Side(it, if (bothHaveMedia) "Yours" else null, context = details.theirs != null, onOpenMedia)
         }
         // A follow: who it is, in their own words.
-        details.profile?.description?.takeIf { it.isNotBlank() }?.let {
-            Text(it, style = MaterialTheme.typography.bodyMedium)
+        details.profile?.let { p ->
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(p.name, style = MaterialTheme.typography.titleSmall)
+                p.handle?.takeIf { it.isNotBlank() && it != p.name }?.let {
+                    Text("@$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                p.description?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
         }
         if (details.partlyMissing) {
             Text(

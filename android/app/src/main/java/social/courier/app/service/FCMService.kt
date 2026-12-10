@@ -37,6 +37,8 @@ class FCMService : FirebaseMessagingService() {
             forHandle = message.data["forHandle"] ?: "",
             forDid = message.data["forDid"] ?: "",
             group = message.data["group"] ?: "",
+            fromName = message.data["fromName"] ?: "",
+            fromHandle = message.data["fromHandle"] ?: "",
             details = message.data["details"] ?: "",
             threadRoot = message.data["threadRoot"] ?: "",
             sweepSig = message.data["sweepSig"] ?: "",

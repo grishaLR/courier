@@ -46,31 +46,40 @@ object NotificationActions {
     private const val FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
     /**
+     * A data URI per notification and button: PendingIntents that differ
+     * only in extras are the same one, so without it two notifications
+     * could swap targets.
+     */
+    private fun unique(nonce: String, kind: String): Uri = Uri.parse("courier-notification://$kind/$nonce")
+
+    /**
      * The tap: [link] in the person's app (switching Courier to the account
      * underneath when [switchAccount]), or Courier's inbox without one.
      */
-    fun tap(context: Context, requestCode: Int, link: String?, forDid: String, switchAccount: Boolean): PendingIntent {
+    fun tap(context: Context, nonce: String, link: String?, forDid: String, switchAccount: Boolean, kind: String = "tap"): PendingIntent {
         val intent = Intent(context, NotificationTapActivity::class.java)
+            .setData(unique(nonce, kind))
             .putExtra(EXTRA_LINK, link)
             .putExtra(EXTRA_FOR_DID, forDid)
             .putExtra(EXTRA_SWITCH, switchAccount)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return PendingIntent.getActivity(context, requestCode, intent, FLAGS)
+        return PendingIntent.getActivity(context, 0, intent, FLAGS)
     }
 
     /** "See in Courier": the inbox, switched to the account. */
-    fun inbox(context: Context, requestCode: Int, forDid: String): PendingIntent =
-        tap(context, requestCode + 1, link = null, forDid = forDid, switchAccount = false)
+    fun inbox(context: Context, nonce: String, forDid: String): PendingIntent =
+        tap(context, nonce, link = null, forDid = forDid, switchAccount = false, kind = "inbox")
 
     /** A button that works in the background; the notification goes away. */
-    fun background(context: Context, requestCode: Int, action: String, forDid: String, value: String, tag: String?, id: Int): PendingIntent {
+    fun background(context: Context, nonce: String, action: String, forDid: String, value: String, tag: String?, id: Int): PendingIntent {
         val intent = Intent(context, NotificationActionReceiver::class.java)
             .setAction(action)
+            .setData(unique(nonce, action))
             .putExtra(EXTRA_FOR_DID, forDid)
             .putExtra(EXTRA_VALUE, value)
             .putExtra(EXTRA_TAG, tag)
             .putExtra(EXTRA_ID, id)
-        return PendingIntent.getBroadcast(context, requestCode + 2, intent, FLAGS)
+        return PendingIntent.getBroadcast(context, 0, intent, FLAGS)
     }
 }
 
@@ -145,7 +154,9 @@ class NotificationActionWorker(context: Context, params: WorkerParameters) : Cor
         val ok = runCatching {
             when (kind) {
                 MUTE -> {
-                    ApiClient.api.silenceThread(bearer, ThreadUriRequest(value))
+                    val root = ApiClient.api.silenceThread(bearer, ThreadUriRequest(value)).root
+                    // Muted for the account the inbox shows: off its list too.
+                    if (forDid == activeDid()) ThreadFollows.silenced(root)
                     true
                 }
                 REMOVE -> {
@@ -154,6 +165,7 @@ class NotificationActionWorker(context: Context, params: WorkerParameters) : Cor
                         in 200..299 -> {}
                         409 -> tell("Courier sweep", "Nothing removed: the report changed since. The latest report has what's waiting.")
                         403 -> tell("Courier sweep", "Only an admin account can approve the sweep.")
+                        401 -> tell("Courier sweep", "Your session expired. Open Courier and sign in again.")
                         else -> return@runCatching false
                     }
                     true
@@ -162,7 +174,12 @@ class NotificationActionWorker(context: Context, params: WorkerParameters) : Cor
             }
         }.getOrElse { e ->
             if (e is kotlinx.coroutines.CancellationException) throw e
-            false
+            // Answers that retrying can't change.
+            when ((e as? retrofit2.HttpException)?.code()) {
+                401 -> { tell("Couldn't mute the thread", "Your session expired. Open Courier and sign in again."); true }
+                404 -> { tell("Couldn't mute the thread", "That thread is gone."); true }
+                else -> false
+            }
         }
         if (!ok) {
             if (runAttemptCount < MAX_ATTEMPTS) return Result.retry()
@@ -175,6 +192,9 @@ class NotificationActionWorker(context: Context, params: WorkerParameters) : Cor
         runCatching { ApiClient.api.markActive(bearer) }
         return Result.success()
     }
+
+    private fun activeDid(): String? =
+        applicationContext.getSharedPreferences("courier_auth", Context.MODE_PRIVATE).getString("did", null)
 
     /** A notification with the result of an action done in the background. */
     private fun tell(title: String, body: String) {

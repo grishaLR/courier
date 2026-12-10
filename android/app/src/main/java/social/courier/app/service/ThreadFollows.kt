@@ -41,6 +41,11 @@ object ThreadFollows {
         return true
     }
 
+    /** A thread silenced elsewhere (a notification's Mute thread). */
+    fun silenced(root: String) {
+        _follows.value = _follows.value.filter { it.root != root }
+    }
+
     /** Switching or signing out of an account. */
     fun clear() {
         generation++

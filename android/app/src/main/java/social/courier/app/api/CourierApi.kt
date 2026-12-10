@@ -280,7 +280,6 @@ interface CourierApi {
     @PUT("devices/current")
     suspend fun setNotifications(@Header("Authorization") bearer: String, @Body body: NotificationsReport): retrofit2.Response<Unit>
 
-    /** Where this account's pushes go. */
     /** Someone used one of this device's notifications. */
     @POST("devices/current/active")
     suspend fun markActive(@Header("Authorization") bearer: String): retrofit2.Response<Unit>
@@ -292,6 +291,7 @@ interface CourierApi {
         @Body body: SweepApproveRequest,
     ): retrofit2.Response<SweepApproveResponse>
 
+    /** Where this account's pushes go. */
     @GET("devices")
     suspend fun listDevices(@Header("Authorization") bearer: String): DeviceList
 

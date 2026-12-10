@@ -42,6 +42,9 @@ object NotificationPoster {
         forHandle: String = "",
         forDid: String = "",
         group: String = "",
+        /** Who it's from, for the conversation layout. */
+        fromName: String = "",
+        fromHandle: String = "",
         /** The push's signed link to its details, for the expanded view. */
         details: String = "",
         /** A followed thread's root: offers "Mute thread". */
@@ -52,12 +55,14 @@ object NotificationPoster {
         val link = deepLink.takeIf { it.startsWith("https://") }
             ?: uri.takeIf { it.isNotEmpty() }?.let(::deepLinkFromURI)
 
-        // Its own id, so each notification keeps its own tap action (with a
-        // shared request code, every tap opened the newest notification).
+        // Its own id, so each notification stays separate.
         val id = System.currentTimeMillis().toInt()
         // The post in the person's app, or Courier's inbox; with several
         // accounts on the phone, Courier switches to this one underneath.
-        val pendingIntent = NotificationActions.tap(context, id, link, forDid, switchAccount = forHandle.isNotEmpty())
+        // Each intent its own (see NotificationActions.unique), so two
+        // notifications can't swap targets.
+        val nonce = java.util.UUID.randomUUID().toString()
+        val pendingIntent = NotificationActions.tap(context, nonce, link, forDid, switchAccount = forHandle.isNotEmpty())
 
         // The server's body is "<who> <did what>", then optionally a preview
         // of the post. With an avatar, the first line becomes the title and
@@ -82,26 +87,21 @@ object NotificationPoster {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(shownText))
         }
         if (rich) builder.setLargeIcon(icon)
-        // Expanded: the post in full, a picture, or who followed. Android
-        // builds it now, so the details are read as the push arrives.
-        fetchDetails(details)?.let { d ->
-            expandedStyle(d, type, shownTitle, shownText, icon)?.let { builder.setStyle(it) }
-        }
         // The buttons (Android shows them expanded).
         val tag = group.takeIf { it.isNotEmpty() }
         val nid = if (tag != null) GROUP_ID else id
         when {
             sweepSig.isNotEmpty() -> builder.addAction(
                 0, "Remove",
-                NotificationActions.background(context, id, NotificationActions.ACTION_REMOVE, forDid, sweepSig, tag, nid),
+                NotificationActions.background(context, nonce, NotificationActions.ACTION_REMOVE, forDid, sweepSig, tag, nid),
             )
             else -> {
                 if (type == "thread" && threadRoot.isNotEmpty()) builder.addAction(
                     0, "Mute thread",
-                    NotificationActions.background(context, id, NotificationActions.ACTION_MUTE, forDid, threadRoot, tag, nid),
+                    NotificationActions.background(context, nonce, NotificationActions.ACTION_MUTE, forDid, threadRoot, tag, nid),
                 )
                 // The tap opens the post; this opens Courier.
-                if (link != null && forDid.isNotEmpty()) builder.addAction(0, "See in Courier", NotificationActions.inbox(context, id, forDid))
+                if (link != null && forDid.isNotEmpty()) builder.addAction(0, "See in Courier", NotificationActions.inbox(context, nonce, forDid))
             }
         }
         // The header: which app, and with several accounts on the phone,
@@ -111,14 +111,32 @@ object NotificationPoster {
             forHandle.takeIf { it.isNotEmpty() }?.let { "@$it" },
         ).joinToString(" · ")
         if (header.isNotEmpty()) builder.setSubText(header)
-        val notification = builder.build()
+        // Which posting this is: a group's tag is reused (a thread's summary
+        // replaces its first reply), so the update below checks it.
+        builder.addExtras(android.os.Bundle().apply { putString(EXTRA_NONCE, nonce) })
 
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         // A group (a thread's first reply, then its summary) is posted
         // under its name as the tag, so the summary replaces the first push
         // instead of joining it; a tag can't collide with an untagged id.
-        if (group.isNotEmpty()) manager.notify(group, GROUP_ID, notification)
-        else manager.notify(id, notification)
+        fun post() = if (tag != null) manager.notify(tag, nid, builder.build()) else manager.notify(nid, builder.build())
+        post()
+
+        // Expanded: the post in full, a picture, or who followed. Android
+        // builds it ahead, so the details are read now; the notification is
+        // already up, so a slow network can't hold it back. Then it's
+        // updated in place, quietly, if it's still there.
+        if (details.isEmpty()) return
+        val d = fetchDetails(details) ?: return
+        val person = fromName.ifBlank { fromHandle }.ifBlank { "Them" }
+        val style = expandedStyle(d, type, person, forDid, shownText, icon) ?: return
+        // Tapped, swiped away, or replaced by a newer one under its tag: leave it.
+        val showing = manager.activeNotifications.any {
+            it.id == nid && it.tag == tag && it.notification.extras.getString(EXTRA_NONCE) == nonce
+        }
+        if (!showing) return
+        builder.setStyle(style).setOnlyAlertOnce(true)
+        post()
     }
 
     /** The notification's details by its push's link; null without one or when it fails (the push shows as it came). */
@@ -141,19 +159,22 @@ object NotificationPoster {
      * - follows: who it is (name, handle, bio);
      * - otherwise the record's text in full.
      */
-    private fun expandedStyle(d: NotificationDetails, type: String, title: String, text: String, icon: Bitmap?): NotificationCompat.Style? {
+    private fun expandedStyle(d: NotificationDetails, type: String, person: String, forDid: String, text: String, icon: Bitmap?): NotificationCompat.Style? {
         d.profile?.let { p ->
             val who = listOfNotNull(p.name, p.handle?.takeIf { it.isNotBlank() && it != p.name }?.let { "@$it" }).joinToString(" ")
             val bio = p.description?.takeIf { it.isNotBlank() }
             return NotificationCompat.BigTextStyle().bigText(listOfNotNull(who, bio).joinToString("\n\n"))
         }
         val theirs = d.theirs?.text?.takeIf { it.isNotBlank() }
-        val yours = d.subject?.text?.takeIf { it.isNotBlank() }
+        // What they answered: yours, or in a followed thread usually
+        // someone else's.
+        val subject = d.subject?.text?.takeIf { it.isNotBlank() }
+        val subjectIsYours = d.subject?.uri?.removePrefix("at://")?.substringBefore('/') == forDid && forDid.isNotEmpty()
         val picture = listOfNotNull(d.theirs, d.subject)
             .firstOrNull { it.sensitive != true && it.items.isNotEmpty() }
             ?.items?.first()?.let { it.thumb ?: it.full }
             ?.let { download(it, PICTURE_SIDE) }
-        val words = listOfNotNull(theirs ?: text.takeIf { it.isNotBlank() }, yours?.let { "↳ $it" }).joinToString("\n\n")
+        val words = listOfNotNull(theirs ?: text.takeIf { it.isNotBlank() }, subject?.let { "↳ $it" }).joinToString("\n\n")
         if (picture != null) {
             val style = NotificationCompat.BigPictureStyle()
                 .bigPicture(picture)
@@ -162,13 +183,15 @@ object NotificationPoster {
             if (words.isNotEmpty()) style.setSummaryText(words)
             return style
         }
-        if (theirs != null && type in CONVERSATION) {
+        // A conversation only when what they answered is yours (or there's
+        // nothing before theirs): otherwise it'd read as "You: <Bob's post>".
+        if (theirs != null && type in CONVERSATION && (subject == null || subjectIsYours)) {
             val me = Person.Builder().setName("You").build()
-            val themBuilder = Person.Builder().setName(title)
+            val themBuilder = Person.Builder().setName(person)
             if (icon != null) themBuilder.setIcon(IconCompat.createWithBitmap(icon))
             val now = System.currentTimeMillis()
             val style = NotificationCompat.MessagingStyle(me)
-            if (yours != null) style.addMessage(yours, now - 1, me)
+            if (subject != null) style.addMessage(subject, now - 1, me)
             style.addMessage(theirs, now, themBuilder.build())
             return style
         }
@@ -241,6 +264,7 @@ object NotificationPoster {
     }
 
     private const val TAG = "NotificationPoster"
+    private const val EXTRA_NONCE = "social.courier.app.nonce"
     /** The id under a group's tag: one notification per group. */
     private const val GROUP_ID = 1
     private const val MAX_IMAGE_BYTES = 5 * 1024 * 1024
