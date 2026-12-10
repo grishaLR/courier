@@ -12,15 +12,10 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// User is an account. Where its pushes go is its devices (see Devices).
 type User struct {
-	DID         string `json:"did"`
-	Handle      string `json:"handle"`
-	DeviceToken string `json:"deviceToken"`
-	Platform    string `json:"platform"` // "ios", "android" (FCM) or "unifiedpush"
-	// Web Push subscription keys, set only when Platform is "unifiedpush"
-	// (DeviceToken then holds the endpoint URL).
-	PushP256dh  string      `json:"-"`
-	PushAuth    string      `json:"-"`
+	DID         string      `json:"did"`
+	Handle      string      `json:"handle"`
 	Preferences Preferences `json:"preferences"`
 	// KeepPreferences: a sign-in that sent no preferences. Register then
 	// keeps the stored ones, writing Preferences only for a new account.
@@ -218,20 +213,8 @@ func (r *Registry) Register(ctx context.Context, u *User) error {
 	} else {
 		fields["preferences"] = string(prefs)
 	}
-	// A device with no push token (a simulator, or push not allowed yet)
-	// signing in must not take pushes away from the device that has one:
-	// the account keeps one delivery target, so leave it alone.
-	if u.DeviceToken != "" {
-		fields["deviceToken"] = u.DeviceToken
-		fields["platform"] = u.Platform
-		fields["pushP256dh"] = u.PushP256dh
-		fields["pushAuth"] = u.PushAuth
-	}
 	pipe.HSet(ctx, userKey(u.DID), fields)
 	pipe.SAdd(ctx, "watched_dids", u.DID)
-	if u.DeviceToken != "" {
-		indexToken(ctx, pipe, u.DeviceToken, u.DID)
-	}
 	_, err := pipe.Exec(ctx)
 	return err
 }
@@ -258,23 +241,28 @@ func (r *Registry) AccountsOnDevice(ctx context.Context, token string) int {
 // promises that signing out removes the user's data.
 func (r *Registry) Unregister(ctx context.Context, did string) error {
 	keys := []string{
-		userKey(did), notifKey(did), appPrefsKey(did), preferredAppsKey(did),
-		pinnedAppsKey(did), userCatalogKey(did),
+		userKey(did), devicesKey(did), notifKey(did), appPrefsKey(did), preferredAppsKey(did),
+		pinnedAppsKey(did), userCatalogKey(did), SessionsKey(did),
 	}
 	keys = append(keys, blocks.Keys(did)...)
 	return unregisterScript.Run(ctx, r.rdb, keys, did).Err()
 }
 
-// KEYS: user, then every other key to delete. ARGV: did.
-// The device stays indexed for the other accounts signed in on it.
+// KEYS: user, devices, then every other key to delete. ARGV: did.
+// Each device stays indexed for the other accounts signed in on it.
 var unregisterScript = redis.NewScript(`
-local token = redis.call('HGET', KEYS[1], 'deviceToken')
-if token and token ~= '' then
-	redis.call('SREM', 'token_dids:' .. token, ARGV[1])
-	local tk = 'token:' .. token
-	if redis.call('GET', tk) == ARGV[1] then
-		redis.call('DEL', tk)
+local function unindex(token)
+	if token and token ~= '' then
+		redis.call('SREM', 'token_dids:' .. token, ARGV[1])
+		local tk = 'token:' .. token
+		if redis.call('GET', tk) == ARGV[1] then
+			redis.call('DEL', tk)
+		end
 	end
+end
+unindex(redis.call('HGET', KEYS[1], 'deviceToken'))
+for _, v in ipairs(redis.call('HVALS', KEYS[2])) do
+	unindex(cjson.decode(v).token)
 end
 redis.call('DEL', unpack(KEYS))
 redis.call('SREM', 'watched_dids', ARGV[1])
@@ -291,12 +279,8 @@ func (r *Registry) GetUser(ctx context.Context, did string) (*User, error) {
 	}
 
 	u := &User{
-		DID:         vals["did"],
-		Handle:      vals["handle"],
-		DeviceToken: vals["deviceToken"],
-		Platform:    vals["platform"],
-		PushP256dh:  vals["pushP256dh"],
-		PushAuth:    vals["pushAuth"],
+		DID:    vals["did"],
+		Handle: vals["handle"],
 	}
 	if p, ok := vals["preferences"]; ok {
 		json.Unmarshal([]byte(p), &u.Preferences)
@@ -307,34 +291,6 @@ func (r *Registry) GetUser(ctx context.Context, did string) (*User, error) {
 func (r *Registry) UpdatePreferences(ctx context.Context, did string, prefs Preferences) error {
 	p, _ := json.Marshal(prefs)
 	return r.rdb.HSet(ctx, userKey(did), "preferences", string(p)).Err()
-}
-
-func (r *Registry) UpdateDeviceToken(ctx context.Context, did string, token string) error {
-	pipe := r.rdb.Pipeline()
-	if token != "" {
-		indexToken(ctx, pipe, token, did)
-	}
-	pipe.HSet(ctx, userKey(did), "deviceToken", token)
-	_, err := pipe.Exec(ctx)
-	return err
-}
-
-// UpdatePushTarget replaces the user's whole delivery target: token or endpoint,
-// platform, and Web Push keys (empty unless platform is "unifiedpush"). Used
-// when an Android user switches between FCM and UnifiedPush.
-func (r *Registry) UpdatePushTarget(ctx context.Context, did, token, platform, p256dh, auth string) error {
-	pipe := r.rdb.Pipeline()
-	if token != "" {
-		indexToken(ctx, pipe, token, did)
-	}
-	pipe.HSet(ctx, userKey(did), map[string]interface{}{
-		"deviceToken": token,
-		"platform":    platform,
-		"pushP256dh":  p256dh,
-		"pushAuth":    auth,
-	})
-	_, err := pipe.Exec(ctx)
-	return err
 }
 
 func (r *Registry) GetWatchedDIDs(ctx context.Context) ([]string, error) {
@@ -369,26 +325,32 @@ func (r *Registry) RemoveByToken(ctx context.Context, token string) error {
 }
 
 // RemoveTokenFor stops pushes to a device token for one account (that
-// account signed out on the phone).
+// account signed out on the phone, or the token is dead): the account's
+// devices holding it are removed.
 func (r *Registry) RemoveTokenFor(ctx context.Context, token, did string) error {
 	if token == "" || did == "" {
 		return nil
 	}
 	log.Printf("cleared token for %s (%s…)", did, tokenPrefix(token))
-	// Only clear if it is still the user's current token: they may have
-	// re-registered or switched transports since the failed send was queued.
-	// The check and the clear run as one script so a fresh registration can't
-	// land between them.
-	return removeTokenScript.Run(ctx, r.rdb, []string{userKey(did), tokenKey(token), legacyTokenKey(token)}, token, did).Err()
+	// The token is checked and removed in one script, so a fresh
+	// registration with a new token can't be lost between the two.
+	return removeTokenScript.Run(ctx, r.rdb, []string{userKey(did), devicesKey(did), tokenKey(token), legacyTokenKey(token)}, token, did).Err()
 }
 
+// KEYS: user, devices, token index, legacy token index. ARGV: token, did.
 var removeTokenScript = redis.NewScript(`
 if redis.call('HGET', KEYS[1], 'deviceToken') == ARGV[1] then
-	redis.call('HSET', KEYS[1], 'deviceToken', '', 'pushP256dh', '', 'pushAuth', '')
+	redis.call('HDEL', KEYS[1], 'deviceToken', 'platform', 'pushP256dh', 'pushAuth')
 end
-redis.call('SREM', KEYS[2], ARGV[2])
-if redis.call('GET', KEYS[3]) == ARGV[2] then
-	redis.call('DEL', KEYS[3])
+local all = redis.call('HGETALL', KEYS[2])
+for i = 1, #all, 2 do
+	if cjson.decode(all[i+1]).token == ARGV[1] then
+		redis.call('HDEL', KEYS[2], all[i])
+	end
+end
+redis.call('SREM', KEYS[3], ARGV[2])
+if redis.call('GET', KEYS[4]) == ARGV[2] then
+	redis.call('DEL', KEYS[4])
 end
 return 0
 `)

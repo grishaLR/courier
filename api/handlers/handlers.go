@@ -23,6 +23,19 @@ type Handlers struct {
 	vapidPublicKey string // non-empty when the server can deliver UnifiedPush
 	// endSession deletes a session; Unregister ends the one it was called with.
 	endSession func(ctx context.Context, token string) error
+	// liveSessions counts an account's sessions; endSessionHash ends one by
+	// registry.SessionHash. Sign-out deletes the account only when no
+	// session is left. Without them, every sign-out deletes it.
+	liveSessions   func(ctx context.Context, did string) (int, error)
+	endSessionHash func(ctx context.Context, did, hash string) (bool, error)
+}
+
+// WithSessionList lets sign-out keep the account while it's signed in
+// elsewhere, and lets a device removed from another device be signed out.
+func (h *Handlers) WithSessionList(live func(ctx context.Context, did string) (int, error), endHash func(ctx context.Context, did, hash string) (bool, error)) *Handlers {
+	h.liveSessions = live
+	h.endSessionHash = endHash
+	return h
 }
 
 // WithSessionEnd lets Unregister (sign-out) end the caller's session, so the
@@ -52,6 +65,8 @@ type pushTarget struct {
 	DeviceToken string            `json:"deviceToken"`
 	Platform    string            `json:"platform"`
 	PushKeys    *push.WebPushKeys `json:"pushKeys,omitempty"` // required for "unifiedpush"
+	// DeviceName is what the app calls the device, for "Your devices".
+	DeviceName string `json:"deviceName,omitempty"`
 }
 
 // validate checks the target. An empty token is allowed when allowEmptyToken
@@ -90,6 +105,9 @@ func (h *Handlers) validate(t *pushTarget, allowEmptyToken bool) error {
 	}
 	if len(t.DeviceToken) > 4096 {
 		return fmt.Errorf("deviceToken too long")
+	}
+	if len(t.DeviceName) > 64 {
+		t.DeviceName = t.DeviceName[:64]
 	}
 	return nil
 }
@@ -152,14 +170,9 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 		prefs = *req.Preferences
 	}
 
-	p256dh, auth := req.keys()
 	user := &registry.User{
 		DID:         did,
 		Handle:      handle,
-		DeviceToken: req.DeviceToken,
-		Platform:    req.Platform,
-		PushP256dh:  p256dh,
-		PushAuth:    auth,
 		Preferences: prefs,
 
 		KeepPreferences: req.Preferences == nil,
@@ -167,6 +180,13 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.reg.Register(r.Context(), user); err != nil {
 		httpError(w, http.StatusInternalServerError, "failed to register")
+		return
+	}
+	// This device joins the account's devices. One without a push token
+	// (a simulator before it has one, push not allowed yet) is listed if
+	// the app sent its ID, and leaves the other devices' pushes alone.
+	if err := h.putDevice(r, did, req.pushTarget, ""); err != nil {
+		httpError(w, http.StatusInternalServerError, "failed to register device")
 		return
 	}
 
@@ -224,85 +244,6 @@ func (h *Handlers) ReleaseDeviceToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResp(w, http.StatusOK, map[string]string{"status": "released"})
-}
-
-func (h *Handlers) UpdateDeviceToken(w http.ResponseWriter, r *http.Request) {
-	did := AuthedDID(r)
-	if did == "" {
-		httpError(w, http.StatusUnauthorized, "authentication required")
-		return
-	}
-	var req pushTarget
-	if err := decodeBody(r, &req); err != nil {
-		httpError(w, http.StatusBadRequest, "invalid body")
-		return
-	}
-	var err error
-	if req.Platform == "" && isAPNsToken(req.DeviceToken) {
-		// iOS clients up to 1.0.7 send only the token. Keeping the
-		// account's stored platform sent an iPhone's APNs token to FCM
-		// whenever the account had last registered from Android: FCM
-		// rejects it, the token is cleared, and that iPhone gets no pushes
-		// while its inbox fills. An APNs token is plain hex, which an FCM
-		// token never is, so it says which platform it's for.
-		req.Platform = "ios"
-	}
-	if req.Platform == "" {
-		// Older clients send only a rotated token for their existing platform.
-		if req.DeviceToken == "" {
-			httpError(w, http.StatusBadRequest, "deviceToken is required")
-			return
-		}
-		// The token is an APNs or FCM token. Storing it under a UnifiedPush
-		// target would make the next send reject it as a bad endpoint and
-		// clear it, so refuse; the client must name its platform.
-		if u, gerr := h.reg.GetUser(r.Context(), did); gerr == nil && u != nil && u.Platform == push.PlatformUnifiedPush {
-			httpError(w, http.StatusConflict, "this account delivers through UnifiedPush; send platform with the token")
-			return
-		}
-		err = h.reg.UpdateDeviceToken(r.Context(), did, req.DeviceToken)
-	} else {
-		// Switching transport (FCM ↔ UnifiedPush) or a new UnifiedPush endpoint.
-		// An empty token means "this device has no push transport right now".
-		if verr := h.validate(&req, true); verr != nil {
-			httpError(w, http.StatusBadRequest, verr.Error())
-			return
-		}
-		p256dh, auth := req.keys()
-		err = h.reg.UpdatePushTarget(r.Context(), did, req.DeviceToken, req.Platform, p256dh, auth)
-	}
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, "failed to update token")
-		return
-	}
-	log.Printf("token refresh: %s → %s… (%s)", did, push.TokenPrefix(req.DeviceToken), req.Platform)
-	jsonResp(w, http.StatusOK, map[string]string{"status": "updated"})
-}
-
-func (h *Handlers) Unregister(w http.ResponseWriter, r *http.Request) {
-	did := AuthedDID(r)
-	if did == "" {
-		httpError(w, http.StatusUnauthorized, "authentication required")
-		return
-	}
-
-	if err := h.reg.Unregister(r.Context(), did); err != nil {
-		httpError(w, http.StatusInternalServerError, "failed to unregister")
-		return
-	}
-
-	if h.onRemove != nil {
-		h.onRemove(did)
-	}
-	if h.endSession != nil {
-		if token := authedToken(r); token != "" {
-			if err := h.endSession(r.Context(), token); err != nil {
-				log.Printf("unregister: end session for %s: %v", did, err)
-			}
-		}
-	}
-
-	jsonResp(w, http.StatusOK, map[string]string{"status": "unregistered"})
 }
 
 func (h *Handlers) GetNotifications(w http.ResponseWriter, r *http.Request) {

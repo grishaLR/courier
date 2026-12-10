@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"time"
 
+	"github.com/grishalr/courier-social/internal/registry"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -67,6 +69,7 @@ func (s *SessionStore) CreateSession(ctx context.Context, did, handle string) (s
 	if err := s.rdb.Set(ctx, "session:"+token, data, sessionIdle).Err(); err != nil {
 		return "", err
 	}
+	s.rdb.SAdd(ctx, registry.SessionsKey(did), token)
 	return token, nil
 }
 
@@ -86,6 +89,7 @@ func (s *SessionStore) GetSession(ctx context.Context, token string) (*Session, 
 		age := time.Since(session.CreatedAt)
 		if age > sessionMaxAge {
 			s.rdb.Del(ctx, "session:"+token)
+			s.rdb.SRem(ctx, registry.SessionsKey(session.DID), token)
 			return nil, fmt.Errorf("invalid or expired session")
 		}
 		ttl := sessionIdle
@@ -101,7 +105,82 @@ func (s *SessionStore) GetSession(ctx context.Context, token string) (*Session, 
 
 // DeleteSession removes a session.
 func (s *SessionStore) DeleteSession(ctx context.Context, token string) error {
+	if data, err := s.rdb.Get(ctx, "session:"+token).Bytes(); err == nil {
+		var session Session
+		if json.Unmarshal(data, &session) == nil && session.DID != "" {
+			s.rdb.SRem(ctx, registry.SessionsKey(session.DID), token)
+		}
+	}
 	return s.rdb.Del(ctx, "session:"+token).Err()
+}
+
+// LiveSessions counts the account's sessions that haven't expired,
+// dropping expired ones from its list as it goes.
+func (s *SessionStore) LiveSessions(ctx context.Context, did string) (int, error) {
+	tokens, err := s.rdb.SMembers(ctx, registry.SessionsKey(did)).Result()
+	if err != nil {
+		return 0, err
+	}
+	live := 0
+	for _, t := range tokens {
+		n, err := s.rdb.Exists(ctx, "session:"+t).Result()
+		if err != nil {
+			return 0, err
+		}
+		if n == 0 {
+			s.rdb.SRem(ctx, registry.SessionsKey(did), t)
+			continue
+		}
+		live++
+	}
+	return live, nil
+}
+
+// EndSessionHash ends the account's session whose SessionHash is h (a
+// device removed from another device). Returns whether it found one.
+func (s *SessionStore) EndSessionHash(ctx context.Context, did, h string) (bool, error) {
+	if h == "" {
+		return false, nil
+	}
+	tokens, err := s.rdb.SMembers(ctx, registry.SessionsKey(did)).Result()
+	if err != nil {
+		return false, err
+	}
+	for _, t := range tokens {
+		if registry.SessionHash(t) == h {
+			return true, s.DeleteSession(ctx, t)
+		}
+	}
+	return false, nil
+}
+
+// IndexExisting lists sessions made before the per-account lists existed
+// under their accounts. Runs once: a marker records that it finished.
+func (s *SessionStore) IndexExisting(ctx context.Context) error {
+	const done = "did_sessions:indexed"
+	if n, _ := s.rdb.Exists(ctx, done).Result(); n > 0 {
+		return nil
+	}
+	iter := s.rdb.Scan(ctx, 0, "session:*", 500).Iterator()
+	indexed := 0
+	for iter.Next(ctx) {
+		key := iter.Val()
+		data, err := s.rdb.Get(ctx, key).Bytes()
+		if err != nil {
+			continue
+		}
+		var session Session
+		if json.Unmarshal(data, &session) != nil || session.DID == "" {
+			continue
+		}
+		s.rdb.SAdd(ctx, registry.SessionsKey(session.DID), key[len("session:"):])
+		indexed++
+	}
+	if err := iter.Err(); err != nil {
+		return err
+	}
+	log.Printf("sessions: listed %d existing sessions under their accounts", indexed)
+	return s.rdb.Set(ctx, done, "1", 0).Err()
 }
 
 func generateSessionToken() string {
