@@ -129,7 +129,7 @@ npm run dev        # http://localhost:4321
 
 ## Status
 
-The iOS app is in TestFlight. The Android app is on Google Play.
+The iOS app is in TestFlight. The Android app is on Google Play, and on [GitHub Releases](https://github.com/grishaLR/courier/releases) as an APK for phones without Google; those get pushes through UnifiedPush.
 
 ## License
 
