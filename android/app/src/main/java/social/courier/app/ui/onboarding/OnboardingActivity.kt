@@ -41,6 +41,8 @@ import social.courier.app.ui.theme.CourierTheme
 class OnboardingActivity : ComponentActivity() {
     private val authManager get() = (application as CourierApplication).authManager
     private val _oauthRedirect = MutableStateFlow<String?>(null)
+    // Made once: built inside setContent, each recomposition made a new one.
+    private val oauthRedirect = _oauthRedirect.asStateFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,7 +69,7 @@ class OnboardingActivity : ComponentActivity() {
                 // and error came out pale on light grey.
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     OnboardingScreen(
-                        oauthRedirect = _oauthRedirect.asStateFlow(),
+                        oauthRedirect = oauthRedirect,
                         onSignIn = {
                             // CLEAR_TOP recreates an inbox already open underneath
                             // (adding an account), so it shows the new account.
