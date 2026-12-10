@@ -46,7 +46,7 @@ class UnifiedPushService : PushService() {
         val ctx = applicationContext
         // A check push from the server: show nothing.
         if (json.optString("check") == "1") {
-            PushTransport.scope.launch { PushTransport.onCheckPush(ctx) }
+            NotificationReportWorker.enqueue(ctx)
             return
         }
         // Off the main thread: the avatar is downloaded before posting.

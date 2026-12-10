@@ -30,6 +30,7 @@ data class DeviceTokenRequest(
     /** This app ignores check pushes quietly (see PushTransport.onCheckPush). */
     val checks: Boolean = true,
 )
+data class NotificationsReport(val notificationsOn: Boolean)
 /** One of the account's devices, from GET /devices. */
 data class DeviceInfo(
     val id: String,
@@ -261,6 +262,10 @@ interface CourierApi {
     suspend fun refreshBlogSubs(@Header("Authorization") bearer: String): List<BlogSub>
 
     // Devices
+    /** Whether this device lets Courier show notifications, token or not. */
+    @PUT("devices/current")
+    suspend fun setNotifications(@Header("Authorization") bearer: String, @Body body: NotificationsReport): retrofit2.Response<Unit>
+
     /** Where this account's pushes go. */
     @GET("devices")
     suspend fun listDevices(@Header("Authorization") bearer: String): DeviceList

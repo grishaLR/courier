@@ -100,6 +100,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumes.value++
+        // Notifications turned on or off in Settings since the server heard.
+        social.courier.app.service.NotificationReportWorker.enqueue(this)
     }
 
     companion object {
@@ -270,7 +272,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private val requestNotificationPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* no-op */ }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            // Answered either way: from now on "not allowed" means off.
+            social.courier.app.service.DeviceIdentity.markPermissionAnswered(this)
+            social.courier.app.service.NotificationReportWorker.enqueue(this)
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

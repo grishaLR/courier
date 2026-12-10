@@ -25,7 +25,7 @@ struct CourierApp: App {
                 // Poll only while the app is open.
                 if phase == .active { statusMonitor.start() } else { statusMonitor.stop() }
                 if phase == .active {
-                    Task { await pushManager.reportNotificationSettingIfChanged() }
+                    pushManager.reportNotificationSettingIfChanged()
                 }
             }
             .tint(Color("AccentColor"))

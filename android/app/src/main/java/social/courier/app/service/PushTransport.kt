@@ -20,6 +20,7 @@ import org.unifiedpush.android.connector.UnifiedPush
 import social.courier.app.api.ApiClient
 import social.courier.app.api.ReleaseTokenRequest
 import social.courier.app.api.DeviceTokenRequest
+import social.courier.app.api.NotificationsReport
 import social.courier.app.api.PushKeys
 
 /**
@@ -336,21 +337,36 @@ object PushTransport {
         // included; once every account has one, nothing is left to clear.
         if (allSent) {
             p.edit().remove(KEY_SERVER_CLEAR_PENDING).apply()
-            target.notificationsOn?.let { p.edit().putBoolean(KEY_REPORTED_NOTIFS, it).apply() }
+            // A release (empty token) isn't a report of the setting.
+            if (target.deviceToken.isNotEmpty()) {
+                target.notificationsOn?.let { p.edit().putBoolean(KEY_REPORTED_NOTIFS, it).apply() }
+            }
         }
         Unit
     }
 
     /**
-     * A check push: the server making sure this device can still get
-     * pushes. Nothing is shown. If notifications were turned on or off
-     * since the server last heard, it's told now.
+     * Tells the server whether this device lets Courier show
+     * notifications, if that changed since it last heard. Token or not: a
+     * phone without a usable token can still say they're back on. Saved
+     * as reported only once every account has it; false means try again.
      */
-    suspend fun onCheckPush(context: Context) {
-        val on = DeviceIdentity.notificationsOn() ?: return
+    suspend fun reportNotificationsIfChanged(context: Context): Boolean = syncLock.withLock {
+        val on = DeviceIdentity.notificationsOn() ?: return@withLock true
         val p = prefs(context)
-        if (p.contains(KEY_REPORTED_NOTIFS) && p.getBoolean(KEY_REPORTED_NOTIFS, on) == on) return
-        syncWithServer(context)
+        if (p.contains(KEY_REPORTED_NOTIFS) && p.getBoolean(KEY_REPORTED_NOTIFS, on) == on) return@withLock true
+        val accounts = AuthManager.accounts(context)
+        if (accounts.isEmpty()) return@withLock true
+        val allSent = accounts.all { account ->
+            runCatching {
+                ApiClient.api.setNotifications("Bearer ${account.sessionToken}", NotificationsReport(on)).isSuccessful
+            }.getOrElse { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                false
+            }
+        }
+        if (allSent) p.edit().putBoolean(KEY_REPORTED_NOTIFS, on).apply()
+        allSent
     }
 
     /** Display name of a distributor app, falling back to its package name. */

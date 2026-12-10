@@ -102,6 +102,9 @@ dependencies {
     // UnifiedPush: optional push delivery without Google Play services
     implementation("org.unifiedpush.android:connector:3.3.6")
 
+    // Reports from check pushes run even after the push handler returns
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
+
     // Image loading
     implementation("io.coil-kt:coil-compose:2.7.0")
 
