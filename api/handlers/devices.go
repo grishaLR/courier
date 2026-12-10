@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"regexp"
@@ -319,4 +321,37 @@ func (h *Handlers) RemoveDevice(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	jsonResp(w, http.StatusOK, map[string]string{"status": "removed"})
+}
+
+// PUT /devices/current: the device asking reports whether it lets Courier
+// show notifications, token or not (a phone with no push token yet still
+// says when they're turned on). 404 if the server doesn't know the device.
+func (h *Handlers) SetCurrentNotifications(w http.ResponseWriter, r *http.Request) {
+	did := AuthedDID(r)
+	if did == "" {
+		httpError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	var req struct {
+		NotificationsOn *bool `json:"notificationsOn"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req); err != nil || req.NotificationsOn == nil {
+		httpError(w, http.StatusBadRequest, "notificationsOn required")
+		return
+	}
+	d := h.CurrentDevice(r)
+	if d == nil {
+		httpError(w, http.StatusNotFound, "unknown device")
+		return
+	}
+	ok, err := h.reg.SetNotifications(r.Context(), did, d.ID, *req.NotificationsOn)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "failed to save")
+		return
+	}
+	if !ok {
+		httpError(w, http.StatusNotFound, "unknown device")
+		return
+	}
+	jsonResp(w, http.StatusOK, map[string]bool{"notificationsOn": *req.NotificationsOn})
 }

@@ -422,3 +422,29 @@ for i = 1, #all, 2 do
 end
 return 0
 `)
+
+// SetNotifications records whether the device lets Courier show
+// notifications, without touching its token: the notifications-off clock
+// starts at the first "off" and stops at "on". False if there's no such
+// device.
+func (r *Registry) SetNotifications(ctx context.Context, did, id string, on bool) (bool, error) {
+	flag := 0
+	if on {
+		flag = 1
+	}
+	return setNotifsScript.Run(ctx, r.rdb, []string{devicesKey(did)}, id, flag, time.Now().Unix()).Bool()
+}
+
+// KEYS: devices. ARGV: id, on (1/0), now.
+var setNotifsScript = redis.NewScript(`
+local v = redis.call('HGET', KEYS[1], ARGV[1])
+if not v then return 0 end
+local d = cjson.decode(v)
+if ARGV[2] == '1' then
+	d.notifOffSince = nil
+elseif (tonumber(d.notifOffSince) or 0) == 0 then
+	d.notifOffSince = tonumber(ARGV[3])
+end
+redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(d))
+return 1
+`)

@@ -1612,6 +1612,7 @@ func main() {
 		r.Delete("/unregister", h.Unregister)
 		// Where the account's pushes go: list, remove, test one.
 		r.Get("/devices", h.ListDevices)
+		r.Put("/devices/current", h.SetCurrentNotifications)
 		r.Delete("/devices/{id}", h.RemoveDevice)
 		r.Get("/notifications/{did}", h.GetNotifications)
 		r.Delete("/notifications", h.ClearNotifications)

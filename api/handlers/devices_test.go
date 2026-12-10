@@ -290,3 +290,28 @@ func TestNotificationsReport(t *testing.T) {
 		t.Fatalf("still off: %+v", d)
 	}
 }
+
+// A device reports its setting on its own, token or not.
+func TestSetCurrentNotifications(t *testing.T) {
+	h, reg, s := deviceSetup(t)
+	ctx := context.Background()
+	s["phone-s"] = false
+	call(h.Register, "POST", "/register", `{"deviceToken":"","platform":"unifiedpush"}`, me, "phone-s", "phone-install")
+	if w := call(h.SetCurrentNotifications, "PUT", "/devices/current", `{"notificationsOn":false}`, me, "phone-s", "phone-install"); w.Code != 200 {
+		t.Fatalf("off: %d %s", w.Code, w.Body)
+	}
+	d, _ := reg.Device(ctx, me, "phone-install")
+	if d == nil || d.NotifOffSince == 0 {
+		t.Fatalf("device: %+v", d)
+	}
+	call(h.SetCurrentNotifications, "PUT", "/devices/current", `{"notificationsOn":true}`, me, "phone-s", "phone-install")
+	if d, _ := reg.Device(ctx, me, "phone-install"); d.NotifOffSince != 0 {
+		t.Fatalf("still off: %+v", d)
+	}
+	if w := call(h.SetCurrentNotifications, "PUT", "/devices/current", `{"notificationsOn":true}`, me, "phone-s", "other-install"); w.Code != 404 {
+		t.Fatalf("unknown device: %d", w.Code)
+	}
+	if w := call(h.SetCurrentNotifications, "PUT", "/devices/current", `{}`, me, "phone-s", "phone-install"); w.Code != 400 {
+		t.Fatalf("no value: %d", w.Code)
+	}
+}
