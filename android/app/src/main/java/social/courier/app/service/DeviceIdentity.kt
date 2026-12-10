@@ -12,6 +12,7 @@ import java.util.UUID
  */
 object DeviceIdentity {
     @Volatile private var installId: String? = null
+    @Volatile private var appContext: Context? = null
 
     /**
      * Reads or makes the ID. It's kept in noBackupFilesDir, which Auto
@@ -19,6 +20,7 @@ object DeviceIdentity {
      * one's backup gets its own ID, rather than taking this one's pushes.
      */
     fun init(context: Context) {
+        appContext = context.applicationContext
         if (installId != null) return
         val file = File(context.noBackupFilesDir, FILE)
         installId = runCatching { file.readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
@@ -34,6 +36,14 @@ object DeviceIdentity {
         val model = Build.MODEL
         (if (model.startsWith(maker, ignoreCase = true)) model else "$maker $model").take(64)
     }
+
+    /**
+     * Whether Courier may show notifications here, sent with the push
+     * token: the server signs out a device that's had them off for two
+     * weeks. Null before [init].
+     */
+    fun notificationsOn(): Boolean? =
+        appContext?.let { androidx.core.app.NotificationManagerCompat.from(it).areNotificationsEnabled() }
 
     private const val FILE = "courier_install_id"
 }

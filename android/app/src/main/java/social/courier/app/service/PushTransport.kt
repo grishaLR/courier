@@ -38,6 +38,7 @@ object PushTransport {
     private const val KEY_UP_ERROR = "up_error"
     /** Set when the server may still hold an endpoint the user turned off. */
     private const val KEY_SERVER_CLEAR_PENDING = "server_clear_pending"
+    private const val KEY_REPORTED_NOTIFS = "reported_notifications_on"
     /** One token awaiting release, from before multi-account (no account named). */
     private const val KEY_PENDING_RELEASE = "pending_release"
     private const val KEY_PENDING_RELEASES = "pending_releases"
@@ -333,8 +334,23 @@ object PushTransport {
         }
         // Any successful PUT replaces the server's whole target, old endpoint
         // included; once every account has one, nothing is left to clear.
-        if (allSent) p.edit().remove(KEY_SERVER_CLEAR_PENDING).apply()
+        if (allSent) {
+            p.edit().remove(KEY_SERVER_CLEAR_PENDING).apply()
+            target.notificationsOn?.let { p.edit().putBoolean(KEY_REPORTED_NOTIFS, it).apply() }
+        }
         Unit
+    }
+
+    /**
+     * A check push: the server making sure this device can still get
+     * pushes. Nothing is shown. If notifications were turned on or off
+     * since the server last heard, it's told now.
+     */
+    suspend fun onCheckPush(context: Context) {
+        val on = DeviceIdentity.notificationsOn() ?: return
+        val p = prefs(context)
+        if (p.contains(KEY_REPORTED_NOTIFS) && p.getBoolean(KEY_REPORTED_NOTIFS, on) == on) return
+        syncWithServer(context)
     }
 
     /** Display name of a distributor app, falling back to its package name. */

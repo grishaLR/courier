@@ -24,6 +24,9 @@ struct CourierApp: App {
             .onChange(of: scenePhase, initial: true) { _, phase in
                 // Poll only while the app is open.
                 if phase == .active { statusMonitor.start() } else { statusMonitor.stop() }
+                if phase == .active {
+                    Task { await pushManager.reportNotificationSettingIfChanged() }
+                }
             }
             .tint(Color("AccentColor"))
             .background(Color("BackgroundColor"))
@@ -74,10 +77,10 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         Task { @MainActor in
-            let settings = await UNUserNotificationCenter.current().notificationSettings()
-            if settings.authorizationStatus == .authorized {
-                application.registerForRemoteNotifications()
-            }
+            // A token comes with or without permission to show
+            // notifications: registering either way lets the server hear
+            // when they're off, and when they're back on.
+            application.registerForRemoteNotifications()
             await PushManager.shared.retryPendingRelease()
         }
         return true

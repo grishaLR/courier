@@ -16,6 +16,9 @@ data class RegisterRequest(
     val pushKeys: PushKeys? = null,
     val preferences: Preferences? = null,
     val deviceName: String = social.courier.app.service.DeviceIdentity.name,
+    val notificationsOn: Boolean? = social.courier.app.service.DeviceIdentity.notificationsOn(),
+    /** This app ignores check pushes quietly (see PushTransport.onCheckPush). */
+    val checks: Boolean = true,
 )
 /** Where this device receives pushes. An empty [deviceToken] means "nowhere right now". */
 data class DeviceTokenRequest(
@@ -23,6 +26,9 @@ data class DeviceTokenRequest(
     val platform: String,
     val pushKeys: PushKeys? = null,
     val deviceName: String = social.courier.app.service.DeviceIdentity.name,
+    val notificationsOn: Boolean? = social.courier.app.service.DeviceIdentity.notificationsOn(),
+    /** This app ignores check pushes quietly (see PushTransport.onCheckPush). */
+    val checks: Boolean = true,
 )
 /** One of the account's devices, from GET /devices. */
 data class DeviceInfo(

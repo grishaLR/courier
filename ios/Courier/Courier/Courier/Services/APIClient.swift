@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 
 actor APIClient {
     static let shared = APIClient()
@@ -58,6 +59,7 @@ actor APIClient {
             "platform": platform,
             "deviceName": DeviceIdentity.name,
         ]
+        if let on = await Self.notificationsOn() { body["notificationsOn"] = on }
         if let handle { body["handle"] = handle }
         if let did { body["did"] = did }
         if let preferences {
@@ -81,7 +83,11 @@ actor APIClient {
         var req = try makeRequest("/device-token", method: "PUT", sessionToken: sessionToken)
         // Name the platform: without it the server keeps the account's
         // stored one, which is Android if the account last registered there.
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["deviceToken": token, "platform": "ios", "deviceName": DeviceIdentity.name])
+        var body: [String: Any] = ["deviceToken": token, "platform": "ios", "deviceName": DeviceIdentity.name]
+        // With it, the server signs out a device whose notifications have
+        // been off for two weeks (and stops when they're back on).
+        if let on = await Self.notificationsOn() { body["notificationsOn"] = on }
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (_, response) = try await session.data(for: req)
         try checkResponse(response)
     }
@@ -217,6 +223,16 @@ actor APIClient {
     }
 
     // MARK: - Devices
+
+    /// Whether this device lets Courier show notifications; nil before
+    /// it's been asked.
+    static func notificationsOn() async -> Bool? {
+        switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
+        case .authorized, .provisional, .ephemeral: return true
+        case .denied: return false
+        default: return nil
+        }
+    }
 
     /// Where this account's pushes go.
     func listDevices() async throws -> DeviceList {

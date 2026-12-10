@@ -32,8 +32,28 @@ final class PushManager: NSObject, ObservableObject {
 
         // If the token changed, update it for every signed-in account.
         if token != oldToken {
-            Task { await AuthManager.shared.updateDeviceTokenForAllAccounts(token) }
+            Task {
+                await AuthManager.shared.updateDeviceTokenForAllAccounts(token)
+                reportedNotificationsOn = await APIClient.notificationsOn()
+            }
         }
+    }
+
+    private let reportedKey = "courier.reportedNotificationsOn"
+
+    /// The notification setting last sent to the server.
+    private var reportedNotificationsOn: Bool? {
+        get { UserDefaults.standard.object(forKey: reportedKey) as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: reportedKey) }
+    }
+
+    /// Tells the server when notifications were turned on or off in
+    /// Settings since it last heard (the app is opened again after).
+    func reportNotificationSettingIfChanged() async {
+        guard let token = deviceToken, let on = await APIClient.notificationsOn(),
+              on != reportedNotificationsOn else { return }
+        await AuthManager.shared.updateDeviceTokenForAllAccounts(token)
+        reportedNotificationsOn = on
     }
 
     func didFailToRegisterForRemoteNotifications(error: Error) {
