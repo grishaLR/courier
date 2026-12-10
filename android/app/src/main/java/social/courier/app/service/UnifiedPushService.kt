@@ -65,6 +65,9 @@ class UnifiedPushService : PushService() {
                 forHandle = json.optString("forHandle"),
                 forDid = json.optString("forDid"),
                 group = json.optString("group"),
+                details = json.optString("details"),
+                threadRoot = json.optString("threadRoot"),
+                sweepSig = json.optString("sweepSig"),
             )
         }
     }

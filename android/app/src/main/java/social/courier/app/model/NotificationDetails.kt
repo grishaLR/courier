@@ -3,14 +3,29 @@ package social.courier.app.model
 /**
  * What "see more" shows for a notification: their record (the reply,
  * comment or quote) and the subject (what they reacted to), each with its
- * full text and media. From POST /notifications/details.
+ * full text and media; for a follow, who followed. From POST
+ * /notifications/details, or /notifications/details/link with a push's link.
  */
 data class NotificationDetails(
     val theirs: DetailSide? = null,
     val subject: DetailSide? = null,
+    val profile: ProfileCard? = null,
 ) {
-    val isEmpty: Boolean get() = theirs == null && subject == null
+    val isEmpty: Boolean get() = theirs == null && subject == null && profile == null
     val partlyMissing: Boolean get() = theirs?.missing == true || subject?.missing == true
+}
+
+/** Who followed (or subscribed). */
+data class ProfileCard(
+    val did: String,
+    val handle: String? = null,
+    val displayName: String? = null,
+    val avatar: String? = null,
+    val description: String? = null,
+    /** The account is labelled adult or graphic: its avatar stays hidden. */
+    val sensitive: Boolean? = null,
+) {
+    val name: String get() = displayName?.takeIf { it.isNotBlank() } ?: handle?.takeIf { it.isNotBlank() } ?: did
 }
 
 data class DetailSide(

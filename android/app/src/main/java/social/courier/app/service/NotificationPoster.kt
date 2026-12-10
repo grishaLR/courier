@@ -1,10 +1,7 @@
 package social.courier.app.service
 
-import social.courier.app.ui.inbox.MainActivity
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -15,9 +12,15 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
-import android.net.Uri
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.core.graphics.drawable.IconCompat
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import social.courier.app.api.ApiClient
+import social.courier.app.api.DetailsLinkRequest
+import social.courier.app.model.NotificationDetails
 import okhttp3.Request
 import social.courier.app.R
 import java.util.concurrent.TimeUnit
@@ -39,6 +42,12 @@ object NotificationPoster {
         forHandle: String = "",
         forDid: String = "",
         group: String = "",
+        /** The push's signed link to its details, for the expanded view. */
+        details: String = "",
+        /** A followed thread's root: offers "Mute thread". */
+        threadRoot: String = "",
+        /** The admins' stale-sweep report: offers "Remove", which approves it. */
+        sweepSig: String = "",
     ) {
         val link = deepLink.takeIf { it.startsWith("https://") }
             ?: uri.takeIf { it.isNotEmpty() }?.let(::deepLinkFromURI)
@@ -46,24 +55,9 @@ object NotificationPoster {
         // Its own id, so each notification keeps its own tap action (with a
         // shared request code, every tap opened the newest notification).
         val id = System.currentTimeMillis().toInt()
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        // Courier's inbox, switched to the account this is for.
-        val inbox = if (forDid.isNotEmpty()) {
-            Intent(context, MainActivity::class.java)
-                .putExtra(MainActivity.EXTRA_FOR_DID, forDid)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        } else {
-            context.packageManager.getLaunchIntentForPackage(context.packageName)
-        }
-        val pendingIntent = when {
-            link == null -> PendingIntent.getActivity(context, id, inbox, flags)
-            // Several accounts on the phone: switch Courier to this one
-            // underneath, then open the post.
-            forHandle.isNotEmpty() && inbox != null -> PendingIntent.getActivities(
-                context, id, arrayOf(inbox, Intent(Intent.ACTION_VIEW, Uri.parse(link))), flags
-            )
-            else -> PendingIntent.getActivity(context, id, Intent(Intent.ACTION_VIEW, Uri.parse(link)), flags)
-        }
+        // The post in the person's app, or Courier's inbox; with several
+        // accounts on the phone, Courier switches to this one underneath.
+        val pendingIntent = NotificationActions.tap(context, id, link, forDid, switchAccount = forHandle.isNotEmpty())
 
         // The server's body is "<who> <did what>", then optionally a preview
         // of the post. With an avatar, the first line becomes the title and
@@ -88,6 +82,28 @@ object NotificationPoster {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(shownText))
         }
         if (rich) builder.setLargeIcon(icon)
+        // Expanded: the post in full, a picture, or who followed. Android
+        // builds it now, so the details are read as the push arrives.
+        fetchDetails(details)?.let { d ->
+            expandedStyle(d, type, shownTitle, shownText, icon)?.let { builder.setStyle(it) }
+        }
+        // The buttons (Android shows them expanded).
+        val tag = group.takeIf { it.isNotEmpty() }
+        val nid = if (tag != null) GROUP_ID else id
+        when {
+            sweepSig.isNotEmpty() -> builder.addAction(
+                0, "Remove",
+                NotificationActions.background(context, id, NotificationActions.ACTION_REMOVE, forDid, sweepSig, tag, nid),
+            )
+            else -> {
+                if (type == "thread" && threadRoot.isNotEmpty()) builder.addAction(
+                    0, "Mute thread",
+                    NotificationActions.background(context, id, NotificationActions.ACTION_MUTE, forDid, threadRoot, tag, nid),
+                )
+                // The tap opens the post; this opens Courier.
+                if (link != null && forDid.isNotEmpty()) builder.addAction(0, "See in Courier", NotificationActions.inbox(context, id, forDid))
+            }
+        }
         // The header: which app, and with several accounts on the phone,
         // which account it's for ("Bluesky · @alt.example").
         val header = listOfNotNull(
@@ -103,6 +119,60 @@ object NotificationPoster {
         // instead of joining it; a tag can't collide with an untagged id.
         if (group.isNotEmpty()) manager.notify(group, GROUP_ID, notification)
         else manager.notify(id, notification)
+    }
+
+    /** The notification's details by its push's link; null without one or when it fails (the push shows as it came). */
+    private fun fetchDetails(link: String): NotificationDetails? {
+        if (link.isEmpty()) return null
+        return runCatching {
+            runBlocking {
+                withTimeoutOrNull(DETAILS_BUDGET_MS) {
+                    ApiClient.api.notificationDetailsByLink(DetailsLinkRequest(link))
+                }
+            }
+        }.onFailure { Log.w(TAG, "details failed", it) }.getOrNull()?.takeIf { !it.isEmpty }
+    }
+
+    /**
+     * - With a picture (not labelled adult or graphic): it, large, with the
+     *   words under it;
+     * - replies, mentions, quotes, thread replies: theirs in full, after
+     *   yours;
+     * - follows: who it is (name, handle, bio);
+     * - otherwise the record's text in full.
+     */
+    private fun expandedStyle(d: NotificationDetails, type: String, title: String, text: String, icon: Bitmap?): NotificationCompat.Style? {
+        d.profile?.let { p ->
+            val who = listOfNotNull(p.name, p.handle?.takeIf { it.isNotBlank() && it != p.name }?.let { "@$it" }).joinToString(" ")
+            val bio = p.description?.takeIf { it.isNotBlank() }
+            return NotificationCompat.BigTextStyle().bigText(listOfNotNull(who, bio).joinToString("\n\n"))
+        }
+        val theirs = d.theirs?.text?.takeIf { it.isNotBlank() }
+        val yours = d.subject?.text?.takeIf { it.isNotBlank() }
+        val picture = listOfNotNull(d.theirs, d.subject)
+            .firstOrNull { it.sensitive != true && it.items.isNotEmpty() }
+            ?.items?.first()?.let { it.thumb ?: it.full }
+            ?.let { download(it, PICTURE_SIDE) }
+        val words = listOfNotNull(theirs ?: text.takeIf { it.isNotBlank() }, yours?.let { "↳ $it" }).joinToString("\n\n")
+        if (picture != null) {
+            val style = NotificationCompat.BigPictureStyle()
+                .bigPicture(picture)
+                // The avatar stays at the side, not over the picture.
+                .bigLargeIcon(null as Bitmap?)
+            if (words.isNotEmpty()) style.setSummaryText(words)
+            return style
+        }
+        if (theirs != null && type in CONVERSATION) {
+            val me = Person.Builder().setName("You").build()
+            val themBuilder = Person.Builder().setName(title)
+            if (icon != null) themBuilder.setIcon(IconCompat.createWithBitmap(icon))
+            val now = System.currentTimeMillis()
+            val style = NotificationCompat.MessagingStyle(me)
+            if (yours != null) style.addMessage(yours, now - 1, me)
+            style.addMessage(theirs, now, themBuilder.build())
+            return style
+        }
+        return words.takeIf { it.isNotEmpty() }?.let { NotificationCompat.BigTextStyle().bigText(it) }
     }
 
     /**
@@ -153,7 +223,7 @@ object NotificationPoster {
             .build()
     }
 
-    private fun download(url: String): Bitmap? {
+    private fun download(url: String, side: Int = 256): Bitmap? {
         if (!url.startsWith("https://")) return null
         return runCatching {
             imageClient.newCall(Request.Builder().url(url).build()).execute().use { resp ->
@@ -164,7 +234,7 @@ object NotificationPoster {
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                 var sample = 1
-                while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= 256) sample *= 2
+                while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= side) sample *= 2
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
             }
         }.onFailure { Log.w(TAG, "notification image failed", it) }.getOrNull()
@@ -174,6 +244,12 @@ object NotificationPoster {
     /** The id under a group's tag: one notification per group. */
     private const val GROUP_ID = 1
     private const val MAX_IMAGE_BYTES = 5 * 1024 * 1024
+    /** How long the push waits for its details before posting without. */
+    private const val DETAILS_BUDGET_MS = 4000L
+    /** The expanded picture's longer side, decoded. */
+    private const val PICTURE_SIDE = 1024
+    /** Shown as a conversation: their words after yours. */
+    private val CONVERSATION = setOf("reply", "mention", "quote", "thread")
 
     private fun channelForType(type: String): String = when (type) {
         "like" -> "likes"

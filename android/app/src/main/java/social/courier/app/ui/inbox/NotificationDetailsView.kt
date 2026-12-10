@@ -54,6 +54,10 @@ fun NotificationDetailsView(
         details.subject?.let {
             Side(it, if (bothHaveMedia) "Yours" else null, context = details.theirs != null, onOpenMedia)
         }
+        // A follow: who it is, in their own words.
+        details.profile?.description?.takeIf { it.isNotBlank() }?.let {
+            Text(it, style = MaterialTheme.typography.bodyMedium)
+        }
         if (details.partlyMissing) {
             Text(
                 "Some of this couldn't load. Try again later.",
