@@ -249,7 +249,7 @@ func main() {
 	// have a push target. Shared by the firehose, blog and inbound paths.
 	// dispatch sends one push and queues the device token for cleanup if
 	// the push service says it's dead.
-	dispatch := func(user *registry.User, pushNotif *push.Notification) {
+	dispatch := func(pushNotif *push.Notification) {
 		go func(token string) {
 			result := dispatcher.Send(pushNotif)
 			if result.Err != nil {
@@ -263,28 +263,57 @@ func main() {
 				default:
 				}
 			}
-		}(user.DeviceToken)
+		}(pushNotif.Token)
+	}
+	// toDevices sends a push to each of the account's devices that can
+	// take one: build makes the push for a device, and the device's
+	// address is filled in after. Returns how many were sent.
+	toDevices := func(did string, build func(d registry.Device) *push.Notification) int {
+		if dispatcher == nil {
+			return 0
+		}
+		devs, err := reg.Devices(context.Background(), did)
+		if err != nil {
+			log.Printf("⚠️ push: devices of %s: %v", did, err)
+			return 0
+		}
+		sent := 0
+		for _, d := range devs {
+			if !d.CanPush() {
+				continue
+			}
+			n := build(d)
+			n.Token, n.Platform, n.WebPushKeys = d.Token, d.Platform, webPushKeys(d)
+			dispatch(n)
+			sent++
+		}
+		return sent
+	}
+	// several says whether the device has more than one account on it, so
+	// a push should say which account it's for.
+	several := func(d registry.Device) bool {
+		return reg.AccountsOnDevice(context.Background(), d.Token) > 1
 	}
 
 	// A burst (a post going viral) gets a few pushes a minute; the rest wait
 	// in the inbox, and one quiet push says how many.
 	pushLimit := pushlimit.New(rdb, func(did string, held int) {
 		user, err := reg.GetUser(context.Background(), did)
-		if dispatcher == nil || err != nil || user.DeviceToken == "" {
+		if err != nil {
 			return
 		}
-		several := reg.AccountsOnDevice(context.Background(), user.DeviceToken) > 1
 		log.Printf("📲 push: summary of %d held for %s", held, did)
-		dispatch(user, &push.Notification{
-			Title: "Courier", Body: summaryText(held, user.Handle, several),
-			Token: user.DeviceToken, Platform: user.Platform, WebPushKeys: webPushKeys(user),
-			Category: string(classifier.Generic),
-			Data: map[string]string{
-				"type":          string(classifier.Generic),
-				"forDid":        did,
-				push.DataThread: did + "|summary",
-				push.DataQuiet:  "1",
-			},
+		toDevices(did, func(d registry.Device) *push.Notification {
+			return &push.Notification{
+				Title: "Courier", Body: summaryText(held, user.Handle, several(d)),
+				Category: string(classifier.Generic),
+				Data: map[string]string{
+					"type":          string(classifier.Generic),
+					"forDid":        did,
+					push.DataThread: did + "|summary",
+					push.DataQuiet:  "1",
+				},
+			}
 		})
 	})
 
@@ -293,53 +322,52 @@ func main() {
 			log.Printf("⚠️ push: no dispatcher configured")
 			return
 		}
-		if user.DeviceToken == "" {
-			log.Printf("⚠️ push: no device token for %s", user.DID)
-			return
-		}
 		if !pushLimit.Allow(context.Background(), user.DID) {
 			log.Printf("🔍 push: holding %s for %s (burst)", enriched.Type, user.DID)
 			return
 		}
 		title, body := formatPush(enriched)
-		pushNotif := &push.Notification{
-			Title:       title,
-			Body:        body,
-			Token:       user.DeviceToken,
-			Platform:    user.Platform,
-			WebPushKeys: webPushKeys(user),
-			Category:    string(enriched.Type),
-			Data: map[string]string{
-				"type":        string(enriched.Type),
-				"uri":         enriched.URI,
-				"fromDid":     enriched.FromDID,
-				"fromAvatar":  enriched.FromAvatar,
-				"appFavicon":  enriched.AppFavicon,
-				"appName":     pushAppName(enriched),
-				"fromName":    enriched.FromName,
-				"fromHandle":  enriched.FromHandle,
-				"deepLink":    enriched.DeepLink,
-				"subjectText": enriched.SubjectText,
-				// Per account: one phone can be signed in to several.
-				push.DataThread: user.DID + "|" + pushThread(enriched),
-			},
+		sent := toDevices(user.DID, func(d registry.Device) *push.Notification {
+			pushNotif := &push.Notification{
+				Title:    title,
+				Body:     body,
+				Category: string(enriched.Type),
+				Data: map[string]string{
+					"type":        string(enriched.Type),
+					"uri":         enriched.URI,
+					"fromDid":     enriched.FromDID,
+					"fromAvatar":  enriched.FromAvatar,
+					"appFavicon":  enriched.AppFavicon,
+					"appName":     pushAppName(enriched),
+					"fromName":    enriched.FromName,
+					"fromHandle":  enriched.FromHandle,
+					"deepLink":    enriched.DeepLink,
+					"subjectText": enriched.SubjectText,
+					// Per account: one phone can be signed in to several.
+					push.DataThread: user.DID + "|" + pushThread(enriched),
+					// Which account it's for, so tapping it can switch to that account.
+					"forDid": user.DID,
+				},
+			}
+			if enriched.ThreadRoot != "" {
+				// The thread's summary replaces this push on the phone.
+				pushNotif.Data[push.DataGroup] = threadGroup(user.DID, enriched.ThreadRoot)
+				pushNotif.Data["threadRoot"] = enriched.ThreadRoot
+			}
+			// With several accounts on the device, say which one this is for.
+			if user.Handle != "" && several(d) {
+				pushNotif.Data["forHandle"] = user.Handle
+			}
+			if quietPush(enriched.Type) {
+				pushNotif.Data[push.DataQuiet] = "1"
+			}
+			return pushNotif
+		})
+		if sent == 0 {
+			log.Printf("⚠️ push: no device can take pushes for %s", user.DID)
+			return
 		}
-		if enriched.ThreadRoot != "" {
-			// The thread's summary replaces this push on the phone.
-			pushNotif.Data[push.DataGroup] = threadGroup(user.DID, enriched.ThreadRoot)
-			pushNotif.Data["threadRoot"] = enriched.ThreadRoot
-		}
-		// With several accounts on the phone, say which one this is for.
-		if user.Handle != "" && reg.AccountsOnDevice(context.Background(), user.DeviceToken) > 1 {
-			pushNotif.Data["forHandle"] = user.Handle
-		}
-		// Which account it's for, so tapping it can switch to that account.
-		pushNotif.Data["forDid"] = user.DID
-		if quietPush(enriched.Type) {
-			pushNotif.Data[push.DataQuiet] = "1"
-		}
-		log.Printf("📲 push: sending %s to %s (%s token %s…)", enriched.Type, user.DID, user.Platform, push.TokenPrefix(user.DeviceToken))
-		dispatch(user, pushNotif)
+		log.Printf("📲 push: sending %s to %s (%d device(s))", enriched.Type, user.DID, sent)
 	}
 
 	// Bluesky notifications read from Bluesky itself, for users who granted
@@ -518,8 +546,7 @@ func main() {
 	sendThreadSummary = func(did, root string, window int64) {
 		ctx := context.Background()
 		n := threadStore.Count(ctx, did, root, window)
-		user, err := reg.GetUser(ctx, did)
-		if n < 2 || dispatcher == nil || err != nil || user.DeviceToken == "" {
+		if n < 2 {
 			return
 		}
 		where := "a thread you follow"
@@ -527,18 +554,19 @@ func main() {
 			where = "“" + shorten(f.Title, 60) + "”"
 		}
 		log.Printf("📲 push: thread summary of %d for %s", n, did)
-		dispatch(user, &push.Notification{
-			Title: "In a thread you follow", Body: fmt.Sprintf("%d new replies in %s", n, where),
-			Token: user.DeviceToken, Platform: user.Platform, WebPushKeys: webPushKeys(user),
-			Category: string(classifier.Thread),
-			Data: map[string]string{
-				"type":          string(classifier.Thread),
-				"forDid":        did,
-				"threadRoot":    root,
-				push.DataThread: did + "|" + root,
-				push.DataGroup:  threadGroup(did, root),
-				push.DataQuiet:  "1",
-			},
+		toDevices(did, func(registry.Device) *push.Notification {
+			return &push.Notification{
+				Title: "In a thread you follow", Body: fmt.Sprintf("%d new replies in %s", n, where),
+				Category: string(classifier.Thread),
+				Data: map[string]string{
+					"type":          string(classifier.Thread),
+					"forDid":        did,
+					"threadRoot":    root,
+					push.DataThread: did + "|" + root,
+					push.DataGroup:  threadGroup(did, root),
+					push.DataQuiet:  "1",
+				},
+			}
 		})
 	}
 	threadRunner := newThreadRunner(threadStore, rdb, linkResolver.FetchRecordErr,
@@ -1287,6 +1315,11 @@ func main() {
 
 	// A test push to the caller's own device, with the current status, so
 	// the app can say why it might not arrive.
+	// currentDevice finds the device making a request; set once the
+	// handlers exist.
+	var currentDevice func(r *http.Request) *registry.Device
+	// testPush sends a test to the device asking, or with an {id} in the
+	// path, to another of the account's devices.
 	testPush := func(w http.ResponseWriter, r *http.Request) {
 		did := handlers.AuthedDID(r)
 		w.Header().Set("Content-Type", "application/json")
@@ -1299,14 +1332,23 @@ func main() {
 			w.WriteHeader(code)
 			json.NewEncoder(w).Encode(resp)
 		}
-		user, err := reg.GetUser(r.Context(), did)
+		var target *registry.Device
+		if id := chi.URLParam(r, "id"); id != "" {
+			target, _ = reg.Device(r.Context(), did, id)
+			if target == nil {
+				resp.Error = "That device isn't signed in anymore."
+				reply(http.StatusNotFound)
+				return
+			}
+		} else if currentDevice != nil {
+			target = currentDevice(r)
+		}
 		switch {
-		case err != nil:
-			resp.Error = "not registered"
-			reply(http.StatusNotFound)
-			return
-		case user.DeviceToken == "":
+		case target == nil || !target.CanPush():
 			resp.Error = "This device hasn't registered for notifications. Check that notifications are allowed for Courier in Settings."
+			if target != nil && chi.URLParam(r, "id") != "" {
+				resp.Error = "That device hasn't registered for notifications. Check that notifications are allowed for Courier on it."
+			}
 			reply(http.StatusConflict)
 			return
 		case dispatcher == nil:
@@ -1317,11 +1359,11 @@ func main() {
 		n := &push.Notification{
 			Title:    "Courier test",
 			Body:     "Notifications are working.",
-			Token:    user.DeviceToken,
-			Platform: user.Platform,
+			Token:    target.Token,
+			Platform: target.Platform,
 			// The app treats an unknown type as a plain alert.
 			Category:    "test",
-			WebPushKeys: webPushKeys(user),
+			WebPushKeys: webPushKeys(*target),
 			Data: map[string]string{
 				"type":          "test",
 				"forDid":        did,
@@ -1341,7 +1383,7 @@ func main() {
 				if res.BadToken {
 					resp.Error = "This device's push token has expired. Reopen Courier to refresh it, then try again."
 					select {
-					case badTokens <- user.DeviceToken:
+					case badTokens <- target.Token:
 					default:
 					}
 				}
@@ -1360,7 +1402,22 @@ func main() {
 	oauthSessions := oauth.NewSessionStore(rdb)
 	h := handlers.New(reg, handlers.ResolveDID(bskyAPIURL), addDID, onUnregister).
 		WithUnifiedPush(dispatcher.VAPIDPublicKey()).
-		WithSessionEnd(oauthSessions.DeleteSession)
+		WithSessionEnd(oauthSessions.DeleteSession).
+		WithSessionList(oauthSessions.Live, oauthSessions.EndSessionHash)
+	currentDevice = h.CurrentDevice
+	// Sessions from before the per-account lists: list them once, before
+	// serving, so signing out knows whether another device is still
+	// signed in. (Quick: one SCAN over the session keys.)
+	if err := oauthSessions.IndexExisting(ctx); err != nil {
+		log.Printf("sessions: listing existing: %v", err)
+	}
+	// When devices went live: only sessions from before may claim an
+	// account's device from before.
+	if since, err := reg.DevicesSince(ctx); err != nil {
+		log.Printf("devices: start time: %v", err)
+	} else {
+		h.WithDevicesSince(since)
+	}
 	blogH := handlers.NewBlogHandlers(subMgr)
 	notifHub = handlers.NewNotifHub(oauthSessions)
 	authService := auth.NewService(rdb)
@@ -1478,6 +1535,9 @@ func main() {
 		r.Put("/preferences", h.UpdatePreferences)
 		r.Put("/device-token", h.UpdateDeviceToken)
 		r.Delete("/unregister", h.Unregister)
+		// Where the account's pushes go: list, remove, test one.
+		r.Get("/devices", h.ListDevices)
+		r.Delete("/devices/{id}", h.RemoveDevice)
 		r.Get("/notifications/{did}", h.GetNotifications)
 		r.Delete("/notifications", h.ClearNotifications)
 		r.Post("/notifications/delete", h.DeleteNotification)
@@ -1515,6 +1575,9 @@ func main() {
 		r.With(httprate.Limit(5, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
 			return handlers.AuthedDID(r), nil
 		}))).Post("/notifications/test", testPush)
+		r.With(httprate.Limit(5, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+			return handlers.AuthedDID(r), nil
+		}))).Post("/devices/{id}/test", testPush)
 
 		// User catalog preferences (write)
 		catalogH := handlers.NewCatalogHandlers(reg)
@@ -2307,13 +2370,13 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-// webPushKeys returns the user's Web Push keys when they receive notifications
-// through UnifiedPush, nil otherwise.
-func webPushKeys(u *registry.User) *push.WebPushKeys {
-	if u.Platform != push.PlatformUnifiedPush {
+// webPushKeys returns the device's Web Push keys when it receives
+// notifications through UnifiedPush, nil otherwise.
+func webPushKeys(d registry.Device) *push.WebPushKeys {
+	if d.Platform != push.PlatformUnifiedPush {
 		return nil
 	}
-	return &push.WebPushKeys{P256dh: u.PushP256dh, Auth: u.PushAuth}
+	return &push.WebPushKeys{P256dh: d.P256dh, Auth: d.Auth}
 }
 
 // redactingLogFormatter keeps bearer secrets in URL paths out of request logs.

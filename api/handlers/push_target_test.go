@@ -76,41 +76,42 @@ func TestIsAPNsToken(t *testing.T) {
 }
 
 // An iPhone refreshing its token without naming a platform, for an account
-// last registered from Android, is switched to iOS: its APNs token mustn't
-// go to FCM.
-func TestTokenRefreshFromIPhoneSwitchesAndroidAccountToIOS(t *testing.T) {
+// last registered from Android, is stored as an iOS device: its APNs token
+// mustn't go to FCM.
+func TestTokenRefreshFromIPhoneIsAnIOSDevice(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
 	reg := registry.New(rdb)
 	ctx := context.Background()
 	const did = "did:plc:me"
-	if err := reg.Register(ctx, &registry.User{DID: did, DeviceToken: "fcm:APA91b-old", Platform: "android"}); err != nil {
-		t.Fatal(err)
-	}
+	reg.Register(ctx, &registry.User{DID: did})
 	h := New(reg, nil, nil, nil)
-	apns := strings.Repeat("45cd71f0", 8)
-	for _, body := range []string{
-		`{"deviceToken":"` + apns + `"}`,
-	} {
+	put := func(body, session string) int {
 		r := httptest.NewRequest("PUT", "/device-token", strings.NewReader(body))
-		r = r.WithContext(context.WithValue(r.Context(), authedDIDKey, did))
+		c := context.WithValue(r.Context(), authedDIDKey, did)
+		c = context.WithValue(c, authedTokenKey, session)
 		w := httptest.NewRecorder()
-		h.UpdateDeviceToken(w, r)
-		if w.Code != 200 {
-			t.Fatalf("status %d: %s", w.Code, w.Body)
-		}
+		h.UpdateDeviceToken(w, r.WithContext(c))
+		return w.Code
 	}
-	u, err := reg.GetUser(ctx, did)
-	if err != nil || u.Platform != "ios" || u.DeviceToken != apns {
-		t.Fatalf("got %+v, %v", u, err)
+	apns := strings.Repeat("45cd71f0", 8)
+	if code := put(`{"deviceToken":"`+apns+`"}`, "iphone-session"); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	d, _ := reg.DeviceBySession(ctx, did, registry.SessionHash("iphone-session"))
+	if d == nil || d.Platform != "ios" || d.Token != apns {
+		t.Fatalf("iphone: %+v", d)
 	}
 
-	// An Android client rotating its FCM token without a platform keeps
-	// working as before.
-	reg.Register(ctx, &registry.User{DID: did, DeviceToken: "fcm:APA91b-old", Platform: "android"})
-	r := httptest.NewRequest("PUT", "/device-token", strings.NewReader(`{"deviceToken":"fcm:APA91b-new"}`))
-	r = r.WithContext(context.WithValue(r.Context(), authedDIDKey, did))
-	h.UpdateDeviceToken(httptest.NewRecorder(), r)
-	if u, _ := reg.GetUser(ctx, did); u.Platform != "android" || u.DeviceToken != "fcm:APA91b-new" {
-		t.Fatalf("android rotation: %+v", u)
+	// An older Android client rotating its FCM token without a platform
+	// updates its own device, found by its session.
+	put(`{"deviceToken":"fcm:APA91b-old","platform":"android"}`, "android-session")
+	put(`{"deviceToken":"fcm:APA91b-new"}`, "android-session")
+	devs, _ := reg.Devices(ctx, did)
+	if len(devs) != 2 {
+		t.Fatalf("devices: %+v", devs)
+	}
+	a, _ := reg.DeviceBySession(ctx, did, registry.SessionHash("android-session"))
+	if a == nil || a.Platform != "android" || a.Token != "fcm:APA91b-new" {
+		t.Fatalf("android rotation: %+v", a)
 	}
 }
