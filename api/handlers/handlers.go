@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/grishalr/courier-social/internal/push"
@@ -29,6 +30,15 @@ type Handlers struct {
 	// session is still signed in. Without them, every sign-out deletes it.
 	liveSessions   func(ctx context.Context, did string) (map[string]bool, error)
 	endSessionHash func(ctx context.Context, did, hash string) (bool, error)
+	// devicesSince: when devices went live. Only a session older than it
+	// may claim the account's device from before devices. Zero: none may.
+	devicesSince time.Time
+}
+
+// WithDevicesSince sets when devices went live (registry.DevicesSince).
+func (h *Handlers) WithDevicesSince(t time.Time) *Handlers {
+	h.devicesSince = t
+	return h
 }
 
 // WithSessionList lets sign-out keep the account while it's signed in

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
@@ -42,6 +43,10 @@ func deviceSetup(t *testing.T) (*Handlers, *registry.Registry, sessions) {
 	return h, reg, s
 }
 
+// sessionAt is when call's session was made; zero (the default) is a
+// session from before devices.
+var sessionAt time.Time
+
 // call runs a handler as did signed in with session, from install id.
 func call(h http.HandlerFunc, method, path, body, did, session, id string, params ...string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -50,6 +55,7 @@ func call(h http.HandlerFunc, method, path, body, did, session, id string, param
 	}
 	c := context.WithValue(r.Context(), authedDIDKey, did)
 	c = context.WithValue(c, authedTokenKey, session)
+	c = context.WithValue(c, sessionAtKey, sessionAt)
 	if len(params) == 2 {
 		rc := chi.NewRouteContext()
 		rc.URLParams.Add(params[0], params[1])
@@ -158,7 +164,8 @@ func TestMigratedDeviceSignsOut(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
 	reg := registry.New(rdb)
 	s := sessions{}
-	h := New(reg, nil, nil, nil).WithSessionEnd(s.end).WithSessionList(s.live, s.endHash)
+	h := New(reg, nil, nil, nil).WithSessionEnd(s.end).WithSessionList(s.live, s.endHash).
+		WithDevicesSince(time.Now())
 	ctx := context.Background()
 	rdb.HSet(ctx, "user:"+me, "did", me, "deviceToken", "fcm-legacy", "platform", "android")
 	rdb.SAdd(ctx, "token_dids:fcm-legacy", me)
@@ -238,5 +245,33 @@ func TestDeviceNameIsShortened(t *testing.T) {
 	d, _ := reg.Device(context.Background(), me, "phone-install")
 	if d == nil || d.Name != strings.Repeat("a", 63)+"📱" {
 		t.Fatalf("device: %+v", d)
+	}
+}
+
+// A device signed in since devices went live, on an older app, is another
+// device: its token doesn't take over the phone's device from before.
+func TestNewSessionDoesNotClaimOldDevice(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	reg := registry.New(rdb)
+	s := sessions{"phone-s": false, "second-s": false}
+	h := New(reg, nil, nil, nil).WithSessionEnd(s.end).WithSessionList(s.live, s.endHash).
+		WithDevicesSince(time.Now().Add(-time.Hour))
+	ctx := context.Background()
+	rdb.HSet(ctx, "user:"+me, "did", me, "deviceToken", "fcm-phone", "platform", "android")
+	rdb.SAdd(ctx, "token_dids:fcm-phone", me)
+
+	sessionAt = time.Now()
+	defer func() { sessionAt = time.Time{} }()
+	call(h.UpdateDeviceToken, "PUT", "/device-token", `{"deviceToken":"fcm-second","platform":"android"}`, me, "second-s", "")
+	// Lookups never claim either.
+	call(h.ListDevices, "GET", "/devices", "", me, "second-s", "")
+	devs, _ := reg.Devices(ctx, me)
+	if len(devs) != 2 {
+		t.Fatalf("devices: %+v", devs)
+	}
+	for _, d := range devs {
+		if d.ID == registry.TokenDeviceID("fcm-phone") && (d.Token != "fcm-phone" || d.Session != "") {
+			t.Fatalf("phone's device taken: %+v", d)
+		}
 	}
 }

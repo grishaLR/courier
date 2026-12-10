@@ -1411,6 +1411,13 @@ func main() {
 	if err := oauthSessions.IndexExisting(ctx); err != nil {
 		log.Printf("sessions: listing existing: %v", err)
 	}
+	// When devices went live: only sessions from before may claim an
+	// account's device from before.
+	if since, err := reg.DevicesSince(ctx); err != nil {
+		log.Printf("devices: start time: %v", err)
+	} else {
+		h.WithDevicesSince(since)
+	}
 	blogH := handlers.NewBlogHandlers(subMgr)
 	notifHub = handlers.NewNotifHub(oauthSessions)
 	authService := auth.NewService(rdb)

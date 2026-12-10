@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
@@ -42,6 +43,28 @@ func (h *Handlers) CurrentDevice(r *http.Request) *registry.Device {
 	return d
 }
 
+// sessionDevice is the device this request's session registered. A
+// session from before devices went live, with none of its own, claims the
+// account's device from then (an older app's phone signing out or changing
+// its token before registering again). A newer session never does: it's
+// another device.
+func (h *Handlers) sessionDevice(r *http.Request, did string) *registry.Device {
+	ctx := r.Context()
+	hash := registry.SessionHash(authedToken(r))
+	if d, _ := h.reg.DeviceBySession(ctx, did, hash); d != nil {
+		return d
+	}
+	at, _ := ctx.Value(sessionAtKey).(time.Time)
+	if h.devicesSince.IsZero() || !at.Before(h.devicesSince) {
+		return nil
+	}
+	d, err := h.reg.ClaimLegacyDevice(ctx, did, hash)
+	if err != nil {
+		log.Printf("devices: claim for %s: %v", did, err)
+	}
+	return d
+}
+
 // putDevice stores where this device wants its pushes. Without an install
 // ID (older apps) the device is the one this session registered, else the
 // token names it. With neither there's nothing to store. platform, when
@@ -53,7 +76,7 @@ func (h *Handlers) putDevice(r *http.Request, did string, t pushTarget, platform
 	id := deviceID(r)
 	session := registry.SessionHash(authedToken(r))
 	if id == "" {
-		if d, _ := h.reg.DeviceBySession(r.Context(), did, session); d != nil {
+		if d := h.sessionDevice(r, did); d != nil {
 			id = d.ID
 		} else if t.DeviceToken != "" {
 			id = registry.TokenDeviceID(t.DeviceToken)
@@ -159,7 +182,7 @@ func (h *Handlers) Unregister(w http.ResponseWriter, r *http.Request) {
 			gone[d.ID] = true
 		}
 	}
-	if d, _ := h.reg.DeviceBySession(ctx, did, mine); d != nil {
+	if d := h.sessionDevice(r, did); d != nil {
 		gone[d.ID] = true
 	}
 	devs, err := h.reg.Devices(ctx, did)

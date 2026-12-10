@@ -103,11 +103,29 @@ func (r *Registry) Device(ctx context.Context, did, id string) (*Device, error) 
 }
 
 // DeviceBySession returns the device the session last registered, or nil.
-// A session with none adopts the account's device from before devices
-// existed, when there's exactly one still unclaimed: before then an
-// account had one push target, so an older app signing in again (or
-// signing out) is that device.
+// It only reads.
 func (r *Registry) DeviceBySession(ctx context.Context, did, sessionHash string) (*Device, error) {
+	if sessionHash == "" {
+		return nil, nil
+	}
+	devs, err := r.Devices(ctx, did)
+	if err != nil {
+		return nil, err
+	}
+	for i := range devs {
+		if devs[i].Session == sessionHash {
+			return &devs[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// ClaimLegacyDevice links the session to the account's device from before
+// devices existed, when exactly one is still unclaimed, and returns it.
+// Before then an account had one push target, so a session from that time
+// is that device. The caller checks the session is that old: a newer one
+// is another device and would take the phone's pushes.
+func (r *Registry) ClaimLegacyDevice(ctx context.Context, did, sessionHash string) (*Device, error) {
 	if sessionHash == "" {
 		return nil, nil
 	}
@@ -139,6 +157,20 @@ func (r *Registry) DeviceBySession(ctx context.Context, did, sessionHash string)
 		return nil, err
 	}
 	return &d, nil
+}
+
+// DevicesSince returns when devices went live, recording now the first
+// time. Sessions made before it may claim a device from before devices.
+func (r *Registry) DevicesSince(ctx context.Context) (time.Time, error) {
+	now := time.Now().Unix()
+	if err := r.rdb.SetNX(ctx, "devices:since", now, 0).Err(); err != nil {
+		return time.Time{}, err
+	}
+	secs, err := r.rdb.Get(ctx, "devices:since").Int64()
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Unix(secs, 0), nil
 }
 
 // KEYS: devices. ARGV: id, claimed device JSON.

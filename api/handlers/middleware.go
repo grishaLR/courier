@@ -13,6 +13,8 @@ type contextKey string
 const (
 	authedDIDKey   contextKey = "authedDID"
 	authedTokenKey contextKey = "authedToken"
+	// sessionAtKey: when the request's session was made (zero if unknown).
+	sessionAtKey contextKey = "sessionAt"
 )
 
 // RequireAuth middleware verifies the caller has a valid session.
@@ -31,6 +33,7 @@ func RequireAuth(sessions *oauth.SessionStore) func(http.Handler) http.Handler {
 				if err == nil && session.DID != "" {
 					ctx := context.WithValue(r.Context(), authedDIDKey, session.DID)
 					ctx = context.WithValue(ctx, authedTokenKey, token)
+					ctx = context.WithValue(ctx, sessionAtKey, session.CreatedAt)
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return
 				}
@@ -42,6 +45,7 @@ func RequireAuth(sessions *oauth.SessionStore) func(http.Handler) http.Handler {
 				if err == nil && session.DID != "" {
 					ctx := context.WithValue(r.Context(), authedDIDKey, session.DID)
 					ctx = context.WithValue(ctx, authedTokenKey, cookie.Value)
+					ctx = context.WithValue(ctx, sessionAtKey, session.CreatedAt)
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return
 				}
