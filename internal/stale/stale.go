@@ -11,10 +11,11 @@
 //     signed out once its session has ended too;
 //   - an account with no device left and no one signed in is deleted.
 //
-// Until Enabled, it only reports what it would do, and changes nothing:
-// check pushes are still sent, so the report can say which tokens are
-// dead, but their answers aren't stored. (Pushes Courier sends anyway still
-// clear rejected tokens, as they always have.)
+// Until Enabled, it only reports what it would do. Check pushes are still
+// sent, so the report can say which tokens are dead; an accepted one is
+// recorded (a push went through, as for any push), a rejection isn't.
+// (Pushes Courier sends anyway still clear rejected tokens, as they always
+// have.)
 package stale
 
 import (
@@ -106,7 +107,7 @@ type Entry struct {
 type Report struct {
 	At      int64   `json:"at"`
 	DryRun  bool    `json:"dryRun"`
-	Checked int     `json:"checked"` // check pushes sent
+	Checked int     `json:"checked"` // check pushes that reached a push service for a phone (not FCM dry runs)
 	Entries []Entry `json:"entries"`
 }
 
@@ -141,11 +142,13 @@ func (s *Sweeper) Run(ctx context.Context) (*Report, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listing accounts: %w", err)
 	}
+	// A token shared by accounts (one phone, two accounts) is checked once.
+	checks := map[string]CheckResult{}
 	for _, did := range dids {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if err := s.account(ctx, did, now, rep); err != nil {
+		if err := s.account(ctx, did, now, rep, checks); err != nil {
 			log.Printf("sweep: %s: %v", did, err)
 		}
 	}
@@ -154,7 +157,7 @@ func (s *Sweeper) Run(ctx context.Context) (*Report, error) {
 	return rep, nil
 }
 
-func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *Report) error {
+func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *Report, checks map[string]CheckResult) error {
 	devs, err := s.Reg.Devices(ctx, did)
 	if err != nil {
 		return err
@@ -173,20 +176,23 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 		if d.Platform == "unifiedpush" && !d.Checks {
 			continue // no dry run, and an older app would show it
 		}
-		res := s.Check(ctx, did, d)
-		if res == CheckNotSent {
-			continue
+		res, seen := checks[d.Token]
+		if !seen {
+			res = s.Check(ctx, did, d)
+			checks[d.Token] = res
+			if res == CheckAccepted || res == CheckDead {
+				rep.Checked++
+			}
 		}
-		rep.Checked++
 		switch res {
 		case CheckAccepted:
-			if s.Enabled {
+			if !seen {
 				if err := s.Reg.MarkPushed(ctx, d.Token); err != nil {
 					log.Printf("sweep: marking %s's %s pushed: %v", did, d.ID, err)
 				}
 			}
 		case CheckDead:
-			if s.Enabled {
+			if s.Enabled && !seen {
 				if err := s.Reg.RemoveByToken(ctx, d.Token); err != nil {
 					log.Printf("sweep: clearing %s's dead token: %v", did, err)
 				}
@@ -199,7 +205,7 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 	if u, err := s.Reg.GetUser(ctx, did); err == nil && u.Handle != did {
 		handle = u.Handle
 	}
-	var lastGone int64 // when the last device goes
+	var lastGone, lastSince int64 // when the last device goes; when its reason began
 	allGo := true
 	going := map[string]bool{} // sessions of devices on their way out
 	var due []registry.Device
@@ -217,6 +223,9 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 		if e.On > lastGone {
 			lastGone = e.On
 		}
+		if e.Since > lastSince {
+			lastSince = e.Since
+		}
 		if e.On <= now.Unix() {
 			due = append(due, d)
 		}
@@ -230,7 +239,7 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 	}
 	deleteAccount := allGo && !signedIn
 	if deleteAccount {
-		on := lastGone
+		on, since := lastGone, lastSince
 		if on == 0 {
 			on = now.Unix() // no devices at all
 		}
@@ -238,18 +247,24 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 		if len(devs) == 0 {
 			reason = "no device, no one signed in"
 		}
-		rep.Entries = append(rep.Entries, Entry{DID: did, Handle: handle, Action: "delete account", Reason: reason, Since: on, On: on})
+		// Since: when the last device's reason began (0 with no devices:
+		// unknown).
+		rep.Entries = append(rep.Entries, Entry{DID: did, Handle: handle, Action: "delete account", Reason: reason, Since: since, On: on})
 	}
 	if !s.Enabled {
 		return nil
 	}
 
 	if deleteAccount && lastGone <= now.Unix() {
+		// Sessions first: ending one looks it up in the account's
+		// session list, which Unregister deletes.
+		for hash := range live {
+			if _, err := s.EndSession(ctx, did, hash); err != nil {
+				return err
+			}
+		}
 		if err := s.Reg.Unregister(ctx, did); err != nil {
 			return err
-		}
-		for hash := range live {
-			s.EndSession(ctx, did, hash)
 		}
 		if s.OnDelete != nil {
 			s.OnDelete(did)

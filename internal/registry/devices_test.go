@@ -299,3 +299,45 @@ func TestSweepFields(t *testing.T) {
 		t.Fatalf("new token kept old state: %+v", d)
 	}
 }
+
+// A release isn't a rejection; any new registration means the app is
+// there; a report stored meanwhile survives a registration.
+func TestDeadStampAndMerge(t *testing.T) {
+	r := testRegistry(t)
+	ctx := context.Background()
+	get := func(did string) *Device {
+		t.Helper()
+		d, err := r.Device(ctx, did, "phone")
+		if err != nil || d == nil {
+			t.Fatal("device missing", err)
+		}
+		return d
+	}
+	put(t, r, "did:plc:a", Device{ID: "phone", Token: "tok", Platform: "ios"})
+	put(t, r, "did:plc:b", Device{ID: "phone", Token: "tok", Platform: "ios"})
+	if err := r.RemoveTokenFor(ctx, "tok", "did:plc:b"); err != nil {
+		t.Fatal(err)
+	}
+	if d := get("did:plc:b"); d.Token != "" || d.DeadSince != 0 {
+		t.Fatalf("release stamped as rejected: %+v", d)
+	}
+	if err := r.RemoveByToken(ctx, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	if get("did:plc:a").DeadSince == 0 {
+		t.Fatal("rejection not stamped")
+	}
+	// The app registers again, even without a token yet: not dead.
+	put(t, r, "did:plc:a", Device{ID: "phone", Platform: "unifiedpush"})
+	if d := get("did:plc:a"); d.DeadSince != 0 {
+		t.Fatalf("still dead: %+v", d)
+	}
+	// A setting report, then a registration that doesn't say: kept.
+	if _, err := r.SetNotifications(ctx, "did:plc:a", "phone", false); err != nil {
+		t.Fatal(err)
+	}
+	put(t, r, "did:plc:a", Device{ID: "phone", Token: "up", Platform: "unifiedpush", P256dh: "k", Auth: "a"})
+	if d := get("did:plc:a"); d.NotifOffSince == 0 || d.Token != "up" {
+		t.Fatalf("report lost: %+v", d)
+	}
+}

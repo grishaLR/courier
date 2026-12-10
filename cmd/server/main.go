@@ -263,10 +263,26 @@ func main() {
 		}
 	}
 	go func() {
-		for token := range pushedTokens {
-			if err := reg.MarkPushed(context.Background(), token); err != nil {
-				log.Printf("push: marking %s… pushed: %v", push.TokenPrefix(token), err)
-				lastMarked.Delete(token)
+		prune := time.NewTicker(time.Hour)
+		defer prune.Stop()
+		for {
+			select {
+			case token, ok := <-pushedTokens:
+				if !ok {
+					return
+				}
+				if err := reg.MarkPushed(context.Background(), token); err != nil {
+					log.Printf("push: marking %s… pushed: %v", push.TokenPrefix(token), err)
+					lastMarked.Delete(token)
+				}
+			case <-prune.C:
+				// Entries past their hour do nothing: drop them.
+				lastMarked.Range(func(k, v any) bool {
+					if time.Since(v.(time.Time)) >= time.Hour {
+						lastMarked.Delete(k)
+					}
+					return true
+				})
 			}
 		}
 	}()

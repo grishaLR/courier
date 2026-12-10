@@ -11,7 +11,8 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-var now = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+// now is the real time: the registry stamps pushes and rejections with it.
+var now = time.Now().Truncate(time.Second)
 
 const day = 24 * time.Hour
 
@@ -25,6 +26,7 @@ type fixture struct {
 	dead     map[string]bool   // tokens the push service rejects
 	checked  []string
 	ended    []string
+	orphaned []string // sessions ended after their account was gone
 	deleted  []string
 	notified []string
 }
@@ -47,7 +49,13 @@ func setup(t *testing.T) *fixture {
 			}
 			return live, nil
 		},
-		EndSession: func(_ context.Context, _, hash string) (bool, error) {
+		EndSession: func(ctx context.Context, did, hash string) (bool, error) {
+			// The real one finds the session in the account's list, which
+			// deleting the account removes.
+			if _, err := f.reg.GetUser(ctx, did); err != nil {
+				f.orphaned = append(f.orphaned, hash)
+				return false, nil
+			}
 			f.ended = append(f.ended, hash)
 			return true, nil
 		},
@@ -194,6 +202,7 @@ func TestEnabledActs(t *testing.T) {
 	)
 	f.account("did:c", "c.test", registry.Device{ID: "gone", Platform: "ios", DeadSince: ago(9 * day)})
 	f.web["did:c"] = true
+	f.app["did:a"] = "s1" // the dead device's session, still live
 
 	rep := f.run()
 	if rep.DryRun {
@@ -222,8 +231,8 @@ func TestEnabledActs(t *testing.T) {
 	for _, h := range f.ended {
 		ended[h] = true
 	}
-	if !ended["s3"] {
-		t.Fatalf("did:b's removed device kept its session: %v", f.ended)
+	if !ended["s3"] || !ended["s1"] || len(f.orphaned) != 0 {
+		t.Fatalf("sessions ended %v, after the account was gone %v", f.ended, f.orphaned)
 	}
 }
 
@@ -293,5 +302,32 @@ func TestAccountListError(t *testing.T) {
 	f.s.DIDs = func(context.Context) ([]string, error) { return nil, context.DeadlineExceeded }
 	if _, err := f.s.Run(context.Background()); err == nil {
 		t.Fatal("no error")
+	}
+}
+
+// One phone with two accounts is checked once; FCM dry runs aren't counted
+// as reaching a phone.
+func TestCheckCounting(t *testing.T) {
+	f := setup(t)
+	for _, did := range []string{"did:a", "did:b"} {
+		f.account(did, "", registry.Device{ID: "phone", Token: "shared", Platform: "ios"})
+	}
+	f.account("did:c", "", registry.Device{ID: "pixel", Token: "fcm", Platform: "android"})
+	f.s.Check = func(_ context.Context, _ string, d registry.Device) CheckResult {
+		f.checked = append(f.checked, d.Token)
+		if d.Token == "fcm" {
+			return CheckUnknown
+		}
+		return CheckAccepted
+	}
+	rep := f.run()
+	if len(f.checked) != 2 || rep.Checked != 1 {
+		t.Fatalf("checked %v, counted %d", f.checked, rep.Checked)
+	}
+	// Accepted checks are recorded even in a dry run: not checked again.
+	f.checked = nil
+	f.run()
+	if len(f.checked) != 1 || f.checked[0] != "fcm" {
+		t.Fatalf("second run checked %v", f.checked)
 	}
 }
