@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<!-- The server's push category is the notification type. Keep in step with NotificationActions.expandable in the app. -->
+			<key>UNNotificationExtensionCategory</key>
+			<array>
+				<string>like</string>
+				<string>favorite</string>
+				<string>reply</string>
+				<string>repost</string>
+				<string>follow</string>
+				<string>mention</string>
+				<string>quote</string>
+				<string>star</string>
+				<string>issue</string>
+				<string>pullRequest</string>
+				<string>rsvp</string>
+				<string>subscription</string>
+				<string>reaction</string>
+				<string>play</string>
+				<string>recommend</string>
+				<string>vote</string>
+				<string>invite</string>
+				<string>blogPost</string>
+				<string>thread</string>
+			</array>
+			<key>UNNotificationExtensionInitialContentSizeRatio</key>
+			<real>0.3</real>
+			<key>UNNotificationExtensionDefaultContentHidden</key>
+			<true/>
+			<key>UNNotificationExtensionUserInteractionEnabled</key>
+			<false/>
+		</dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.usernotifications.content-extension</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).NotificationViewController</string>
+	</dict>
+</dict>
+</plist>

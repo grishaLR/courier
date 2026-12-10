@@ -2,12 +2,33 @@ import Foundation
 
 /// What "see more" shows for a notification: their record (the reply,
 /// comment or quote) and the subject (what they reacted to), each with its
-/// full text and media. From POST /notifications/details.
+/// full text and media; for a follow, who followed. From POST
+/// /notifications/details (the app) or /notifications/details/link (the
+/// notification content extension, which shares this file).
 struct NotificationDetails: Codable, Equatable {
     var theirs: DetailSide? = nil
     var subject: DetailSide? = nil
+    var profile: ProfileCard? = nil
 
-    var isEmpty: Bool { theirs == nil && subject == nil }
+    var isEmpty: Bool { theirs == nil && subject == nil && profile == nil }
+}
+
+/// Who followed (or subscribed).
+struct ProfileCard: Codable, Equatable {
+    let did: String
+    var handle: String? = nil
+    var displayName: String? = nil
+    var avatar: String? = nil
+    var description: String? = nil
+    /// The account is labelled adult or graphic: its avatar stays hidden.
+    var sensitive: Bool? = nil
+
+    var name: String {
+        if let displayName, !displayName.isEmpty { return displayName }
+        if let handle, !handle.isEmpty { return handle }
+        return did
+    }
+    var avatarURL: URL? { avatar.flatMap(URL.init(string:)) }
 }
 
 struct DetailSide: Codable, Equatable {

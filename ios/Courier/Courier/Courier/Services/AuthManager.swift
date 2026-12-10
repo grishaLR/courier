@@ -145,6 +145,14 @@ final class AuthManager: ObservableObject {
         activate(account)
     }
 
+    /// The session of a signed-in account, for work on its behalf (a
+    /// notification action) whichever account is active. Nil if it isn't
+    /// signed in here, or the Keychain can't be read yet.
+    func session(for did: String) -> String? {
+        guard accounts.contains(where: { $0.did == did }) else { return nil }
+        return KeychainHelper.load(forKey: tokenKey(did))
+    }
+
     /// Sends a new device token to the server for every account.
     /// True only if every signed-in account got it.
     @discardableResult

@@ -26,6 +26,13 @@ struct NotificationDetailsView: View {
             if let subject = details.subject {
                 side(subject, label: bothHaveMedia ? "Yours" : nil, context: details.theirs != nil)
             }
+            // A follow: who it is, in their own words.
+            if let bio = details.profile?.description, !bio.isEmpty {
+                Text(bio)
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
             if details.theirs?.missing == true || details.subject?.missing == true {
                 Text("Some of this couldn't load. Try again later.")
                     .font(.caption2)
