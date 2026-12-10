@@ -32,7 +32,45 @@ final class PushManager: NSObject, ObservableObject {
 
         // If the token changed, update it for every signed-in account.
         if token != oldToken {
-            Task { await AuthManager.shared.updateDeviceTokenForAllAccounts(token) }
+            inOrder {
+                let on = await APIClient.notificationsOn()
+                if await AuthManager.shared.updateDeviceTokenForAllAccounts(token, notificationsOn: on) {
+                    self.reportedNotificationsOn = on
+                }
+            }
+        }
+    }
+
+    /// Reports run one at a time, in order, so the last one sent is the
+    /// one saved.
+    private var lastReport: Task<Void, Never>?
+
+    private func inOrder(_ work: @escaping @MainActor () async -> Void) {
+        let previous = lastReport
+        lastReport = Task { @MainActor in
+            await previous?.value
+            await work()
+        }
+    }
+
+    private let reportedKey = "courier.reportedNotificationsOn"
+
+    /// The notification setting last sent to the server.
+    private var reportedNotificationsOn: Bool? {
+        get { UserDefaults.standard.object(forKey: reportedKey) as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: reportedKey) }
+    }
+
+    /// Tells the server when notifications were turned on or off in
+    /// Settings since it last heard (the app is opened again after).
+    /// Saved as reported only once every account has it: a failure (offline,
+    /// a server error) is tried again the next time the app comes back.
+    func reportNotificationSettingIfChanged() {
+        inOrder {
+            guard let on = await APIClient.notificationsOn(), on != self.reportedNotificationsOn else { return }
+            if await AuthManager.shared.reportNotificationsForAllAccounts(on: on) {
+                self.reportedNotificationsOn = on
+            }
         }
     }
 

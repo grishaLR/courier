@@ -146,11 +146,45 @@ final class AuthManager: ObservableObject {
     }
 
     /// Sends a new device token to the server for every account.
-    func updateDeviceTokenForAllAccounts(_ token: String) async {
-        for account in accounts {
-            guard let session = KeychainHelper.load(forKey: tokenKey(account.did)) else { continue }
-            try? await APIClient.shared.updateDeviceToken(token: token, sessionToken: session)
+    /// True only if every signed-in account got it.
+    @discardableResult
+    func updateDeviceTokenForAllAccounts(_ token: String, notificationsOn: Bool?) async -> Bool {
+        await forAllAccounts { session in
+            try await APIClient.shared.updateDeviceToken(token: token, sessionToken: session, notificationsOn: notificationsOn)
         }
+    }
+
+    /// Reports the notification setting for every account. True only if
+    /// every signed-in account got it.
+    func reportNotificationsForAllAccounts(on: Bool) async -> Bool {
+        await forAllAccounts { session in
+            try await APIClient.shared.setNotifications(on: on, sessionToken: session)
+        }
+    }
+
+    /// Runs send for every account's session, whatever the others do:
+    /// true if there was at least one account and none is left to retry.
+    /// An account whose session the server refuses (401/403, signed out
+    /// or expired) is done: retrying it can't work.
+    private func forAllAccounts(_ send: (String) async throws -> Void) async -> Bool {
+        guard !accounts.isEmpty else { return false }
+        var retry = false
+        for account in accounts {
+            // Unreadable (a launch before the first unlock): not sent, so
+            // try again, rather than count it as done.
+            guard let session = KeychainHelper.load(forKey: tokenKey(account.did)) else {
+                retry = true
+                continue
+            }
+            do {
+                try await send(session)
+            } catch APIError.httpError(let code) where code == 401 || code == 403 {
+                continue
+            } catch {
+                retry = true
+            }
+        }
+        return !retry
     }
 
     /// Signs out of the active account only. Another signed-in account, if

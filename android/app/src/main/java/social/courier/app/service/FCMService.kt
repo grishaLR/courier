@@ -9,6 +9,11 @@ import kotlinx.coroutines.launch
 class FCMService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
+        // A check push from the server: show nothing.
+        if (message.data["check"] == "1") {
+            NotificationReportWorker.enqueue(applicationContext)
+            return
+        }
         val title = message.data["title"] ?: message.notification?.title ?: "Courier"
         val body = message.data["body"] ?: message.notification?.body ?: ""
         val type = message.data["type"] ?: "generic"

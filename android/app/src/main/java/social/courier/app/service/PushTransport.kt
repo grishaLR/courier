@@ -20,6 +20,7 @@ import org.unifiedpush.android.connector.UnifiedPush
 import social.courier.app.api.ApiClient
 import social.courier.app.api.ReleaseTokenRequest
 import social.courier.app.api.DeviceTokenRequest
+import social.courier.app.api.NotificationsReport
 import social.courier.app.api.PushKeys
 
 /**
@@ -38,6 +39,7 @@ object PushTransport {
     private const val KEY_UP_ERROR = "up_error"
     /** Set when the server may still hold an endpoint the user turned off. */
     private const val KEY_SERVER_CLEAR_PENDING = "server_clear_pending"
+    private const val KEY_REPORTED_NOTIFS = "reported_notifications_on"
     /** One token awaiting release, from before multi-account (no account named). */
     private const val KEY_PENDING_RELEASE = "pending_release"
     private const val KEY_PENDING_RELEASES = "pending_releases"
@@ -315,8 +317,10 @@ object PushTransport {
         if (accounts.isEmpty()) return@withLock
         val p = prefs(context)
         val sendEmpty = allowEmpty || p.getBoolean(KEY_SERVER_CLEAR_PENDING, false)
-        val target = currentTarget(context, fcmToken)
-            ?: if (sendEmpty) DeviceTokenRequest("", PLATFORM_FCM) else return@withLock
+        val target = (currentTarget(context, fcmToken)
+            ?: if (sendEmpty) DeviceTokenRequest("", PLATFORM_FCM) else return@withLock)
+            // No token: not a report of the notification setting.
+            .let { if (it.deviceToken.isEmpty()) it.copy(notificationsOn = null) else it }
         if (target.deviceToken.isEmpty() && !sendEmpty) return@withLock
         var allSent = true
         for (account in accounts) {
@@ -333,8 +337,42 @@ object PushTransport {
         }
         // Any successful PUT replaces the server's whole target, old endpoint
         // included; once every account has one, nothing is left to clear.
-        if (allSent) p.edit().remove(KEY_SERVER_CLEAR_PENDING).apply()
+        if (allSent) {
+            p.edit().remove(KEY_SERVER_CLEAR_PENDING).apply()
+            // A release (empty token) isn't a report of the setting.
+            if (target.deviceToken.isNotEmpty()) {
+                target.notificationsOn?.let { p.edit().putBoolean(KEY_REPORTED_NOTIFS, it).apply() }
+            }
+        }
         Unit
+    }
+
+    /**
+     * Tells the server whether this device lets Courier show
+     * notifications, if that changed since it last heard. Token or not: a
+     * phone without a usable token can still say they're back on. Saved
+     * as reported only once every account has it; false means try again.
+     */
+    suspend fun reportNotificationsIfChanged(context: Context): Boolean = syncLock.withLock {
+        val on = DeviceIdentity.notificationsOn() ?: return@withLock true
+        val p = prefs(context)
+        if (p.contains(KEY_REPORTED_NOTIFS) && p.getBoolean(KEY_REPORTED_NOTIFS, on) == on) return@withLock true
+        val accounts = AuthManager.accounts(context)
+        if (accounts.isEmpty()) return@withLock true
+        // Every account, whatever the others do. A refused session
+        // (401/403: signed out or expired) is done: retrying can't work.
+        val results = accounts.map { account ->
+            runCatching {
+                val code = ApiClient.api.setNotifications("Bearer ${account.sessionToken}", NotificationsReport(on)).code()
+                code in 200..299 || code == 401 || code == 403
+            }.getOrElse { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                false
+            }
+        }
+        val allSent = results.all { it }
+        if (allSent) p.edit().putBoolean(KEY_REPORTED_NOTIFS, on).apply()
+        allSent
     }
 
     /** Display name of a distributor app, falling back to its package name. */

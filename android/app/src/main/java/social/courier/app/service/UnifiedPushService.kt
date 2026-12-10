@@ -43,8 +43,13 @@ class UnifiedPushService : PushService() {
             Log.w(TAG, "Dropping malformed push message", it)
             return
         }
-        // Off the main thread: the avatar is downloaded before posting.
         val ctx = applicationContext
+        // A check push from the server: show nothing.
+        if (json.optString("check") == "1") {
+            NotificationReportWorker.enqueue(ctx)
+            return
+        }
+        // Off the main thread: the avatar is downloaded before posting.
         PushTransport.scope.launch {
             NotificationPoster.show(
                 context = ctx,
