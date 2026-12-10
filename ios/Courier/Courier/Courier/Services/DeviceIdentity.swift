@@ -1,20 +1,69 @@
 import Foundation
+import Security
 
 /// Who this install is to the server: every request carries its ID, so the
 /// account's pushes reach each of its devices and signing out removes only
 /// this one.
 enum DeviceIdentity {
-    /// Made once per install. Kept in UserDefaults rather than the Keychain:
-    /// it must be readable on a locked phone (a token refresh in the
-    /// background), and a reinstall that keeps its push token is matched to
-    /// its old entry by the server anyway.
-    static let id: String = {
-        let key = "courier.installID"
-        if let id = UserDefaults.standard.string(forKey: key), !id.isEmpty { return id }
-        let id = UUID().uuidString
-        UserDefaults.standard.set(id, forKey: key)
-        return id
-    }()
+    private static let account = "courier.installID"
+    private static let lock = NSLock()
+    private static var cached: String?
+
+    /// This install's ID, made the first time it's needed. Kept in the
+    /// Keychain as this-device-only, so a backup restored onto another phone
+    /// doesn't bring it along (two phones with one ID would take each
+    /// other's pushes). Nil before the first unlock after a reboot, when the
+    /// Keychain can't be read: the request then goes without it and the
+    /// server knows the device by its session, rather than a second ID
+    /// being made.
+    static var id: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached { return cached }
+        switch read() {
+        case .found(let id):
+            cached = id
+        case .missing:
+            let id = UUID().uuidString
+            if write(id) { cached = id }
+        case .unreadable:
+            return nil
+        }
+        return cached
+    }
+
+    private enum Lookup { case found(String), missing, unreadable }
+
+    private static func read() -> Lookup {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrAccount: account,
+            kSecReturnData: true,
+            kSecMatchLimit: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        switch SecItemCopyMatching(query as CFDictionary, &result) {
+        case errSecSuccess:
+            if let data = result as? Data, let id = String(data: data, encoding: .utf8), !id.isEmpty {
+                return .found(id)
+            }
+            return .missing
+        case errSecItemNotFound:
+            return .missing
+        default:
+            return .unreadable
+        }
+    }
+
+    private static func write(_ id: String) -> Bool {
+        let attrs: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrAccount: account,
+            kSecValueData: Data(id.utf8),
+            kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        return SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess
+    }
 
     /// What "Your devices" calls this one: "iPhone", "iPad", or the
     /// simulator's device ("iPhone 17 Simulator").

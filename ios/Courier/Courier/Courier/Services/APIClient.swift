@@ -377,7 +377,9 @@ actor APIClient {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         // Which of the account's devices this is.
-        req.setValue(DeviceIdentity.id, forHTTPHeaderField: "X-Courier-Device")
+        if let id = DeviceIdentity.id {
+            req.setValue(id, forHTTPHeaderField: "X-Courier-Device")
+        }
         return req
     }
 

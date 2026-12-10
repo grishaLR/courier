@@ -1332,8 +1332,8 @@ class MainActivity : ComponentActivity() {
             blogSubs = subs
             ThreadFollows.load(authManager.sessionToken)
             runCatching { ApiClient.api.listDevices(bearer) }.onSuccess {
-                devices = it.devices
-                maxDevices = it.max
+                devices = it.list
+                maxDevices = it.limit
             }
 
             isLoading = false
@@ -1375,6 +1375,8 @@ class MainActivity : ComponentActivity() {
                             val token = authManager.sessionToken
                             val result = runCatching { ApiClient.api.removeDevice("Bearer $token", device.id) }
                             deviceBusy = deviceBusy - device.id
+                            // Leaving the screen isn't a failure: say nothing.
+                            if (result.exceptionOrNull() is kotlinx.coroutines.CancellationException) return@launch
                             val gone = result.isSuccess ||
                                 (result.exceptionOrNull() as? retrofit2.HttpException)?.code() == 404
                             if (gone) devices = devices.filter { it.id != device.id }

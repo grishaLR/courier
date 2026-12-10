@@ -2,6 +2,7 @@ package social.courier.app.service
 
 import android.content.Context
 import android.os.Build
+import java.io.File
 import java.util.UUID
 
 /**
@@ -12,12 +13,16 @@ import java.util.UUID
 object DeviceIdentity {
     @Volatile private var installId: String? = null
 
+    /**
+     * Reads or makes the ID. It's kept in noBackupFilesDir, which Auto
+     * Backup and device-to-device transfer skip: a phone restored from this
+     * one's backup gets its own ID, rather than taking this one's pushes.
+     */
     fun init(context: Context) {
         if (installId != null) return
-        val prefs = context.getSharedPreferences("courier_device", Context.MODE_PRIVATE)
-        installId = prefs.getString(KEY, null) ?: UUID.randomUUID().toString().also {
-            prefs.edit().putString(KEY, it).apply()
-        }
+        val file = File(context.noBackupFilesDir, FILE)
+        installId = runCatching { file.readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+            ?: UUID.randomUUID().toString().also { id -> runCatching { file.writeText(id) } }
     }
 
     /** The install's ID; null only before [init]. */
@@ -30,5 +35,5 @@ object DeviceIdentity {
         (if (model.startsWith(maker, ignoreCase = true)) model else "$maker $model").take(64)
     }
 
-    private const val KEY = "install_id"
+    private const val FILE = "courier_install_id"
 }

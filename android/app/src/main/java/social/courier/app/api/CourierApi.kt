@@ -42,7 +42,11 @@ data class DeviceInfo(
             else -> "Device"
         }
 }
-data class DeviceList(val devices: List<DeviceInfo> = emptyList(), val max: Int = 10)
+/** Gson skips constructors, so a missing field is null or 0, not a default: read through [list] and [limit]. */
+data class DeviceList(val devices: List<DeviceInfo>? = null, val max: Int = 0) {
+    val list: List<DeviceInfo> get() = devices.orEmpty()
+    val limit: Int get() = if (max > 0) max else 10
+}
 /** An app that delivers notifications by pushing to Courier (e.g. Colibri). */
 data class ConnectableApp(
     val app: String,

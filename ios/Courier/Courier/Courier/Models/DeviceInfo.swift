@@ -23,9 +23,13 @@ struct DeviceInfo: Codable, Identifiable, Equatable {
 
     var symbol: String {
         let n = (name ?? "").lowercased()
-        if n.contains("ipad") { return "ipad" }
         if n.contains("mac") || n.contains("desktop") { return "desktopcomputer" }
-        return "iphone"
+        switch platform {
+        case "ios": return n.contains("ipad") ? "ipad" : "iphone"
+        case "android", "unifiedpush": return "candybarphone"
+        case "web": return "globe"
+        default: return "iphone"
+        }
     }
 
     var lastSeenDate: Date { Date(timeIntervalSince1970: TimeInterval(lastSeen)) }

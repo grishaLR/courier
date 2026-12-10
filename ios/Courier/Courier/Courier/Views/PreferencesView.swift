@@ -270,12 +270,15 @@ struct PreferencesView: View {
             .confirmationDialog(
                 "Remove \(removing?.displayName ?? "this device")?",
                 isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                titleVisibility: .visible
-            ) {
+                titleVisibility: .visible,
+                presenting: removing
+            ) { device in
+                // The device comes from the dialog: removing may be
+                // cleared as it closes, before this runs.
                 Button("Remove", role: .destructive) {
-                    if let device = removing { Task { await remove(device) } }
+                    Task { await remove(device) }
                 }
-            } message: {
+            } message: { _ in
                 Text("It stops getting notifications and is signed out of this account.")
             }
             .alert("Threads", isPresented: Binding(
@@ -861,9 +864,10 @@ struct PreferencesView: View {
             // Load blog subscriptions
             blogSubs = (try? await APIClient.shared.getBlogSubs()) ?? []
             await threadFollows.load()
-            await loadDevices()
         } catch {
         }
+        // Outside the catalog's do: its failure doesn't hide the devices.
+        await loadDevices()
         isLoading = false
     }
 

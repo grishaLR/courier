@@ -55,9 +55,18 @@ struct CourierTests {
     }
 
     /// The install ID is made once and kept.
-    @Test func installIDIsStable() {
-        #expect(DeviceIdentity.id == DeviceIdentity.id)
-        #expect(UUID(uuidString: DeviceIdentity.id) != nil)
+    @Test func installIDIsStable() throws {
+        let id = try #require(DeviceIdentity.id)
+        #expect(DeviceIdentity.id == id)
+        #expect(UUID(uuidString: id) != nil)
+    }
+
+    /// An Android device gets a phone icon, not an iPhone.
+    @Test func deviceSymbolFollowsPlatform() {
+        let android = DeviceInfo(id: "a", name: "Google Pixel 8", platform: "android", canPush: true, addedAt: 0, lastSeen: 0, current: false)
+        let ipad = DeviceInfo(id: "b", name: "iPad", platform: "ios", canPush: true, addedAt: 0, lastSeen: 0, current: false)
+        #expect(android.symbol == "candybarphone")
+        #expect(ipad.symbol == "ipad")
     }
 
     @Test func decodesIncomplete() throws {
