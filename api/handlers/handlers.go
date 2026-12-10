@@ -78,6 +78,12 @@ type pushTarget struct {
 	PushKeys    *push.WebPushKeys `json:"pushKeys,omitempty"` // required for "unifiedpush"
 	// DeviceName is what the app calls the device, for "Your devices".
 	DeviceName string `json:"deviceName,omitempty"`
+	// NotificationsOn: whether the device lets Courier show notifications
+	// (the stale-account sweep signs out a device that's had them off for
+	// two weeks). Omitted by older apps: unknown.
+	NotificationsOn *bool `json:"notificationsOn,omitempty"`
+	// Checks: the app ignores check pushes quietly.
+	Checks bool `json:"checks,omitempty"`
 }
 
 // validate checks the target. An empty token is allowed when allowEmptyToken

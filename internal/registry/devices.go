@@ -38,6 +38,21 @@ type Device struct {
 	Session  string `json:"session,omitempty"`
 	AddedAt  int64  `json:"addedAt"`  // unix seconds
 	LastSeen int64  `json:"lastSeen"` // unix seconds: last registration or token update
+
+	// What the stale-account sweep goes by (unix seconds; 0: never/unknown).
+	// PushedAt: the last push a push service accepted for the token.
+	PushedAt int64 `json:"pushedAt,omitempty"`
+	// DeadSince: when a push service rejected the token, which was cleared.
+	DeadSince int64 `json:"deadSince,omitempty"`
+	// NotifOffSince: since when the app has reported notifications off.
+	NotifOffSince int64 `json:"notifOffSince,omitempty"`
+	// Checks: the app ignores check pushes quietly, so it can get real
+	// ones (older Android apps would show one; theirs is a dry run).
+	Checks bool `json:"checks,omitempty"`
+
+	// NotificationsOn is what the app reported with this registration;
+	// nil: it didn't say. PutDevice turns it into NotifOffSince.
+	NotificationsOn *bool `json:"-"`
 }
 
 // CanPush says whether a push can be sent to the device.
@@ -193,11 +208,30 @@ func (r *Registry) PutDevice(ctx context.Context, did string, d Device) error {
 		return err
 	}
 	now := time.Now().Unix()
-	if old, err := r.rawDevice(ctx, did, d.ID); err == nil && old != nil {
+	old, err := r.rawDevice(ctx, did, d.ID)
+	if err != nil {
+		old = nil
+	}
+	if old != nil {
 		if d.Name == "" {
 			d.Name = old.Name
 		}
 		d.AddedAt = old.AddedAt
+		d.Checks = d.Checks || old.Checks
+		if d.Token == old.Token {
+			d.PushedAt = old.PushedAt
+		}
+		if d.Token == "" {
+			d.DeadSince = old.DeadSince
+		}
+		d.NotifOffSince = old.NotifOffSince
+	}
+	if d.NotificationsOn != nil {
+		if *d.NotificationsOn {
+			d.NotifOffSince = 0
+		} else if d.NotifOffSince == 0 {
+			d.NotifOffSince = now
+		}
 	}
 	if d.AddedAt == 0 {
 		d.AddedAt = now
@@ -356,3 +390,36 @@ return 1
 // SessionsKey is the set of an account's session tokens (see the oauth
 // session store), so signing out can tell whether it was the last one.
 func SessionsKey(did string) string { return "did_sessions:" + did }
+
+// MarkPushed records that a push service accepted a push to token, on each
+// account's device holding it. At most once an hour per device, so busy
+// accounts don't rewrite their devices on every push.
+func (r *Registry) MarkPushed(ctx context.Context, token string) error {
+	if token == "" {
+		return nil
+	}
+	dids, err := r.rdb.SMembers(ctx, tokenKey(token)).Result()
+	if err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	for _, did := range dids {
+		if err := markPushedScript.Run(ctx, r.rdb, []string{devicesKey(did)}, token, now, now-3600).Err(); err != nil && err != redis.Nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// KEYS: devices. ARGV: token, now, stale-before.
+var markPushedScript = redis.NewScript(`
+local all = redis.call('HGETALL', KEYS[1])
+for i = 1, #all, 2 do
+	local d = cjson.decode(all[i+1])
+	if d.token == ARGV[1] and (tonumber(d.pushedAt) or 0) < tonumber(ARGV[3]) then
+		d.pushedAt = tonumber(ARGV[2])
+		redis.call('HSET', KEYS[1], all[i], cjson.encode(d))
+	end
+end
+return 0
+`)

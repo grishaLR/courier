@@ -275,3 +275,18 @@ func TestNewSessionDoesNotClaimOldDevice(t *testing.T) {
 		}
 	}
 }
+
+// The app's report of its notification setting reaches the device.
+func TestNotificationsReport(t *testing.T) {
+	h, reg, s := deviceSetup(t)
+	s["phone-s"] = false
+	call(h.UpdateDeviceToken, "PUT", "/device-token", `{"deviceToken":"apns-1","platform":"ios","notificationsOn":false,"checks":true}`, me, "phone-s", "phone-install")
+	d, _ := reg.Device(context.Background(), me, "phone-install")
+	if d == nil || d.NotifOffSince == 0 || !d.Checks {
+		t.Fatalf("device: %+v", d)
+	}
+	call(h.UpdateDeviceToken, "PUT", "/device-token", `{"deviceToken":"apns-1","platform":"ios","notificationsOn":true}`, me, "phone-s", "phone-install")
+	if d, _ := reg.Device(context.Background(), me, "phone-install"); d.NotifOffSince != 0 {
+		t.Fatalf("still off: %+v", d)
+	}
+}

@@ -47,6 +47,7 @@ import (
 	"github.com/grishalr/courier-social/internal/registry"
 	"github.com/grishalr/courier-social/internal/resolver"
 	"github.com/grishalr/courier-social/internal/spacedust"
+	stalesweep "github.com/grishalr/courier-social/internal/stale"
 	"github.com/grishalr/courier-social/internal/status"
 	"github.com/grishalr/courier-social/internal/subscriptions"
 	"github.com/grishalr/courier-social/internal/svc"
@@ -256,6 +257,11 @@ func main() {
 				log.Printf("⚠️ push: send failed for %s: %v", push.TokenPrefix(token), result.Err)
 			} else {
 				log.Printf("✅ push: sent to %s…", push.TokenPrefix(token))
+			}
+			if result.Success {
+				if err := reg.MarkPushed(context.Background(), token); err != nil {
+					log.Printf("push: marking %s… pushed: %v", push.TokenPrefix(token), err)
+				}
 			}
 			if result.BadToken {
 				select {
@@ -1418,6 +1424,57 @@ func main() {
 	} else {
 		h.WithDevicesSince(since)
 	}
+
+	// The stale-account sweep: daily; reports only until SWEEP_ENABLED.
+	// ADMIN_DIDS (comma-separated) get a push when its list changes.
+	adminDIDs := strings.FieldsFunc(env("ADMIN_DIDS", ""), func(r rune) bool { return r == ',' || r == ' ' })
+	sweeper := &stalesweep.Sweeper{
+		Reg: reg,
+		RDB: rdb,
+		DIDs: func() []string {
+			dids, err := reg.GetWatchedDIDs(ctx)
+			if err != nil {
+				log.Printf("sweep: listing accounts: %v", err)
+			}
+			return dids
+		},
+		Live:       oauthSessions.Live,
+		EndSession: oauthSessions.EndSessionHash,
+		OnDelete:   onUnregister,
+		Check: func(ctx context.Context, did string, d registry.Device) {
+			if dispatcher == nil {
+				return
+			}
+			res := dispatcher.Send(&push.Notification{
+				Token: d.Token, Platform: d.Platform, WebPushKeys: webPushKeys(d),
+				Check: true, CheckDelivers: d.Checks,
+			})
+			switch {
+			case res.BadToken:
+				if err := reg.RemoveByToken(ctx, d.Token); err != nil {
+					log.Printf("sweep: clearing dead token: %v", err)
+				}
+			case res.Success:
+				reg.MarkPushed(ctx, d.Token)
+			case res.Err != nil:
+				log.Printf("sweep: check of %s's %s: %v", did, d.ID, res.Err)
+			}
+		},
+		Notify: func(summary string) {
+			for _, admin := range adminDIDs {
+				toDevices(admin, func(registry.Device) *push.Notification {
+					return &push.Notification{
+						Title:    "Courier sweep",
+						Body:     summary,
+						Category: "sweep",
+						Data:     map[string]string{"type": "sweep", "forDid": admin, push.DataQuiet: "1"},
+					}
+				})
+			}
+		},
+		Enabled: env("SWEEP_ENABLED", "") == "1",
+	}
+	go sweeper.RunDaily(ctx)
 	blogH := handlers.NewBlogHandlers(subMgr)
 	notifHub = handlers.NewNotifHub(oauthSessions)
 	authService := auth.NewService(rdb)

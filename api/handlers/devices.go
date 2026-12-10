@@ -93,6 +93,9 @@ func (h *Handlers) putDevice(r *http.Request, did string, t pushTarget, platform
 		Auth:     auth,
 		Name:     shortName(t.DeviceName),
 		Session:  session,
+
+		NotificationsOn: t.NotificationsOn,
+		Checks:          t.Checks,
 	})
 }
 

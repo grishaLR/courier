@@ -238,3 +238,62 @@ func jsonString(d *Device) (string, error) {
 	b, err := json.Marshal(d)
 	return string(b), err
 }
+
+// What the sweep goes by: the notifications-off clock starts at the first
+// "off" and stops at "on"; an accepted push and a dead token are stamped.
+func TestSweepFields(t *testing.T) {
+	r := testRegistry(t)
+	ctx := context.Background()
+	off, on := false, true
+	device := func() *Device {
+		t.Helper()
+		d, err := r.Device(ctx, "did:plc:a", "phone")
+		if err != nil || d == nil {
+			t.Fatal("device missing", err)
+		}
+		return d
+	}
+
+	put(t, r, "did:plc:a", Device{ID: "phone", Token: "tok", Platform: "ios", NotificationsOn: &off, Checks: true})
+	first := device().NotifOffSince
+	if first == 0 || !device().Checks {
+		t.Fatalf("off not recorded: %+v", device())
+	}
+	// Another "off", or a registration that doesn't say: the clock runs on.
+	earlier := *device()
+	earlier.NotifOffSince = first - 100
+	data, _ := jsonString(&earlier)
+	r.rdb.HSet(ctx, "devices:did:plc:a", "phone", data)
+	put(t, r, "did:plc:a", Device{ID: "phone", Token: "tok", Platform: "ios", NotificationsOn: &off})
+	put(t, r, "did:plc:a", Device{ID: "phone", Token: "tok", Platform: "ios"})
+	if d := device(); d.NotifOffSince != first-100 || !d.Checks {
+		t.Fatalf("clock restarted: %+v", d)
+	}
+	put(t, r, "did:plc:a", Device{ID: "phone", Token: "tok", Platform: "ios", NotificationsOn: &on})
+	if device().NotifOffSince != 0 {
+		t.Fatal("on didn't stop the clock")
+	}
+
+	if err := r.MarkPushed(ctx, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	pushed := device().PushedAt
+	if pushed == 0 {
+		t.Fatal("accepted push not recorded")
+	}
+	// Same token re-registered: kept. A new token: not pushed yet.
+	put(t, r, "did:plc:a", Device{ID: "phone", Token: "tok", Platform: "ios"})
+	if device().PushedAt != pushed {
+		t.Fatal("pushedAt lost")
+	}
+	if err := r.RemoveByToken(ctx, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	if d := device(); d.Token != "" || d.DeadSince == 0 {
+		t.Fatalf("dead token: %+v", d)
+	}
+	put(t, r, "did:plc:a", Device{ID: "phone", Token: "tok2", Platform: "ios"})
+	if d := device(); d.DeadSince != 0 || d.PushedAt != 0 {
+		t.Fatalf("new token kept old state: %+v", d)
+	}
+}

@@ -335,10 +335,10 @@ func (r *Registry) RemoveTokenFor(ctx context.Context, token, did string) error 
 	log.Printf("cleared token for %s (%s…)", did, tokenPrefix(token))
 	// The token is checked and removed in one script, so a fresh
 	// registration with a new token can't be lost between the two.
-	return removeTokenScript.Run(ctx, r.rdb, []string{userKey(did), devicesKey(did), tokenKey(token), legacyTokenKey(token)}, token, did).Err()
+	return removeTokenScript.Run(ctx, r.rdb, []string{userKey(did), devicesKey(did), tokenKey(token), legacyTokenKey(token)}, token, did, time.Now().Unix()).Err()
 }
 
-// KEYS: user, devices, token index, legacy token index. ARGV: token, did.
+// KEYS: user, devices, token index, legacy token index. ARGV: token, did, now.
 var removeTokenScript = redis.NewScript(`
 if redis.call('HGET', KEYS[1], 'deviceToken') == ARGV[1] then
 	redis.call('HDEL', KEYS[1], 'deviceToken', 'platform', 'pushP256dh', 'pushAuth')
@@ -350,6 +350,7 @@ for i = 1, #all, 2 do
 		d.token = ''
 		d.p256dh = nil
 		d.auth = nil
+		d.deadSince = tonumber(ARGV[3])
 		redis.call('HSET', KEYS[2], all[i], cjson.encode(d))
 	end
 end
