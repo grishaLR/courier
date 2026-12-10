@@ -217,6 +217,9 @@ const (
 	// Push's topic, and the Android app's notification id. At most 32
 	// characters of [A-Za-z0-9_-].
 	DataGroup = "group"
+	// DataDetails is a signed link to the notification's details, for the
+	// expanded view; the first thing dropped when a push runs long.
+	DataDetails = "details"
 )
 
 func (d *Dispatcher) sendAPNs(notif *Notification) *Result {
@@ -404,6 +407,10 @@ const (
 	maxNativeText  = 300 // subjectText
 	maxNativeURL   = 400
 	maxNativeOther = 128
+	maxNativeLink  = 700 // DataDetails
+	// maxNativeTotal: past this the details link is dropped (the expanded
+	// view then shows what the push has), to stay clear of 4 KB.
+	maxNativeTotal = 3700
 )
 
 func fitNativePayload(n *Notification) *Notification {
@@ -419,6 +426,10 @@ func fitNativePayload(n *Notification) *Notification {
 			if len(v) > maxNativeURL {
 				v = ""
 			}
+		case DataDetails:
+			if len(v) > maxNativeLink {
+				v = ""
+			}
 		default:
 			if len(v) > maxNativeOther {
 				v = ""
@@ -427,6 +438,14 @@ func fitNativePayload(n *Notification) *Notification {
 		if v != "" {
 			out.Data[k] = v
 		}
+	}
+	// FCM sends the title and body twice (notification and data).
+	size := 2 * (len(out.Title) + len(out.Body))
+	for k, v := range out.Data {
+		size += len(k) + len(v) + 6 // quotes, colon, comma
+	}
+	if size > maxNativeTotal {
+		delete(out.Data, DataDetails)
 	}
 	return &out
 }

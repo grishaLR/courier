@@ -34,6 +34,7 @@ import (
 	"github.com/grishalr/courier-social/internal/catchup"
 	"github.com/grishalr/courier-social/internal/classifier"
 	"github.com/grishalr/courier-social/internal/counts"
+	"github.com/grishalr/courier-social/internal/detailslink"
 	"github.com/grishalr/courier-social/internal/failover"
 	"github.com/grishalr/courier-social/internal/hydrator"
 	"github.com/grishalr/courier-social/internal/inbound"
@@ -104,6 +105,11 @@ func main() {
 
 	reg := registry.New(rdb)
 	threadStore := threads.New(rdb)
+	// Signs the link each push carries to its details (see detailsLinkHandler).
+	links, err := detailslink.Load(context.Background(), rdb)
+	if err != nil {
+		log.Fatalf("details links: %v", err)
+	}
 	// One client for every outside service on the notification path: time
 	// limits, a size cap, and a breaker per service so one that's down is
 	// skipped instead of slowing every push.
@@ -392,6 +398,9 @@ func main() {
 					push.DataThread: user.DID + "|" + pushThread(enriched),
 					// Which account it's for, so tapping it can switch to that account.
 					"forDid": user.DID,
+					// What the expanded notification shows, fetched by the
+					// phone (see detailsLinkHandler).
+					push.DataDetails: links.Sign(user.DID, enriched.URI, d.ID),
 				},
 			}
 			if enriched.ThreadRoot != "" {
@@ -1466,6 +1475,7 @@ func main() {
 
 	// The stale-account sweep: daily; reports only until SWEEP_ENABLED.
 	// ADMIN_DIDS (comma-separated) get a push when its list changes.
+	sweepMode := env("SWEEP_ENABLED", "")
 	adminDIDs := strings.FieldsFunc(env("ADMIN_DIDS", ""), func(r rune) bool { return r == ',' || r == ' ' })
 	sweeper := &stalesweep.Sweeper{
 		Reg:        reg,
@@ -1494,19 +1504,30 @@ func main() {
 				return stalesweep.CheckFailed
 			}
 		},
-		Notify: func(summary string) {
+		Notify: func(n stalesweep.Notice) {
+			body := sweepPushBody(n)
 			for _, admin := range adminDIDs {
 				toDevices(admin, func(registry.Device) *push.Notification {
-					return &push.Notification{
-						Title:    "Courier sweep",
-						Body:     summary,
-						Category: "sweep",
-						Data:     map[string]string{"type": "sweep", "forDid": admin, push.DataQuiet: "1"},
+					data := map[string]string{
+						"type": "sweep", "forDid": admin,
+						// One report push on the phone: the next replaces it.
+						push.DataGroup: "sweep",
 					}
+					category := "sweep"
+					if n.Pending > 0 {
+						// Long-press, Remove: POST /admin/sweep/apply with it.
+						category = "sweepApprove"
+						data["sweepSig"] = n.Sig
+					} else {
+						data[push.DataQuiet] = "1"
+					}
+					return &push.Notification{Title: "Courier sweep", Body: body, Category: category, Data: data}
 				})
 			}
 		},
-		Enabled: env("SWEEP_ENABLED", "") == "1",
+		// "1": act; "approve": act on what an admin approves from the push.
+		Enabled: sweepMode == "1" || sweepMode == "approve",
+		Approve: sweepMode == "approve",
 	}
 	go sweeper.RunDaily(ctx)
 	blogH := handlers.NewBlogHandlers(subMgr)
@@ -1571,8 +1592,23 @@ func main() {
 		})
 	})
 
+	// "See more": a notification's full text and media, fetched on tap (in
+	// the app) or when it's expanded (by the phone, with the push's link).
+	var backlinks media.Backlinks
+	if u := env("CONSTELLATION_URL", "https://constellation.microcosm.blue"); u != "off" {
+		backlinks = constellationBacklinks(services, u)
+	}
+	detailsD := detailsDeps{
+		reg: reg, rdb: rdb, details: newDetails(linkResolver.FetchRecordErr, backlinks, appViewLabels(services, bskyAPIURL)),
+		profile: appViewProfile(services, bskyAPIURL), links: links,
+	}
+
 	// ── Public API (no auth required) ──────────────────────
 	r.Group(func(r chi.Router) {
+		// A notification's details for the phone's notification
+		// extensions, by the signed link its push carried.
+		r.Post("/notifications/details/link", detailsLinkHandler(detailsD))
+
 		// Auth flow
 		r.Post("/auth/challenge", ah.RequestChallenge)
 		r.Post("/auth/verify", ah.VerifyChallenge)
@@ -1629,6 +1665,9 @@ func main() {
 		// Where the account's pushes go: list, remove, test one.
 		r.Get("/devices", h.ListDevices)
 		r.Put("/devices/current", h.SetCurrentNotifications)
+		r.Post("/devices/current/active", h.MarkCurrentActive)
+		// The stale sweep's report, approved from its push (admins only).
+		r.Post("/admin/sweep/apply", sweepApplyHandler(sweeper, adminDIDs))
 		r.Delete("/devices/{id}", h.RemoveDevice)
 		r.Get("/notifications/{did}", h.GetNotifications)
 		r.Delete("/notifications", h.ClearNotifications)
@@ -1636,11 +1675,6 @@ func main() {
 		r.With(httprate.Limit(30, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
 			return handlers.AuthedDID(r), nil
 		}))).Post("/notifications/hydrate", hydrateHandler(hydrateDeps{hyd: hyd, lr: linkResolver, reg: reg}))
-		// "See more": a notification's full text and media, fetched on tap.
-		var backlinks media.Backlinks
-		if u := env("CONSTELLATION_URL", "https://constellation.microcosm.blue"); u != "off" {
-			backlinks = constellationBacklinks(services, u)
-		}
 		// Following threads.
 		follow, silence, listThreads, getThreadSettings, putThreadSettings :=
 			threadDeps{store: threadStore, fetch: linkResolver.FetchRecordErr}.routes()
@@ -1655,9 +1689,7 @@ func main() {
 		r.Put("/threads/settings", putThreadSettings)
 		r.With(httprate.Limit(60, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
 			return handlers.AuthedDID(r), nil
-		}))).Post("/notifications/details", detailsHandler(detailsDeps{
-			reg: reg, rdb: rdb, details: newDetails(linkResolver.FetchRecordErr, backlinks, appViewLabels(services, bskyAPIURL)),
-		}))
+		}))).Post("/notifications/details", detailsHandler(detailsD))
 		if catchups != nil {
 			r.Get("/catchup", catchups.handler)
 			r.With(httprate.Limit(3, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {

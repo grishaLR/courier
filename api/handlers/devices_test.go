@@ -315,3 +315,28 @@ func TestSetCurrentNotifications(t *testing.T) {
 		t.Fatalf("no value: %d", w.Code)
 	}
 }
+
+// An action tap marks the device active; registering again keeps it.
+func TestMarkCurrentActive(t *testing.T) {
+	h, reg, s := deviceSetup(t)
+	ctx := context.Background()
+	s["phone-s"] = false
+	call(h.Register, "POST", "/register", `{"deviceToken":"tok","platform":"ios"}`, me, "phone-s", "phone-install")
+	if w := call(h.MarkCurrentActive, "POST", "/devices/current/active", ``, me, "phone-s", "phone-install"); w.Code != 204 {
+		t.Fatalf("active: %d %s", w.Code, w.Body)
+	}
+	d, _ := reg.Device(ctx, me, "phone-install")
+	if d == nil || d.ActiveAt == 0 {
+		t.Fatalf("device: %+v", d)
+	}
+	call(h.Register, "POST", "/register", `{"deviceToken":"tok2","platform":"ios"}`, me, "phone-s", "phone-install")
+	if d2, _ := reg.Device(ctx, me, "phone-install"); d2.ActiveAt != d.ActiveAt {
+		t.Fatalf("registering again lost it: %+v", d2)
+	}
+	if w := call(h.ListDevices, "GET", "/devices", ``, me, "phone-s", "phone-install"); !strings.Contains(w.Body.String(), `"activeAt"`) {
+		t.Fatalf("not listed: %s", w.Body)
+	}
+	if w := call(h.MarkCurrentActive, "POST", "/devices/current/active", ``, me, "phone-s", "other-install"); w.Code != 404 {
+		t.Fatalf("unknown device: %d", w.Code)
+	}
+}

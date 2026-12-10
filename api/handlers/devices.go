@@ -264,6 +264,9 @@ type deviceView struct {
 	CanPush  bool   `json:"canPush"`
 	AddedAt  int64  `json:"addedAt"`
 	LastSeen int64  `json:"lastSeen"`
+	// ActiveAt: last expanded a notification or tapped one of its actions
+	// (0: never).
+	ActiveAt int64 `json:"activeAt,omitempty"`
 	// Current: the device asking.
 	Current bool `json:"current"`
 }
@@ -285,7 +288,7 @@ func (h *Handlers) ListDevices(w http.ResponseWriter, r *http.Request) {
 	for _, d := range devs {
 		out = append(out, deviceView{
 			ID: d.ID, Name: d.Name, Platform: d.Platform, CanPush: d.CanPush(),
-			AddedAt: d.AddedAt, LastSeen: d.LastSeen,
+			AddedAt: d.AddedAt, LastSeen: d.LastSeen, ActiveAt: d.ActiveAt,
 			Current: cur != nil && cur.ID == d.ID,
 		})
 	}
@@ -354,4 +357,30 @@ func (h *Handlers) SetCurrentNotifications(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	jsonResp(w, http.StatusOK, map[string]bool{"notificationsOn": *req.NotificationsOn})
+}
+
+// POST /devices/current/active: someone used one of this device's
+// notifications in the app (tapped one of its actions). Counts as using
+// Courier on this device; shown in Your Devices.
+func (h *Handlers) MarkCurrentActive(w http.ResponseWriter, r *http.Request) {
+	did := AuthedDID(r)
+	if did == "" {
+		httpError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	d := h.CurrentDevice(r)
+	if d == nil {
+		httpError(w, http.StatusNotFound, "unknown device")
+		return
+	}
+	ok, err := h.reg.MarkActive(r.Context(), did, d.ID)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "failed to save")
+		return
+	}
+	if !ok {
+		httpError(w, http.StatusNotFound, "unknown device")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

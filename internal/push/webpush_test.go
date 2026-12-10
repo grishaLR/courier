@@ -296,3 +296,30 @@ func TestFitNativePayload(t *testing.T) {
 		t.Fatalf("unexpected data: %v", n.Data)
 	}
 }
+
+// The details link fits an ordinary push, and goes first when a push runs
+// long.
+func TestFitNativePayloadDetails(t *testing.T) {
+	link := strings.Repeat("a", 300) + "." + strings.Repeat("b", 22)
+	n := fitNativePayload(&Notification{Title: "hi", Body: "there", Data: map[string]string{DataDetails: link, "type": "like"}})
+	if n.Data[DataDetails] != link {
+		t.Fatalf("link dropped from a small push: %v", n.Data)
+	}
+	big := strings.Repeat("x", 5000)
+	n = fitNativePayload(&Notification{Title: big, Body: big, Data: map[string]string{
+		DataDetails: link, "subjectText": big, "type": "like",
+		"fromAvatar": "https://x/" + strings.Repeat("y", 380), "appFavicon": "https://x/" + strings.Repeat("y", 380),
+		"deepLink": "https://x/" + strings.Repeat("y", 380), "uri": "at://" + strings.Repeat("y", 390),
+		"fromName": strings.Repeat("n", 120), "appName": strings.Repeat("n", 120), "fromHandle": strings.Repeat("n", 120),
+	}})
+	b, _ := json.Marshal(map[string]any{"data": n.Data, "notification": map[string]string{"title": n.Title, "body": n.Body}})
+	if len(b) > 4000 {
+		t.Fatalf("payload %d bytes", len(b))
+	}
+	if _, ok := n.Data[DataDetails]; ok {
+		t.Fatalf("link kept in a push near the limit")
+	}
+	if n.Data["subjectText"] == "" {
+		t.Fatalf("dropped text instead of the link")
+	}
+}

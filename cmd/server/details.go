@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/grishalr/courier-social/api/handlers"
+	"github.com/grishalr/courier-social/internal/classifier"
+	"github.com/grishalr/courier-social/internal/detailslink"
 	"github.com/grishalr/courier-social/internal/media"
 	"github.com/grishalr/courier-social/internal/registry"
 	"github.com/grishalr/courier-social/internal/svc"
@@ -29,12 +31,38 @@ const (
 type NotificationDetails struct {
 	Theirs  *media.Side `json:"theirs,omitempty"`
 	Subject *media.Side `json:"subject,omitempty"`
+	// Profile is who followed (or subscribed): the follow record itself
+	// says nothing worth showing.
+	Profile *ProfileCard `json:"profile,omitempty"`
+}
+
+// ProfileCard is the expanded view of a follow: who it is.
+type ProfileCard struct {
+	DID         string `json:"did"`
+	Handle      string `json:"handle,omitempty"`
+	DisplayName string `json:"displayName,omitempty"`
+	Avatar      string `json:"avatar,omitempty"`
+	Description string `json:"description,omitempty"`
+	// Sensitive: the account is labelled adult or graphic: the apps hide
+	// its avatar until tapped.
+	Sensitive bool `json:"sensitive,omitempty"`
+}
+
+// profileTypes get a profile card in place of a record.
+var profileTypes = map[classifier.NotificationType]bool{
+	classifier.Follow:       true,
+	classifier.Subscription: true,
 }
 
 type detailsDeps struct {
 	reg     *registry.Registry
 	rdb     *redis.Client
 	details *media.Details
+	// profile fetches a profile card; nil: only what the notification
+	// already knows.
+	profile func(ctx context.Context, did string) (*ProfileCard, error)
+	// links checks the signed links pushes carry; nil: no link route.
+	links *detailslink.Signer
 }
 
 // One record can notify several people about different subjects (a reply
@@ -80,6 +108,38 @@ func appViewLabels(sc *svc.Client, base string) media.Labels {
 	}
 }
 
+// appViewProfile reads a profile card from Bluesky's AppView, which has
+// every account's profile (Bluesky's or not, once it has one).
+func appViewProfile(sc *svc.Client, base string) func(ctx context.Context, did string) (*ProfileCard, error) {
+	return func(ctx context.Context, did string) (*ProfileCard, error) {
+		var res struct {
+			DID         string `json:"did"`
+			Handle      string `json:"handle"`
+			DisplayName string `json:"displayName"`
+			Avatar      string `json:"avatar"`
+			Description string `json:"description"`
+			Labels      []struct {
+				Val string `json:"val"`
+			} `json:"labels"`
+		}
+		u := strings.TrimRight(base, "/") + "/xrpc/app.bsky.actor.getProfile?" + url.Values{"actor": {did}}.Encode()
+		if err := sc.GetJSON(ctx, svc.AppView, u, &res); err != nil {
+			return nil, err
+		}
+		var labels []string
+		for _, l := range res.Labels {
+			labels = append(labels, l.Val)
+		}
+		if res.Handle == "handle.invalid" {
+			res.Handle = ""
+		}
+		return &ProfileCard{
+			DID: did, Handle: res.Handle, DisplayName: res.DisplayName,
+			Avatar: res.Avatar, Description: res.Description, Sensitive: media.Warns(labels),
+		}, nil
+	}
+}
+
 // constellationBacklinks lists records linking to subject at source.
 func constellationBacklinks(sc *svc.Client, base string) media.Backlinks {
 	return func(ctx context.Context, subject, source string, limit int) ([]string, int, error) {
@@ -114,6 +174,9 @@ func (d detailsDeps) get(ctx context.Context, e *EnrichedNotification) *Notifica
 	}
 	ctx, cancel := context.WithTimeout(ctx, detailsBudget)
 	defer cancel()
+	if profileTypes[e.Type] {
+		return d.profileDetails(ctx, e)
+	}
 	var theirs, subject media.Side
 	done := make(chan struct{})
 	go func() {
@@ -139,6 +202,24 @@ func (d detailsDeps) get(ctx context.Context, e *EnrichedNotification) *Notifica
 	return out
 }
 
+// profileDetails is a follow's expanded view: who followed. With no
+// profile service, or when it fails, it's what the notification knows
+// (no bio), and isn't cached.
+func (d detailsDeps) profileDetails(ctx context.Context, e *EnrichedNotification) *NotificationDetails {
+	if d.profile != nil {
+		if p, err := d.profile(ctx, e.FromDID); err == nil && p != nil {
+			out := &NotificationDetails{Profile: p}
+			if data, err := json.Marshal(out); err == nil {
+				d.rdb.Set(context.WithoutCancel(ctx), detailsKey(e), data, detailsTTL)
+			}
+			return out
+		}
+	}
+	return &NotificationDetails{Profile: &ProfileCard{
+		DID: e.FromDID, Handle: e.FromHandle, DisplayName: e.FromName, Avatar: e.FromAvatar,
+	}}
+}
+
 // POST /notifications/details {uri}: only for a notification in the
 // caller's own inbox, so it can't fetch arbitrary records.
 func detailsHandler(d detailsDeps) http.HandlerFunc {
@@ -155,25 +236,63 @@ func detailsHandler(d detailsDeps) http.HandlerFunc {
 			http.Error(w, `{"error":"uri is required"}`, http.StatusBadRequest)
 			return
 		}
-		raw, err := d.reg.FindNotification(r.Context(), did, req.URI)
+		d.serve(w, r, did, req.URI)
+	}
+}
+
+// POST /notifications/details/link {t, expanded}: the same, for the
+// phone's notification extensions, which have the link the push carried
+// instead of a session. expanded: someone opened the notification to see
+// more (iOS's long-press); that counts as using the device. Android builds
+// its expanded view when the push arrives, so it doesn't say.
+func detailsLinkHandler(d detailsDeps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			T        string `json:"t"`
+			Expanded bool   `json:"expanded"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || req.T == "" {
+			http.Error(w, `{"error":"t is required"}`, http.StatusBadRequest)
+			return
+		}
+		c, err := d.links.Verify(req.T)
 		if err != nil {
-			http.Error(w, `{"error":"failed to read notifications"}`, http.StatusInternalServerError)
+			status := http.StatusForbidden
+			if err == detailslink.ErrExpired {
+				status = http.StatusGone
+			}
+			http.Error(w, `{"error":"`+err.Error()+`"}`, status)
 			return
 		}
-		if raw == nil {
-			http.Error(w, `{"error":"notification not found"}`, http.StatusNotFound)
-			return
+		if req.Expanded && c.Device != "" {
+			if _, err := d.reg.MarkActive(r.Context(), c.DID, c.Device); err != nil {
+				log.Printf("details: marking %s's %s active: %v", c.DID, c.Device, err)
+			}
 		}
-		var e EnrichedNotification
-		if err := json.Unmarshal(raw, &e); err != nil {
-			http.Error(w, `{"error":"notification unreadable"}`, http.StatusInternalServerError)
-			return
-		}
-		out := d.get(r.Context(), &e)
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(out); err != nil {
-			log.Printf("details: write: %v", err)
-		}
+		d.serve(w, r, c.DID, c.URI)
+	}
+}
+
+// serve answers with the details of did's notification uri.
+func (d detailsDeps) serve(w http.ResponseWriter, r *http.Request, did, uri string) {
+	raw, err := d.reg.FindNotification(r.Context(), did, uri)
+	if err != nil {
+		http.Error(w, `{"error":"failed to read notifications"}`, http.StatusInternalServerError)
+		return
+	}
+	if raw == nil {
+		http.Error(w, `{"error":"notification not found"}`, http.StatusNotFound)
+		return
+	}
+	var e EnrichedNotification
+	if err := json.Unmarshal(raw, &e); err != nil {
+		http.Error(w, `{"error":"notification unreadable"}`, http.StatusInternalServerError)
+		return
+	}
+	out := d.get(r.Context(), &e)
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(out); err != nil {
+		log.Printf("details: write: %v", err)
 	}
 }
 
