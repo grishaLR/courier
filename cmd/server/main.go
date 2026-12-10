@@ -1403,7 +1403,7 @@ func main() {
 	h := handlers.New(reg, handlers.ResolveDID(bskyAPIURL), addDID, onUnregister).
 		WithUnifiedPush(dispatcher.VAPIDPublicKey()).
 		WithSessionEnd(oauthSessions.DeleteSession).
-		WithSessionList(oauthSessions.LiveSessions, oauthSessions.EndSessionHash)
+		WithSessionList(oauthSessions.Live, oauthSessions.EndSessionHash)
 	currentDevice = h.CurrentDevice
 	// Sessions from before the per-account lists: list them once, before
 	// serving, so signing out knows whether another device is still

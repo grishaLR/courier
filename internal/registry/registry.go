@@ -325,8 +325,9 @@ func (r *Registry) RemoveByToken(ctx context.Context, token string) error {
 }
 
 // RemoveTokenFor stops pushes to a device token for one account (that
-// account signed out on the phone, or the token is dead): the account's
-// devices holding it are removed.
+// account signed out on the phone, or the token is dead). The account's
+// devices holding it stay listed, unable to get pushes, so a device keeps
+// its name and its session until it signs out or gets a new token.
 func (r *Registry) RemoveTokenFor(ctx context.Context, token, did string) error {
 	if token == "" || did == "" {
 		return nil
@@ -344,8 +345,12 @@ if redis.call('HGET', KEYS[1], 'deviceToken') == ARGV[1] then
 end
 local all = redis.call('HGETALL', KEYS[2])
 for i = 1, #all, 2 do
-	if cjson.decode(all[i+1]).token == ARGV[1] then
-		redis.call('HDEL', KEYS[2], all[i])
+	local d = cjson.decode(all[i+1])
+	if d.token == ARGV[1] then
+		d.token = ''
+		d.p256dh = nil
+		d.auth = nil
+		redis.call('HSET', KEYS[2], all[i], cjson.encode(d))
 	end
 end
 redis.call('SREM', KEYS[3], ARGV[2])

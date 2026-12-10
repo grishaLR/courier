@@ -13,10 +13,16 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// sessions stands in for the oauth session store.
+// sessions stands in for the oauth session store: token -> web.
 type sessions map[string]bool
 
-func (s sessions) live(context.Context, string) (int, error) { return len(s), nil }
+func (s sessions) live(context.Context, string) (map[string]bool, error) {
+	m := map[string]bool{}
+	for t, web := range s {
+		m[registry.SessionHash(t)] = web
+	}
+	return m, nil
+}
 func (s sessions) end(_ context.Context, token string) error { delete(s, token); return nil }
 func (s sessions) endHash(_ context.Context, _ string, h string) (bool, error) {
 	for t := range s {
@@ -61,7 +67,7 @@ const me = "did:plc:me"
 func TestSignOutOneOfTwoDevices(t *testing.T) {
 	h, reg, s := deviceSetup(t)
 	ctx := context.Background()
-	s["phone-s"], s["sim-s"] = true, true
+	s["phone-s"], s["sim-s"] = false, false
 	if w := call(h.Register, "POST", "/register", `{"deviceToken":"apns-phone","platform":"ios","deviceName":"iPhone"}`, me, "phone-s", "phone-install"); w.Code != 201 {
 		t.Fatalf("register phone: %d %s", w.Code, w.Body)
 	}
@@ -81,7 +87,7 @@ func TestSignOutOneOfTwoDevices(t *testing.T) {
 	if _, err := reg.GetUser(ctx, me); err != nil {
 		t.Fatal("account deleted while still signed in on the phone")
 	}
-	if s["sim-s"] {
+	if _, ok := s["sim-s"]; ok {
 		t.Fatal("session not ended")
 	}
 
@@ -99,7 +105,7 @@ func TestSignOutOneOfTwoDevices(t *testing.T) {
 func TestOlderAppSignOutRemovesItsDevice(t *testing.T) {
 	h, reg, s := deviceSetup(t)
 	ctx := context.Background()
-	s["old-s"], s["new-s"] = true, true
+	s["old-s"], s["new-s"] = false, false
 	call(h.Register, "POST", "/register", `{"deviceToken":"fcm-old","platform":"android"}`, me, "old-s", "")
 	call(h.Register, "POST", "/register", `{"deviceToken":"apns-new","platform":"ios"}`, me, "new-s", "new-install")
 	call(h.Unregister, "DELETE", "/unregister", "", me, "old-s", "")
@@ -114,7 +120,7 @@ func TestOlderAppSignOutRemovesItsDevice(t *testing.T) {
 func TestListAndRemoveDevices(t *testing.T) {
 	h, reg, s := deviceSetup(t)
 	ctx := context.Background()
-	s["phone-s"], s["tablet-s"] = true, true
+	s["phone-s"], s["tablet-s"] = false, false
 	call(h.Register, "POST", "/register", `{"deviceToken":"apns-phone","platform":"ios","deviceName":"iPhone"}`, me, "phone-s", "phone-install")
 	call(h.Register, "POST", "/register", `{"deviceToken":"apns-tablet","platform":"ios","deviceName":"iPad"}`, me, "tablet-s", "tablet-install")
 
@@ -134,10 +140,103 @@ func TestListAndRemoveDevices(t *testing.T) {
 	if devs, _ := reg.Devices(ctx, me); len(devs) != 1 {
 		t.Fatalf("devices: %+v", devs)
 	}
-	if s["tablet-s"] || !s["phone-s"] {
+	if _, gone := s["tablet-s"]; gone {
+		t.Fatalf("sessions: %v", s)
+	}
+	if _, ok := s["phone-s"]; !ok {
 		t.Fatalf("sessions: %v", s)
 	}
 	if w := call(h.RemoveDevice, "DELETE", "/devices/nope", "", me, "phone-s", "phone-install", "id", "nope"); w.Code != 404 {
 		t.Fatalf("unknown device: %d", w.Code)
+	}
+}
+
+// A phone from before devices existed (one token per account, no session
+// link), on an older app that sends no install ID: signing out finds its
+// device, and a tablet signed in since keeps the account.
+func TestMigratedDeviceSignsOut(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	reg := registry.New(rdb)
+	s := sessions{}
+	h := New(reg, nil, nil, nil).WithSessionEnd(s.end).WithSessionList(s.live, s.endHash)
+	ctx := context.Background()
+	rdb.HSet(ctx, "user:"+me, "did", me, "deviceToken", "fcm-legacy", "platform", "android")
+	rdb.SAdd(ctx, "token_dids:fcm-legacy", me)
+	s["phone-s"], s["tablet-s"] = false, false
+	call(h.Register, "POST", "/register", `{"deviceToken":"apns-tablet","platform":"ios"}`, me, "tablet-s", "tablet-install")
+	if devs, _ := reg.Devices(ctx, me); len(devs) != 2 {
+		t.Fatalf("devices: %+v", devs)
+	}
+
+	// Its token refresh updates that device, not a second one.
+	if w := call(h.UpdateDeviceToken, "PUT", "/device-token", `{"deviceToken":"fcm-new","platform":"android"}`, me, "phone-s", ""); w.Code != 200 {
+		t.Fatalf("refresh: %d %s", w.Code, w.Body)
+	}
+	if devs, _ := reg.Devices(ctx, me); len(devs) != 2 {
+		t.Fatalf("refresh made another device: %+v", devs)
+	}
+
+	w := call(h.Unregister, "DELETE", "/unregister", "", me, "phone-s", "")
+	if !strings.Contains(w.Body.String(), "signedOut") {
+		t.Fatalf("sign-out: %d %s", w.Code, w.Body)
+	}
+	devs, _ := reg.Devices(ctx, me)
+	if len(devs) != 1 || devs[0].ID != "tablet-install" {
+		t.Fatalf("phone kept: %+v", devs)
+	}
+}
+
+// The last device signing out deletes the data even when an app deleted
+// without signing out left its session behind; a web sign-in keeps it.
+func TestLastDeviceSignOut(t *testing.T) {
+	h, reg, s := deviceSetup(t)
+	ctx := context.Background()
+	s["phone-s"], s["deleted-app-s"] = false, false
+	call(h.Register, "POST", "/register", `{"deviceToken":"apns-phone","platform":"ios"}`, me, "phone-s", "phone-install")
+	call(h.Unregister, "DELETE", "/unregister", "", me, "phone-s", "phone-install")
+	if _, err := reg.GetUser(ctx, me); err == nil {
+		t.Fatal("a leftover app session kept the account")
+	}
+
+	s["phone-s"], s["web-s"] = false, true
+	call(h.Register, "POST", "/register", `{"deviceToken":"apns-phone","platform":"ios"}`, me, "phone-s", "phone-install")
+	w := call(h.Unregister, "DELETE", "/unregister", "", me, "phone-s", "phone-install")
+	if !strings.Contains(w.Body.String(), "signedOut") {
+		t.Fatalf("with a web session: %s", w.Body)
+	}
+	if _, err := reg.GetUser(ctx, me); err != nil {
+		t.Fatal("deleted while signed in on the web")
+	}
+}
+
+// Not knowing who else is signed in, sign-out still works and keeps the data.
+func TestSignOutWhenSessionsUnknown(t *testing.T) {
+	reg := registry.New(redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()}))
+	s := sessions{"phone-s": false}
+	failing := func(context.Context, string) (map[string]bool, error) { return nil, context.DeadlineExceeded }
+	h := New(reg, nil, nil, nil).WithSessionEnd(s.end).WithSessionList(failing, s.endHash)
+	ctx := context.Background()
+	call(h.Register, "POST", "/register", `{"deviceToken":"apns-phone","platform":"ios"}`, me, "phone-s", "phone-install")
+	w := call(h.Unregister, "DELETE", "/unregister", "", me, "phone-s", "phone-install")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "signedOut") {
+		t.Fatalf("sign-out: %d %s", w.Code, w.Body)
+	}
+	if devs, _ := reg.Devices(ctx, me); len(devs) != 0 {
+		t.Fatalf("device kept: %+v", devs)
+	}
+	if _, err := reg.GetUser(ctx, me); err != nil {
+		t.Fatal("deleted without knowing")
+	}
+}
+
+// A long name is cut between characters, on every path.
+func TestDeviceNameIsShortened(t *testing.T) {
+	h, reg, s := deviceSetup(t)
+	s["phone-s"] = false
+	name := strings.Repeat("a", 63) + "📱📱"
+	call(h.UpdateDeviceToken, "PUT", "/device-token", `{"deviceToken":"fcm-1","deviceName":"`+name+`"}`, me, "phone-s", "phone-install")
+	d, _ := reg.Device(context.Background(), me, "phone-install")
+	if d == nil || d.Name != strings.Repeat("a", 63)+"📱" {
+		t.Fatalf("device: %+v", d)
 	}
 }

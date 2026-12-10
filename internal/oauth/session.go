@@ -21,6 +21,9 @@ type Session struct {
 	DID       string    `json:"did"`
 	Handle    string    `json:"handle,omitempty"`
 	CreatedAt time.Time `json:"createdAt,omitempty"`
+	// Web: signed in on courier.social, not in an app. Apps are counted by
+	// their devices; a web session has none, so it counts on its own.
+	Web bool `json:"web,omitempty"`
 }
 
 const (
@@ -58,10 +61,15 @@ func (s *SessionStore) GetOAuthState(ctx context.Context, state string) (*OAuthS
 	return &oauthState, nil
 }
 
-// CreateSession creates a new session for an authenticated DID.
+// CreateSession creates a new session for an authenticated DID, for an app.
 func (s *SessionStore) CreateSession(ctx context.Context, did, handle string) (string, error) {
+	return s.CreateSessionFor(ctx, did, handle, false)
+}
+
+// CreateSessionFor creates a session; web marks a courier.social sign-in.
+func (s *SessionStore) CreateSessionFor(ctx context.Context, did, handle string, web bool) (string, error) {
 	token := generateSessionToken()
-	session := Session{DID: did, Handle: handle, CreatedAt: time.Now().UTC()}
+	session := Session{DID: did, Handle: handle, CreatedAt: time.Now().UTC(), Web: web}
 	data, err := json.Marshal(session)
 	if err != nil {
 		return "", err
@@ -82,6 +90,11 @@ func (s *SessionStore) GetSession(ctx context.Context, token string) (*Session, 
 	var session Session
 	if err := json.Unmarshal(data, &session); err != nil {
 		return nil, err
+	}
+	// Listed under its account on every read: a session an older server
+	// made during a deploy, after the one-time pass, is listed too.
+	if session.DID != "" {
+		s.rdb.SAdd(ctx, registry.SessionsKey(session.DID), token)
 	}
 	// Sessions created before CreatedAt existed have no age to check; they
 	// still expire after sessionIdle without use.
@@ -114,24 +127,27 @@ func (s *SessionStore) DeleteSession(ctx context.Context, token string) error {
 	return s.rdb.Del(ctx, "session:"+token).Err()
 }
 
-// LiveSessions counts the account's sessions that haven't expired,
-// dropping expired ones from its list as it goes.
-func (s *SessionStore) LiveSessions(ctx context.Context, did string) (int, error) {
+// Live returns the account's sessions that haven't expired, by
+// registry.SessionHash, each marked true when it's a web session. Expired
+// ones are dropped from its list as it goes.
+func (s *SessionStore) Live(ctx context.Context, did string) (map[string]bool, error) {
 	tokens, err := s.rdb.SMembers(ctx, registry.SessionsKey(did)).Result()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	live := 0
+	live := make(map[string]bool, len(tokens))
 	for _, t := range tokens {
-		n, err := s.rdb.Exists(ctx, "session:"+t).Result()
-		if err != nil {
-			return 0, err
-		}
-		if n == 0 {
+		data, err := s.rdb.Get(ctx, "session:"+t).Bytes()
+		if err == redis.Nil {
 			s.rdb.SRem(ctx, registry.SessionsKey(did), t)
 			continue
 		}
-		live++
+		if err != nil {
+			return nil, err
+		}
+		var session Session
+		json.Unmarshal(data, &session)
+		live[registry.SessionHash(t)] = session.Web
 	}
 	return live, nil
 }

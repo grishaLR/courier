@@ -245,8 +245,8 @@ func (h *OAuthHandlers) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	h.keepGrant(r.Context(), oauthState, token)
 
-	// Create session
-	sessionToken, err := h.sessions.CreateSession(r.Context(), token.Sub, "")
+	// Create session: a web sign-in unless the app started the flow.
+	sessionToken, err := h.sessions.CreateSessionFor(r.Context(), token.Sub, "", !oauthState.Mobile)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "failed to create session")
 		return

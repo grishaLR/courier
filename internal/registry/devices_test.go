@@ -130,9 +130,9 @@ func TestLegacyTargetBecomesADevice(t *testing.T) {
 	}
 }
 
-// A dead token removes that device from every account on it; the
-// accounts' other devices keep their pushes.
-func TestDeadTokenRemovesOnlyThatDevice(t *testing.T) {
+// A dead token stops that device's pushes for every account on it; the
+// device stays listed (name, session) and the other devices keep theirs.
+func TestDeadTokenClearsOnlyThatDevice(t *testing.T) {
 	r := testRegistry(t)
 	ctx := context.Background()
 	for _, did := range []string{"did:plc:a", "did:plc:b"} {
@@ -145,10 +145,10 @@ func TestDeadTokenRemovesOnlyThatDevice(t *testing.T) {
 	if err := r.RemoveByToken(ctx, "phone"); err != nil {
 		t.Fatal(err)
 	}
-	if got := tokens(t, r, "did:plc:a"); len(got) != 1 || got["tablet"] != "tablet-tok" {
+	if got := tokens(t, r, "did:plc:a"); len(got) != 2 || got["tablet"] != "tablet-tok" || got["shared-phone"] != "" {
 		t.Fatalf("a: %v", got)
 	}
-	if got := tokens(t, r, "did:plc:b"); len(got) != 0 {
+	if got := tokens(t, r, "did:plc:b"); len(got) != 1 || got["shared-phone"] != "" {
 		t.Fatalf("b: %v", got)
 	}
 	if n, _ := r.rdb.Exists(ctx, tokenKey("phone")).Result(); n != 0 {
@@ -166,7 +166,7 @@ func TestRemoveTokenForOneAccount(t *testing.T) {
 	if err := r.RemoveTokenFor(ctx, "phone-tok", "did:plc:a"); err != nil {
 		t.Fatal(err)
 	}
-	if len(tokens(t, r, "did:plc:a")) != 0 || len(tokens(t, r, "did:plc:b")) != 1 {
+	if tokens(t, r, "did:plc:a")["phone"] != "" || tokens(t, r, "did:plc:b")["phone"] != "phone-tok" {
 		t.Fatal("wrong account cleared")
 	}
 	if n := r.AccountsOnDevice(ctx, "phone-tok"); n != 1 {

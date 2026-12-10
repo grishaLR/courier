@@ -4,6 +4,8 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/grishalr/courier-social/internal/push"
@@ -66,9 +68,18 @@ func (h *Handlers) putDevice(r *http.Request, did string, t pushTarget, platform
 		Platform: platform,
 		P256dh:   p256dh,
 		Auth:     auth,
-		Name:     t.DeviceName,
+		Name:     shortName(t.DeviceName),
 		Session:  session,
 	})
+}
+
+// shortName keeps a device name to 64 characters, cut between characters.
+func shortName(name string) string {
+	name = strings.TrimSpace(name)
+	if utf8.RuneCountInString(name) <= 64 {
+		return name
+	}
+	return string([]rune(name)[:64])
 }
 
 // PUT /device-token: this device's push token changed, or it switched
@@ -127,8 +138,9 @@ func (h *Handlers) UpdateDeviceToken(w http.ResponseWriter, r *http.Request) {
 }
 
 // DELETE /unregister: sign this device out. Its pushes stop and its
-// session ends. When it was the account's last session, everything stored
-// for the account is deleted, as the privacy policy promises.
+// session ends. When no other device and no web session is still signed
+// in, everything stored for the account is deleted, as the privacy policy
+// promises.
 func (h *Handlers) Unregister(w http.ResponseWriter, r *http.Request) {
 	did := AuthedDID(r)
 	if did == "" {
@@ -137,45 +149,82 @@ func (h *Handlers) Unregister(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	token := authedToken(r)
+	mine := registry.SessionHash(token)
+
+	// This device: by its install ID, or the one its session registered
+	// (an older app; possibly the device from before devices existed).
+	gone := map[string]bool{}
 	if id := deviceID(r); id != "" {
-		if _, err := h.reg.RemoveDevice(ctx, did, id); err != nil {
+		if d, _ := h.reg.Device(ctx, did, id); d != nil {
+			gone[d.ID] = true
+		}
+	}
+	if d, _ := h.reg.DeviceBySession(ctx, did, mine); d != nil {
+		gone[d.ID] = true
+	}
+	devs, err := h.reg.Devices(ctx, did)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "failed to sign out")
+		return
+	}
+
+	// Decide before changing anything, so a failure can be retried.
+	keep := false
+	if h.liveSessions != nil {
+		live, err := h.liveSessions(ctx, did)
+		if err != nil {
+			// Not knowing, keep the data: the device still signs out.
+			log.Printf("sign-out: sessions of %s: %v", did, err)
+			keep = true
+		}
+		for hash, web := range live {
+			if web && hash != mine {
+				keep = true // signed in on courier.social
+			}
+		}
+		for _, d := range devs {
+			if gone[d.ID] || d.Session == mine {
+				continue
+			}
+			// Another device that can still get pushes, or is still
+			// signed in, keeps the account. One deleted without signing
+			// out drops away when its token dies and its session expires.
+			if _, signedIn := live[d.Session]; d.CanPush() || (d.Session != "" && signedIn) {
+				keep = true
+			}
+		}
+	}
+
+	if !keep {
+		if err := h.reg.Unregister(ctx, did); err != nil {
+			httpError(w, http.StatusInternalServerError, "failed to unregister")
+			return
+		}
+		if h.onRemove != nil {
+			h.onRemove(did)
+		}
+	} else {
+		for id := range gone {
+			if _, err := h.reg.RemoveDevice(ctx, did, id); err != nil {
+				httpError(w, http.StatusInternalServerError, "failed to sign out")
+				return
+			}
+		}
+		if err := h.reg.RemoveSessionDevices(ctx, did, mine); err != nil {
 			httpError(w, http.StatusInternalServerError, "failed to sign out")
 			return
 		}
 	}
-	if err := h.reg.RemoveSessionDevices(ctx, did, registry.SessionHash(token)); err != nil {
-		httpError(w, http.StatusInternalServerError, "failed to sign out")
-		return
-	}
+	// The session ends last: until here, a retry still works.
 	if h.endSession != nil && token != "" {
 		if err := h.endSession(ctx, token); err != nil {
 			log.Printf("sign-out: end session for %s: %v", did, err)
 		}
 	}
-
-	left := 0
-	if h.liveSessions != nil {
-		n, err := h.liveSessions(ctx, did)
-		if err != nil {
-			// Not knowing, keep the data: the device is signed out either way.
-			log.Printf("sign-out: count sessions for %s: %v", did, err)
-			httpError(w, http.StatusInternalServerError, "failed to sign out")
-			return
-		}
-		left = n
-	}
-	if left > 0 {
-		log.Printf("sign-out: %s, %d session(s) left", did, left)
+	if keep {
+		log.Printf("sign-out: %s, still signed in elsewhere", did)
 		jsonResp(w, http.StatusOK, map[string]string{"status": "signedOut"})
 		return
-	}
-
-	if err := h.reg.Unregister(ctx, did); err != nil {
-		httpError(w, http.StatusInternalServerError, "failed to unregister")
-		return
-	}
-	if h.onRemove != nil {
-		h.onRemove(did)
 	}
 	jsonResp(w, http.StatusOK, map[string]string{"status": "unregistered"})
 }

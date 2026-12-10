@@ -23,16 +23,17 @@ type Handlers struct {
 	vapidPublicKey string // non-empty when the server can deliver UnifiedPush
 	// endSession deletes a session; Unregister ends the one it was called with.
 	endSession func(ctx context.Context, token string) error
-	// liveSessions counts an account's sessions; endSessionHash ends one by
-	// registry.SessionHash. Sign-out deletes the account only when no
-	// session is left. Without them, every sign-out deletes it.
-	liveSessions   func(ctx context.Context, did string) (int, error)
+	// liveSessions returns an account's unexpired sessions by
+	// registry.SessionHash, true for web ones; endSessionHash ends one.
+	// Sign-out keeps the account's data while another device or a web
+	// session is still signed in. Without them, every sign-out deletes it.
+	liveSessions   func(ctx context.Context, did string) (map[string]bool, error)
 	endSessionHash func(ctx context.Context, did, hash string) (bool, error)
 }
 
 // WithSessionList lets sign-out keep the account while it's signed in
 // elsewhere, and lets a device removed from another device be signed out.
-func (h *Handlers) WithSessionList(live func(ctx context.Context, did string) (int, error), endHash func(ctx context.Context, did, hash string) (bool, error)) *Handlers {
+func (h *Handlers) WithSessionList(live func(ctx context.Context, did string) (map[string]bool, error), endHash func(ctx context.Context, did, hash string) (bool, error)) *Handlers {
 	h.liveSessions = live
 	h.endSessionHash = endHash
 	return h
@@ -105,9 +106,6 @@ func (h *Handlers) validate(t *pushTarget, allowEmptyToken bool) error {
 	}
 	if len(t.DeviceToken) > 4096 {
 		return fmt.Errorf("deviceToken too long")
-	}
-	if len(t.DeviceName) > 64 {
-		t.DeviceName = t.DeviceName[:64]
 	}
 	return nil
 }

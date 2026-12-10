@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -102,6 +103,10 @@ func (r *Registry) Device(ctx context.Context, did, id string) (*Device, error) 
 }
 
 // DeviceBySession returns the device the session last registered, or nil.
+// A session with none adopts the account's device from before devices
+// existed, when there's exactly one still unclaimed: before then an
+// account had one push target, so an older app signing in again (or
+// signing out) is that device.
 func (r *Registry) DeviceBySession(ctx context.Context, did, sessionHash string) (*Device, error) {
 	if sessionHash == "" {
 		return nil, nil
@@ -110,13 +115,41 @@ func (r *Registry) DeviceBySession(ctx context.Context, did, sessionHash string)
 	if err != nil {
 		return nil, err
 	}
+	var unclaimed []int
 	for i := range devs {
 		if devs[i].Session == sessionHash {
 			return &devs[i], nil
 		}
+		if devs[i].Session == "" && strings.HasPrefix(devs[i].ID, "t-") {
+			unclaimed = append(unclaimed, i)
+		}
 	}
-	return nil, nil
+	if len(unclaimed) != 1 {
+		return nil, nil
+	}
+	d := devs[unclaimed[0]]
+	d.Session = sessionHash
+	data, err := json.Marshal(d)
+	if err != nil {
+		return nil, err
+	}
+	// Claimed only if still unclaimed: two sessions can't both take it.
+	ok, err := claimScript.Run(ctx, r.rdb, []string{devicesKey(did)}, d.ID, string(data)).Bool()
+	if err != nil || !ok {
+		return nil, err
+	}
+	return &d, nil
 }
+
+// KEYS: devices. ARGV: id, claimed device JSON.
+var claimScript = redis.NewScript(`
+local v = redis.call('HGET', KEYS[1], ARGV[1])
+if not v then return 0 end
+local s = cjson.decode(v).session
+if s and s ~= '' then return 0 end
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+return 1
+`)
 
 // PutDevice adds the device or updates it, keeping its name and when it
 // was added when the update has none. Another of the account's devices
