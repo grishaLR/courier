@@ -15,6 +15,7 @@ class CourierApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        social.courier.app.service.DeviceIdentity.init(this)
         authManager = AuthManager(this)
         themeManager = ThemeManager(this)
         createNotificationChannels()

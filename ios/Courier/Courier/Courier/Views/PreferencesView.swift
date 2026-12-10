@@ -47,7 +47,7 @@ enum AppTheme: String, CaseIterable {
 
 /// The sections of Preferences. Only one is open at a time.
 enum PrefSection: Hashable {
-    case appearance, notificationTypes, connectedApps, blogs, threads, yourApps, discover
+    case appearance, notificationTypes, devices, connectedApps, blogs, threads, yourApps, discover
 }
 
 struct PreferencesView: View {
@@ -72,6 +72,12 @@ struct PreferencesView: View {
     @State private var isSaving = false
     @State private var saved = false
     @State private var threadMessage: String?
+    @State private var devices: [DeviceInfo] = []
+    @State private var maxDevices = 10
+    /// Devices a test is being sent to, or being removed.
+    @State private var deviceBusy: Set<String> = []
+    @State private var deviceMessage: String?
+    @State private var removing: DeviceInfo?
     @State private var saveTask: Task<Void, Never>?
     @State private var connectable: [APIClient.ConnectableApp] = []
     @State private var connectingApp: String?
@@ -116,6 +122,21 @@ struct PreferencesView: View {
                             }
                         }
                         .tint(Color.accentColor)
+                        .listRowBackground(card)
+
+                        Section {
+                            sectionHeader(.devices, title: "Your Devices", icon: "iphone.gen3", tint: .blue,
+                                          count: devices.count)
+                            if openSection == .devices {
+                                ForEach(devices) { device in
+                                    deviceRow(device)
+                                }
+                            }
+                        } footer: {
+                            if openSection == .devices {
+                                Text("Notifications go to every device you're signed in on, up to \(maxDevices). Removing one signs it out.")
+                            }
+                        }
                         .listRowBackground(card)
 
                         // Keep the section when loading failed, so the error (and,
@@ -238,6 +259,28 @@ struct PreferencesView: View {
                 StatusView()
             }
             .navigationTitle("Preferences")
+            .alert("Your Devices", isPresented: Binding(
+                get: { deviceMessage != nil },
+                set: { if !$0 { deviceMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(deviceMessage ?? "")
+            }
+            .confirmationDialog(
+                "Remove \(removing?.displayName ?? "this device")?",
+                isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                titleVisibility: .visible,
+                presenting: removing
+            ) { device in
+                // The device comes from the dialog: removing may be
+                // cleared as it closes, before this runs.
+                Button("Remove", role: .destructive) {
+                    Task { await remove(device) }
+                }
+            } message: { _ in
+                Text("It stops getting notifications and is signed out of this account.")
+            }
             .alert("Threads", isPresented: Binding(
                 get: { threadMessage != nil },
                 set: { if !$0 { threadMessage = nil } }
@@ -443,6 +486,86 @@ struct PreferencesView: View {
             .controlSize(.small)
             .tint(Color.accentColor)
             .accessibilityLabel("Add \(app.appName)")
+        }
+    }
+
+    private func deviceRow(_ device: DeviceInfo) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: device.symbol)
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(device.displayName)
+                        .font(.body)
+                        .lineLimit(1)
+                    if device.current {
+                        Text("This device")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                Text(device.canPush
+                     ? "Active \(device.lastSeenDate.formatted(.relative(presentation: .named)))"
+                     : "Notifications off")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if deviceBusy.contains(device.id) {
+                ProgressView().controlSize(.small)
+            } else if device.canPush {
+                Button("Test") { Task { await test(device) } }
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.borderless)
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if !device.current {
+                Button("Remove", role: .destructive) { removing = device }
+            }
+        }
+        .contextMenu {
+            if device.canPush {
+                Button("Send Test Notification", systemImage: "bell") { Task { await test(device) } }
+            }
+            if !device.current {
+                Button("Remove", systemImage: "trash", role: .destructive) { removing = device }
+            }
+        }
+    }
+
+    private func loadDevices() async {
+        if let list = try? await APIClient.shared.listDevices() {
+            devices = list.devices
+            maxDevices = list.max
+        }
+    }
+
+    private func test(_ device: DeviceInfo) async {
+        deviceBusy.insert(device.id)
+        defer { deviceBusy.remove(device.id) }
+        do {
+            let result = try await APIClient.shared.sendTestPush(deviceID: device.current ? nil : device.id)
+            deviceMessage = result.sent
+                ? "Sent to \(device.current ? "this device" : device.displayName). It should arrive in a few seconds."
+                : (result.error ?? "It couldn't be sent.")
+        } catch {
+            deviceMessage = "Couldn't reach Courier to send it. Check your connection and try again."
+        }
+    }
+
+    private func remove(_ device: DeviceInfo) async {
+        deviceBusy.insert(device.id)
+        defer { deviceBusy.remove(device.id) }
+        do {
+            try await APIClient.shared.removeDevice(id: device.id)
+            devices.removeAll { $0.id == device.id }
+        } catch APIError.httpError(404) {
+            devices.removeAll { $0.id == device.id }
+        } catch {
+            deviceMessage = "Couldn't remove it. Try again."
         }
     }
 
@@ -743,6 +866,8 @@ struct PreferencesView: View {
             await threadFollows.load()
         } catch {
         }
+        // Outside the catalog's do: its failure doesn't hide the devices.
+        await loadDevices()
         isLoading = false
     }
 

@@ -109,10 +109,12 @@ object StatusMonitor {
     }
 
     /** Sends a test push to this device and says what happened. */
-    suspend fun sendTest(sessionToken: String?): Pair<Boolean, String> {
+    /** Sends a test push to this device, or with [deviceId] to another of the account's. */
+    suspend fun sendTest(sessionToken: String?, deviceId: String? = null): Pair<Boolean, String> {
         if (sessionToken == null) return false to "Sign in again to send a test."
         return try {
-            val resp = ApiClient.api.sendTestPush("Bearer $sessionToken")
+            val resp = if (deviceId != null) ApiClient.api.sendTestPushTo("Bearer $sessionToken", deviceId)
+                else ApiClient.api.sendTestPush("Bearer $sessionToken")
             val result = resp.body() ?: resp.errorBody()?.string()?.let {
                 runCatching { Gson().fromJson(it, TestPushResult::class.java) }.getOrNull()
             }

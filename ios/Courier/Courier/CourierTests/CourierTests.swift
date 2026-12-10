@@ -42,6 +42,33 @@ struct CourierTests {
         #expect(ThreadFollows.anchor(for: try notification("{\(base)}")) == nil)
     }
 
+    /// The account's devices, as GET /devices sends them.
+    @Test func decodesDevices() throws {
+        let json = #"{"devices":[{"id":"phone","name":"iPhone","platform":"ios","canPush":true,"addedAt":1765300000,"lastSeen":1765390000,"current":true},{"id":"t-1a2b","platform":"android","canPush":false,"addedAt":1765300000,"lastSeen":1765300000,"current":false}],"max":10}"#
+        let list = try JSONDecoder().decode(DeviceList.self, from: Data(json.utf8))
+        #expect(list.max == 10)
+        #expect(list.devices.count == 2)
+        #expect(list.devices[0].current && list.devices[0].displayName == "iPhone")
+        #expect(list.devices[1].displayName == "Android")
+        #expect(!list.devices[1].canPush)
+        #expect(list.devices[0].lastSeenDate == Date(timeIntervalSince1970: 1765390000))
+    }
+
+    /// The install ID is made once and kept.
+    @Test func installIDIsStable() throws {
+        let id = try #require(DeviceIdentity.id)
+        #expect(DeviceIdentity.id == id)
+        #expect(UUID(uuidString: id) != nil)
+    }
+
+    /// An Android device gets a phone icon, not an iPhone.
+    @Test func deviceSymbolFollowsPlatform() {
+        let android = DeviceInfo(id: "a", name: "Google Pixel 8", platform: "android", canPush: true, addedAt: 0, lastSeen: 0, current: false)
+        let ipad = DeviceInfo(id: "b", name: "iPad", platform: "ios", canPush: true, addedAt: 0, lastSeen: 0, current: false)
+        #expect(android.symbol == "candybarphone")
+        #expect(ipad.symbol == "ipad")
+    }
+
     @Test func decodesIncomplete() throws {
         let missing = try notification("{\(base),\"incomplete\":[\"profile\"]}")
         #expect(missing.isIncomplete)
