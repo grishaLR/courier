@@ -170,7 +170,12 @@ final class AuthManager: ObservableObject {
         guard !accounts.isEmpty else { return false }
         var retry = false
         for account in accounts {
-            guard let session = KeychainHelper.load(forKey: tokenKey(account.did)) else { continue }
+            // Unreadable (a launch before the first unlock): not sent, so
+            // try again, rather than count it as done.
+            guard let session = KeychainHelper.load(forKey: tokenKey(account.did)) else {
+                retry = true
+                continue
+            }
             do {
                 try await send(session)
             } catch APIError.httpError(let code) where code == 401 || code == 403 {
