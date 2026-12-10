@@ -6,7 +6,7 @@
 	<dict>
 		<key>NSExtensionAttributes</key>
 		<dict>
-			<!-- The server's push category is the notification type. Keep in step with NotificationActions.expandable in the app. -->
+			<!-- The server's push category is the notification type. Every NotificationType but generic and unknown: keep in step with it. -->
 			<key>UNNotificationExtensionCategory</key>
 			<array>
 				<string>like</string>

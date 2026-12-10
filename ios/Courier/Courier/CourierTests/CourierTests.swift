@@ -185,4 +185,14 @@ struct CourierTests {
         d.activeAt = 50
         #expect(d.lastSeenDate.timeIntervalSince1970 == 100)
     }
+
+    // Details that only failed to load show nothing: the expanded view
+    // keeps the push's own text.
+    @Test func detailsWithNothingToShow() throws {
+        let missing = try JSONDecoder().decode(NotificationDetails.self, from: Data(#"{"theirs":{"uri":"at://x","missing":true}}"#.utf8))
+        #expect(!missing.isEmpty)
+        #expect(!missing.hasContent)
+        let text = try JSONDecoder().decode(NotificationDetails.self, from: Data(#"{"subject":{"uri":"at://x","text":"hi"}}"#.utf8))
+        #expect(text.hasContent)
+    }
 }

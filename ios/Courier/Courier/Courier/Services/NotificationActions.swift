@@ -20,7 +20,8 @@ enum NotificationActions {
                                               icon: UNNotificationActionIcon(systemImageName: "arrow.up.forward.app"))
         let inboxAction = UNNotificationAction(identifier: inbox, title: "See in Courier", options: [.foreground],
                                                icon: UNNotificationActionIcon(systemImageName: "tray"))
-        let muteAction = UNNotificationAction(identifier: muteThread, title: "Mute thread", options: [.destructive],
+        // Unlock first: the session can't be read on a locked phone.
+        let muteAction = UNNotificationAction(identifier: muteThread, title: "Mute thread", options: [.destructive, .authenticationRequired],
                                               icon: UNNotificationActionIcon(systemImageName: "bell.slash"))
         let removeAction = UNNotificationAction(identifier: sweepRemove, title: "Remove", options: [.destructive, .authenticationRequired],
                                                 icon: UNNotificationActionIcon(systemImageName: "trash"))
@@ -67,8 +68,11 @@ enum NotificationActions {
         }
         if let deepLink = info["deepLink"] as? String, !deepLink.isEmpty, let url = URL(string: deepLink) {
             await UIApplication.shared.open(url)
-        } else if let uri = info["uri"] as? String {
+        } else if let uri = info["uri"] as? String, !uri.isEmpty {
             DeepLinkHandler.open(atURI: uri)
+        } else if let root = info["threadRoot"] as? String, !root.isEmpty {
+            // A thread's summary: the thread.
+            DeepLinkHandler.open(atURI: root)
         }
     }
 
@@ -79,7 +83,14 @@ enum NotificationActions {
             return
         }
         do {
-            _ = try await APIClient.shared.silenceThread(uri: root, sessionToken: session)
+            let silenced = try await APIClient.shared.silenceThread(uri: root, sessionToken: session)
+            if forDid == AuthManager.shared.did {
+                ThreadFollows.shared.silenced(root: silenced)
+            }
+        } catch APIError.httpError(401) {
+            await tell("Couldn't mute the thread", "Your session expired. Open Courier and sign in again.")
+        } catch APIError.httpError(404) {
+            await tell("Couldn't mute the thread", "That thread is gone.")
         } catch {
             await tell("Couldn't mute the thread", "Open Courier and mute it from the inbox.")
         }
@@ -99,6 +110,8 @@ enum NotificationActions {
             await tell("Courier sweep", "Nothing removed: the report changed since. The latest report has what's waiting.")
         } catch APIError.httpError(403) {
             await tell("Courier sweep", "Only an admin account can approve the sweep.")
+        } catch APIError.httpError(401) {
+            await tell("Courier sweep", "Your session expired. Open Courier and sign in again.")
         } catch {
             await tell("Courier sweep", "Couldn't reach Courier. Try again from the report.")
         }

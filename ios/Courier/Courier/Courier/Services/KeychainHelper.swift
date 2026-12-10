@@ -27,6 +27,24 @@ enum KeychainHelper {
         return String(data: data, encoding: .utf8)
     }
 
+    /// Whether an item is there, as far as can be told now.
+    enum Presence { case present, missing, unreadable }
+
+    /// Missing only when the Keychain says so: before the first unlock
+    /// (a background launch) items exist but can't be read.
+    static func presence(forKey key: String) -> Presence {
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrAccount: key,
+            kSecMatchLimit: kSecMatchLimitOne,
+        ]
+        switch SecItemCopyMatching(query as CFDictionary, nil) {
+        case errSecSuccess: return .present
+        case errSecItemNotFound: return .missing
+        default: return .unreadable
+        }
+    }
+
     static func delete(forKey key: String) {
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,

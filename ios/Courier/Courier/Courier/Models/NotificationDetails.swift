@@ -11,6 +11,15 @@ struct NotificationDetails: Codable, Equatable {
     var profile: ProfileCard? = nil
 
     var isEmpty: Bool { theirs == nil && subject == nil && profile == nil }
+
+    /// Anything to show: a profile, or a side with words or media (a side
+    /// that only failed to load has neither).
+    var hasContent: Bool {
+        profile != nil || [theirs, subject].contains { side in
+            guard let side else { return false }
+            return !(side.text ?? "").isEmpty || !side.items.isEmpty
+        }
+    }
 }
 
 /// Who followed (or subscribed).

@@ -24,7 +24,7 @@ struct ExpandedNotificationView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if let details = model.details, !details.isEmpty {
+            if let details = model.details, details.hasContent {
                 content(details)
             } else {
                 if !model.preview.isEmpty {

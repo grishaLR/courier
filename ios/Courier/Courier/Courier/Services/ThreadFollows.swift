@@ -25,6 +25,11 @@ final class ThreadFollows: ObservableObject {
         return true
     }
 
+    /// A thread silenced elsewhere (a notification's Mute thread).
+    func silenced(root: String) {
+        follows.removeAll { $0.root == root }
+    }
+
     /// Switching or signing out of an account.
     func clear() {
         generation += 1

@@ -51,8 +51,13 @@ final class ExpandedModel: ObservableObject {
     private var task: Task<Void, Never>?
 
     func load(_ content: UNNotificationContent) {
-        title = content.title
-        let lines = content.body.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        // The server's own title and body ("<who> <did what>", then the
+        // preview): the service extension rewrites content.title and body
+        // for the avatar layout, but aps.alert keeps what was sent.
+        let alert = (content.userInfo["aps"] as? [String: Any])?["alert"] as? [String: Any]
+        title = alert?["title"] as? String ?? content.title
+        let body = alert?["body"] as? String ?? content.body
+        let lines = body.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
         headline = lines.first.map(String.init) ?? ""
         preview = lines.count > 1 ? String(lines[1]) : ""
         guard let link = content.userInfo["details"] as? String, !link.isEmpty else { return }
