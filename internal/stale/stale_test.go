@@ -73,7 +73,7 @@ func setup(t *testing.T) *fixture {
 			f.notified = append(f.notified, n.Summary)
 			f.notices = append(f.notices, n)
 		},
-		Now:    func() time.Time { return now },
+		Now: func() time.Time { return now },
 	}
 	return f
 }
