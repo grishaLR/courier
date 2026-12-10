@@ -17,7 +17,7 @@ import (
 type sessions map[string]bool
 
 func (s sessions) live(context.Context, string) (int, error) { return len(s), nil }
-func (s sessions) end(_ context.Context, token string) error  { delete(s, token); return nil }
+func (s sessions) end(_ context.Context, token string) error { delete(s, token); return nil }
 func (s sessions) endHash(_ context.Context, _ string, h string) (bool, error) {
 	for t := range s {
 		if registry.SessionHash(t) == h {
