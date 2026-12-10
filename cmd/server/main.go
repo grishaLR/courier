@@ -47,6 +47,7 @@ import (
 	"github.com/grishalr/courier-social/internal/registry"
 	"github.com/grishalr/courier-social/internal/resolver"
 	"github.com/grishalr/courier-social/internal/spacedust"
+	stalesweep "github.com/grishalr/courier-social/internal/stale"
 	"github.com/grishalr/courier-social/internal/status"
 	"github.com/grishalr/courier-social/internal/subscriptions"
 	"github.com/grishalr/courier-social/internal/svc"
@@ -245,6 +246,47 @@ func main() {
 		log.Printf("subscriptions: rebuild error: %v", err)
 	}
 
+	// markPushed records an accepted push for the sweep, off the delivery
+	// path: queued, and at most once an hour per token (the registry
+	// keeps the same pace).
+	pushedTokens := make(chan string, 256)
+	var lastMarked sync.Map // token -> time.Time
+	markPushed := func(token string) {
+		if t, ok := lastMarked.Load(token); ok && time.Since(t.(time.Time)) < time.Hour {
+			return
+		}
+		lastMarked.Store(token, time.Now())
+		select {
+		case pushedTokens <- token:
+		default: // busy: the next push records it
+			lastMarked.Delete(token)
+		}
+	}
+	go func() {
+		prune := time.NewTicker(time.Hour)
+		defer prune.Stop()
+		for {
+			select {
+			case token, ok := <-pushedTokens:
+				if !ok {
+					return
+				}
+				if err := reg.MarkPushed(context.Background(), token); err != nil {
+					log.Printf("push: marking %s… pushed: %v", push.TokenPrefix(token), err)
+					lastMarked.Delete(token)
+				}
+			case <-prune.C:
+				// Entries past their hour do nothing: drop them.
+				lastMarked.Range(func(k, v any) bool {
+					if time.Since(v.(time.Time)) >= time.Hour {
+						lastMarked.Delete(k)
+					}
+					return true
+				})
+			}
+		}
+	}()
+
 	// sendPush delivers an enriched notification to the user's device, if they
 	// have a push target. Shared by the firehose, blog and inbound paths.
 	// dispatch sends one push and queues the device token for cleanup if
@@ -256,6 +298,9 @@ func main() {
 				log.Printf("⚠️ push: send failed for %s: %v", push.TokenPrefix(token), result.Err)
 			} else {
 				log.Printf("✅ push: sent to %s…", push.TokenPrefix(token))
+			}
+			if result.Success {
+				markPushed(token)
 			}
 			if result.BadToken {
 				select {
@@ -1418,6 +1463,52 @@ func main() {
 	} else {
 		h.WithDevicesSince(since)
 	}
+
+	// The stale-account sweep: daily; reports only until SWEEP_ENABLED.
+	// ADMIN_DIDS (comma-separated) get a push when its list changes.
+	adminDIDs := strings.FieldsFunc(env("ADMIN_DIDS", ""), func(r rune) bool { return r == ',' || r == ' ' })
+	sweeper := &stalesweep.Sweeper{
+		Reg:        reg,
+		RDB:        rdb,
+		DIDs:       reg.GetWatchedDIDs,
+		Live:       oauthSessions.Live,
+		EndSession: oauthSessions.EndSessionHash,
+		OnDelete:   onUnregister,
+		Check: func(ctx context.Context, did string, d registry.Device) stalesweep.CheckResult {
+			if dispatcher == nil {
+				return stalesweep.CheckNotSent
+			}
+			res := dispatcher.Send(&push.Notification{
+				Token: d.Token, Platform: d.Platform, WebPushKeys: webPushKeys(d),
+				Check: true, CheckDelivers: d.Checks,
+			})
+			switch {
+			case res.BadToken:
+				return stalesweep.CheckDead
+			case res.Success:
+				return stalesweep.CheckAccepted
+			case res.ValidatedOnly:
+				return stalesweep.CheckUnknown
+			default:
+				log.Printf("sweep: check of %s's %s: %v", did, d.ID, res.Err)
+				return stalesweep.CheckFailed
+			}
+		},
+		Notify: func(summary string) {
+			for _, admin := range adminDIDs {
+				toDevices(admin, func(registry.Device) *push.Notification {
+					return &push.Notification{
+						Title:    "Courier sweep",
+						Body:     summary,
+						Category: "sweep",
+						Data:     map[string]string{"type": "sweep", "forDid": admin, push.DataQuiet: "1"},
+					}
+				})
+			}
+		},
+		Enabled: env("SWEEP_ENABLED", "") == "1",
+	}
+	go sweeper.RunDaily(ctx)
 	blogH := handlers.NewBlogHandlers(subMgr)
 	notifHub = handlers.NewNotifHub(oauthSessions)
 	authService := auth.NewService(rdb)
@@ -1537,6 +1628,7 @@ func main() {
 		r.Delete("/unregister", h.Unregister)
 		// Where the account's pushes go: list, remove, test one.
 		r.Get("/devices", h.ListDevices)
+		r.Put("/devices/current", h.SetCurrentNotifications)
 		r.Delete("/devices/{id}", h.RemoveDevice)
 		r.Get("/notifications/{did}", h.GetNotifications)
 		r.Delete("/notifications", h.ClearNotifications)

@@ -38,6 +38,21 @@ type Device struct {
 	Session  string `json:"session,omitempty"`
 	AddedAt  int64  `json:"addedAt"`  // unix seconds
 	LastSeen int64  `json:"lastSeen"` // unix seconds: last registration or token update
+
+	// What the stale-account sweep goes by (unix seconds; 0: never/unknown).
+	// PushedAt: the last push a push service accepted for the token.
+	PushedAt int64 `json:"pushedAt,omitempty"`
+	// DeadSince: when a push service rejected the token, which was cleared.
+	DeadSince int64 `json:"deadSince,omitempty"`
+	// NotifOffSince: since when the app has reported notifications off.
+	NotifOffSince int64 `json:"notifOffSince,omitempty"`
+	// Checks: the app ignores check pushes quietly, so it can get real
+	// ones (older Android apps would show one; theirs is a dry run).
+	Checks bool `json:"checks,omitempty"`
+
+	// NotificationsOn is what the app reported with this registration;
+	// nil: it didn't say. PutDevice turns it into NotifOffSince.
+	NotificationsOn *bool `json:"-"`
 }
 
 // CanPush says whether a push can be sent to the device.
@@ -192,22 +207,25 @@ func (r *Registry) PutDevice(ctx context.Context, did string, d Device) error {
 	if err := r.migrateLegacyTarget(ctx, did); err != nil {
 		return err
 	}
+	// What the stored device already knows (its name, when it was added,
+	// its sweep fields) is merged in the script, from the record as it is
+	// then: a report or a push recorded meanwhile isn't lost. A new
+	// registration means the app is there: no rejected token stands.
 	now := time.Now().Unix()
-	if old, err := r.rawDevice(ctx, did, d.ID); err == nil && old != nil {
-		if d.Name == "" {
-			d.Name = old.Name
+	d.AddedAt, d.LastSeen = now, now
+	d.PushedAt, d.DeadSince, d.NotifOffSince = 0, 0, 0
+	report := ""
+	if d.NotificationsOn != nil {
+		report = "0"
+		if *d.NotificationsOn {
+			report = "1"
 		}
-		d.AddedAt = old.AddedAt
 	}
-	if d.AddedAt == 0 {
-		d.AddedAt = now
-	}
-	d.LastSeen = now
 	data, err := json.Marshal(d)
 	if err != nil {
 		return err
 	}
-	removed, err := putDeviceScript.Run(ctx, r.rdb, []string{devicesKey(did)}, d.ID, string(data), d.Token, MaxDevices).StringSlice()
+	removed, err := putDeviceScript.Run(ctx, r.rdb, []string{devicesKey(did)}, d.ID, string(data), d.Token, MaxDevices, report, now).StringSlice()
 	if err != nil && err != redis.Nil {
 		return err
 	}
@@ -224,18 +242,21 @@ func (r *Registry) PutDevice(ctx context.Context, did string, d Device) error {
 	return err
 }
 
-// KEYS: devices. ARGV: id, device JSON, token, max.
+// KEYS: devices. ARGV: id, device JSON, token, max, notifications report
+// ("1" on, "0" off, "" not said), now.
 // Returns the tokens of devices it removed.
 var putDeviceScript = redis.NewScript(`
 local all = redis.call('HGETALL', KEYS[1])
 local removed = {}
 local count = 0
 local exists = false
+local old = nil
 local oldestId, oldestSeen = nil, nil
 for i = 1, #all, 2 do
 	local id, d = all[i], cjson.decode(all[i+1])
 	if id == ARGV[1] then
 		exists = true
+		old = d
 		if d.token and d.token ~= ARGV[3] then table.insert(removed, d.token) end
 	elseif ARGV[3] ~= '' and d.token == ARGV[3] then
 		redis.call('HDEL', KEYS[1], id)
@@ -250,7 +271,19 @@ if not exists and count >= tonumber(ARGV[4]) and oldestId then
 	if d.token then table.insert(removed, d.token) end
 	redis.call('HDEL', KEYS[1], oldestId)
 end
-redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+local new = cjson.decode(ARGV[2])
+if old then
+	new.addedAt = old.addedAt or new.addedAt
+	if new.name == nil or new.name == '' then new.name = old.name end
+	if old.token == new.token then new.pushedAt = old.pushedAt end
+	new.notifOffSince = old.notifOffSince
+end
+if ARGV[5] == '1' then
+	new.notifOffSince = nil
+elseif ARGV[5] == '0' and (tonumber(new.notifOffSince) or 0) == 0 then
+	new.notifOffSince = tonumber(ARGV[6])
+end
+redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(new))
 return removed
 `)
 
@@ -356,3 +389,62 @@ return 1
 // SessionsKey is the set of an account's session tokens (see the oauth
 // session store), so signing out can tell whether it was the last one.
 func SessionsKey(did string) string { return "did_sessions:" + did }
+
+// MarkPushed records that a push service accepted a push to token, on each
+// account's device holding it. At most once an hour per device, so busy
+// accounts don't rewrite their devices on every push.
+func (r *Registry) MarkPushed(ctx context.Context, token string) error {
+	if token == "" {
+		return nil
+	}
+	dids, err := r.rdb.SMembers(ctx, tokenKey(token)).Result()
+	if err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	for _, did := range dids {
+		if err := markPushedScript.Run(ctx, r.rdb, []string{devicesKey(did)}, token, now, now-3600).Err(); err != nil && err != redis.Nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// KEYS: devices. ARGV: token, now, stale-before.
+var markPushedScript = redis.NewScript(`
+local all = redis.call('HGETALL', KEYS[1])
+for i = 1, #all, 2 do
+	local d = cjson.decode(all[i+1])
+	if d.token == ARGV[1] and (tonumber(d.pushedAt) or 0) < tonumber(ARGV[3]) then
+		d.pushedAt = tonumber(ARGV[2])
+		redis.call('HSET', KEYS[1], all[i], cjson.encode(d))
+	end
+end
+return 0
+`)
+
+// SetNotifications records whether the device lets Courier show
+// notifications, without touching its token: the notifications-off clock
+// starts at the first "off" and stops at "on". False if there's no such
+// device.
+func (r *Registry) SetNotifications(ctx context.Context, did, id string, on bool) (bool, error) {
+	flag := 0
+	if on {
+		flag = 1
+	}
+	return setNotifsScript.Run(ctx, r.rdb, []string{devicesKey(did)}, id, flag, time.Now().Unix()).Bool()
+}
+
+// KEYS: devices. ARGV: id, on (1/0), now.
+var setNotifsScript = redis.NewScript(`
+local v = redis.call('HGET', KEYS[1], ARGV[1])
+if not v then return 0 end
+local d = cjson.decode(v)
+if ARGV[2] == '1' then
+	d.notifOffSince = nil
+elseif (tonumber(d.notifOffSince) or 0) == 0 then
+	d.notifOffSince = tonumber(ARGV[3])
+end
+redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(d))
+return 1
+`)

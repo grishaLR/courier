@@ -97,6 +97,8 @@ Push delivery is optional. Without APNs/FCM credentials the server still runs an
 | `SLINGSHOT_URL` | `https://slingshot.microcosm.blue` | Record and identity cache; `off` to skip |
 | `CONSTELLATION_URL` | `https://constellation.microcosm.blue` | Backlinks for catch-up and counts; `off` to skip |
 | `GRANT_KEY` | — | Encrypts Bluesky notification grants; without it, Bluesky's own notifications aren't read |
+| `SWEEP_ENABLED` | — | `1` lets the daily stale-account sweep sign out dead devices and delete abandoned accounts; otherwise it only reports |
+| `ADMIN_DIDS` | — | Comma-separated accounts that get a push when the sweep's list changes |
 | `CATALOG_PATH` | `web/public/app_catalog.json` | App catalog file to seed from |
 | `APNS_KEY_PATH` / `APNS_KEY_DATA` | — | APNs `.p8` key, as a file path or inline |
 | `APNS_KEY_ID`, `APNS_TEAM_ID` | — | APNs key identifiers |

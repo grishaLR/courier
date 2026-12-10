@@ -230,6 +230,15 @@ func (d *Dispatcher) sendWebPush(notif *Notification) *Result {
 	}
 
 	payload, err := webPushPayload(notif)
+	urgency := webpush.UrgencyHigh
+	if notif.Check {
+		if !notif.CheckDelivers {
+			// No dry run here, and an older app would show it.
+			return &Result{Token: notif.Token, Err: fmt.Errorf("webpush: check push needs an app that ignores it")}
+		}
+		payload, err = json.Marshal(map[string]string{DataCheck: "1"})
+		urgency = webpush.UrgencyLow
+	}
 	if err != nil {
 		return &Result{Token: notif.Token, Err: err}
 	}
@@ -245,7 +254,7 @@ func (d *Dispatcher) sendWebPush(notif *Notification) *Result {
 		VAPIDPublicKey:  d.webPush.VAPIDPublicKey,
 		VAPIDPrivateKey: d.webPush.VAPIDPrivateKey,
 		TTL:             24 * 60 * 60,
-		Urgency:         webpush.UrgencyHigh,
+		Urgency:         urgency,
 		Topic:           notif.Data[DataGroup],
 	})
 	if err != nil {

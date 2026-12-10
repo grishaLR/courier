@@ -317,7 +317,7 @@ func (r *Registry) RemoveByToken(ctx context.Context, token string) error {
 		dids = append(dids, legacy)
 	}
 	for _, did := range dids {
-		if err := r.RemoveTokenFor(ctx, token, did); err != nil {
+		if err := r.removeToken(ctx, token, did, true); err != nil {
 			return err
 		}
 	}
@@ -329,16 +329,31 @@ func (r *Registry) RemoveByToken(ctx context.Context, token string) error {
 // devices holding it stay listed, unable to get pushes, so a device keeps
 // its name and its session until it signs out or gets a new token.
 func (r *Registry) RemoveTokenFor(ctx context.Context, token, did string) error {
+	return r.removeToken(ctx, token, did, false)
+}
+
+// removeToken clears token from did's devices. rejected: a push service
+// said it's dead (the sweep counts its week from then); otherwise it's a
+// release, which says nothing about the app.
+func (r *Registry) removeToken(ctx context.Context, token, did string, rejected bool) error {
 	if token == "" || did == "" {
 		return nil
 	}
 	log.Printf("cleared token for %s (%s…)", did, tokenPrefix(token))
 	// The token is checked and removed in one script, so a fresh
 	// registration with a new token can't be lost between the two.
-	return removeTokenScript.Run(ctx, r.rdb, []string{userKey(did), devicesKey(did), tokenKey(token), legacyTokenKey(token)}, token, did).Err()
+	return removeTokenScript.Run(ctx, r.rdb, []string{userKey(did), devicesKey(did), tokenKey(token), legacyTokenKey(token)}, token, did, deadStamp(rejected)).Err()
 }
 
-// KEYS: user, devices, token index, legacy token index. ARGV: token, did.
+func deadStamp(rejected bool) int64 {
+	if rejected {
+		return time.Now().Unix()
+	}
+	return 0
+}
+
+// KEYS: user, devices, token index, legacy token index. ARGV: token, did,
+// rejected-at (0: a release, not a rejection).
 var removeTokenScript = redis.NewScript(`
 if redis.call('HGET', KEYS[1], 'deviceToken') == ARGV[1] then
 	redis.call('HDEL', KEYS[1], 'deviceToken', 'platform', 'pushP256dh', 'pushAuth')
@@ -350,6 +365,7 @@ for i = 1, #all, 2 do
 		d.token = ''
 		d.p256dh = nil
 		d.auth = nil
+		if tonumber(ARGV[3]) > 0 then d.deadSince = tonumber(ARGV[3]) end
 		redis.call('HSET', KEYS[2], all[i], cjson.encode(d))
 	end
 end

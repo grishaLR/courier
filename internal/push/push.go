@@ -25,13 +25,27 @@ type Notification struct {
 	// WebPushKeys are required when Platform is "unifiedpush".
 	WebPushKeys *WebPushKeys
 	Category    string // notification category for iOS / channel for Android
+	// Check makes a check push: nothing is shown; it only finds out
+	// whether the token still works (the push service answers at once).
+	// iOS gets a background push. Android gets a quiet data push when
+	// CheckDelivers (the app ignores it, after re-reporting its settings),
+	// else FCM only validates it (a dry run) and nothing reaches the
+	// phone: older apps would show it.
+	Check         bool
+	CheckDelivers bool
 }
+
+// DataCheck marks a check push for the apps.
+const DataCheck = "check"
 
 type Result struct {
 	Token    string
 	Success  bool
 	BadToken bool
-	Err      error
+	// ValidatedOnly: a check push FCM validated without delivering (a dry
+	// run). Not proof the app is still installed, so not a Success.
+	ValidatedOnly bool
+	Err           error
 }
 
 type APNsConfig struct {
@@ -209,6 +223,16 @@ func (d *Dispatcher) sendAPNs(notif *Notification) *Result {
 	if d.apnsClient == nil {
 		return &Result{Token: notif.Token, Err: fmt.Errorf("APNs not configured")}
 	}
+	if notif.Check {
+		// Background, low priority, no alert: shown by no app version.
+		return d.pushAPNs(notif, &apns2.Notification{
+			DeviceToken: notif.Token,
+			Topic:       d.bundleID,
+			Payload:     payload.NewPayload().ContentAvailable().Custom(DataCheck, "1"),
+			PushType:    apns2.PushTypeBackground,
+			Priority:    apns2.PriorityLow,
+		})
+	}
 
 	p := payload.NewPayload().
 		AlertTitle(notif.Title).
@@ -236,7 +260,12 @@ func (d *Dispatcher) sendAPNs(notif *Notification) *Result {
 		Payload:     p,
 		CollapseID:  notif.Data[DataGroup],
 	}
+	return d.pushAPNs(notif, n)
+}
 
+// pushAPNs sends n, trying the other APNs host once for a token this one
+// doesn't know.
+func (d *Dispatcher) pushAPNs(notif *Notification, n *apns2.Notification) *Result {
 	client, other := d.apnsClient, d.apnsOther
 	_, moved := d.apnsMoved.Load(notif.Token)
 	if moved {
@@ -292,6 +321,30 @@ func androidChannelID(category string) string {
 func (d *Dispatcher) sendFCM(notif *Notification) *Result {
 	if d.fcmClient == nil {
 		return &Result{Token: notif.Token, Err: fmt.Errorf("FCM not configured")}
+	}
+
+	if notif.Check {
+		msg := &messaging.Message{
+			Token:   notif.Token,
+			Data:    map[string]string{DataCheck: "1"},
+			Android: &messaging.AndroidConfig{Priority: "normal"},
+		}
+		var err error
+		if notif.CheckDelivers {
+			_, err = d.fcmClient.Send(context.Background(), msg)
+		} else {
+			_, err = d.fcmClient.SendDryRun(context.Background(), msg)
+		}
+		if err != nil {
+			// Only "unregistered" means the app is gone: InvalidArgument
+			// can be the message's fault, and would mark every device
+			// checked that day as dead.
+			return &Result{Token: notif.Token, BadToken: messaging.IsUnregistered(err), Err: err}
+		}
+		if !notif.CheckDelivers {
+			return &Result{Token: notif.Token, ValidatedOnly: true}
+		}
+		return &Result{Token: notif.Token, Success: true}
 	}
 
 	data := make(map[string]string, len(notif.Data)+2)
