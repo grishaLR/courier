@@ -217,7 +217,6 @@ func (r *Registry) PutDevice(ctx context.Context, did string, d Device) error {
 			d.Name = old.Name
 		}
 		d.AddedAt = old.AddedAt
-		d.Checks = d.Checks || old.Checks
 		if d.Token == old.Token {
 			d.PushedAt = old.PushedAt
 		}

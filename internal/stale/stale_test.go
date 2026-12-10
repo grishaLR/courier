@@ -11,8 +11,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// now is the real time: the registry stamps dead tokens with it.
-var now = time.Now().Truncate(time.Second)
+var now = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
 const day = 24 * time.Hour
 
@@ -21,8 +20,9 @@ type fixture struct {
 	rdb      *redis.Client
 	reg      *registry.Registry
 	s        *Sweeper
-	web      map[string]bool // did -> has a web session
-	dead     map[string]bool // tokens the push service rejects
+	web      map[string]bool   // did -> has a web session
+	app      map[string]string // did -> an app session's hash
+	dead     map[string]bool   // tokens the push service rejects
 	checked  []string
 	ended    []string
 	deleted  []string
@@ -32,33 +32,32 @@ type fixture struct {
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
-	f := &fixture{t: t, rdb: rdb, reg: registry.New(rdb), web: map[string]bool{}, dead: map[string]bool{}}
-	ctx := context.Background()
+	f := &fixture{t: t, rdb: rdb, reg: registry.New(rdb), web: map[string]bool{}, app: map[string]string{}, dead: map[string]bool{}}
 	f.s = &Sweeper{
-		Reg: f.reg,
-		RDB: rdb,
-		DIDs: func() []string {
-			d, _ := f.reg.GetWatchedDIDs(ctx)
-			return d
-		},
+		Reg:  f.reg,
+		RDB:  rdb,
+		DIDs: f.reg.GetWatchedDIDs,
 		Live: func(_ context.Context, did string) (map[string]bool, error) {
+			live := map[string]bool{}
 			if f.web[did] {
-				return map[string]bool{"web-hash": true}, nil
+				live["web-hash"] = true
 			}
-			return map[string]bool{}, nil
+			if h := f.app[did]; h != "" {
+				live[h] = false
+			}
+			return live, nil
 		},
 		EndSession: func(_ context.Context, _, hash string) (bool, error) {
 			f.ended = append(f.ended, hash)
 			return true, nil
 		},
 		OnDelete: func(did string) { f.deleted = append(f.deleted, did) },
-		Check: func(ctx context.Context, _ string, d registry.Device) {
+		Check: func(_ context.Context, _ string, d registry.Device) CheckResult {
 			f.checked = append(f.checked, d.ID)
 			if f.dead[d.Token] {
-				f.reg.RemoveByToken(ctx, d.Token)
-			} else {
-				f.reg.MarkPushed(ctx, d.Token)
+				return CheckDead
 			}
+			return CheckAccepted
 		},
 		Notify: func(s string) { f.notified = append(f.notified, s) },
 		Now:    func() time.Time { return now },
@@ -144,8 +143,25 @@ func TestCheckFindsDeadToken(t *testing.T) {
 		t.Fatalf("entries: %+v", rep.Entries)
 	}
 	e := rep.Entries[0]
-	if e.Device != "old" || e.Since < now.Unix() || e.On-e.Since != int64(DeadAfter/time.Second) {
+	if e.Device != "old" || e.Since != now.Unix() || e.On-e.Since != int64(DeadAfter/time.Second) {
 		t.Fatalf("entry: %+v", e)
+	}
+	// A dry run stores nothing: the token is still there.
+	for _, d := range f.devices("did:a") {
+		if d.ID == "old" && (d.Token != "old-tok" || d.DeadSince != 0) {
+			t.Fatalf("dry run cleared the token: %+v", d)
+		}
+	}
+	// Switched on, the answer is kept.
+	f.s.Enabled = true
+	f.run()
+	for _, d := range f.devices("did:a") {
+		if d.ID == "old" && (d.Token != "" || d.DeadSince == 0) {
+			t.Fatalf("not cleared: %+v", d)
+		}
+		if d.ID == "busy" && d.PushedAt == 0 {
+			t.Fatalf("busy: %+v", d)
+		}
 	}
 	// busy keeps the account: nothing to delete.
 }
@@ -224,5 +240,58 @@ func TestNotificationsOffIsScheduled(t *testing.T) {
 	}
 	if Summary(rep) != "Dry run: would sign out 0 device(s), delete 0 account(s); 2 more scheduled" {
 		t.Fatalf("summary: %q", Summary(rep))
+	}
+}
+
+// Someone signed in on the app who hasn't registered a device yet keeps
+// the account; so does a device with no token that was never rejected,
+// while its session lives.
+func TestSignedInKeepsAccount(t *testing.T) {
+	f := setup(t)
+	f.s.Enabled = true
+	f.account("did:new", "new.test")
+	f.app["did:new"] = "fresh-session"
+	f.account("did:up", "up.test", registry.Device{ID: "pixel", Platform: "unifiedpush", Session: "up-s", LastSeen: ago(30 * day)})
+	f.app["did:up"] = "up-s"
+	rep := f.run()
+	if len(rep.Entries) != 0 || len(f.deleted) != 0 {
+		t.Fatalf("report: %+v, deleted %v", rep.Entries, f.deleted)
+	}
+	// Its session gone, the tokenless device goes, and the account with it.
+	delete(f.app, "did:up")
+	f.run()
+	if len(f.deleted) != 1 || f.deleted[0] != "did:up" {
+		t.Fatalf("deleted: %v", f.deleted)
+	}
+}
+
+// A device that registered with notifications off and no token yet gets
+// the 14 days, not the 7 for a rejected token.
+func TestNoTokenWithNotificationsOff(t *testing.T) {
+	f := setup(t)
+	f.account("did:a", "a.test", registry.Device{ID: "phone", Platform: "android", Session: "s", NotifOffSince: ago(day)})
+	f.app["did:a"] = "s"
+	rep := f.run()
+	if len(rep.Entries) == 0 || rep.Entries[0].On != ago(day)+int64(NotifOffAfter/time.Second) {
+		t.Fatalf("entries: %+v", rep.Entries)
+	}
+}
+
+// No push service: nothing is sent, so nothing is counted.
+func TestUnsentChecksArentCounted(t *testing.T) {
+	f := setup(t)
+	f.s.Check = func(context.Context, string, registry.Device) CheckResult { return CheckNotSent }
+	f.account("did:a", "a.test", registry.Device{ID: "p", Token: "t", Platform: "ios"})
+	if rep := f.run(); rep.Checked != 0 {
+		t.Fatalf("checked %d", rep.Checked)
+	}
+}
+
+// A failed read of the accounts is an error, not an empty run.
+func TestAccountListError(t *testing.T) {
+	f := setup(t)
+	f.s.DIDs = func(context.Context) ([]string, error) { return nil, context.DeadlineExceeded }
+	if _, err := f.s.Run(context.Background()); err == nil {
+		t.Fatal("no error")
 	}
 }

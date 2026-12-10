@@ -42,7 +42,10 @@ type Result struct {
 	Token    string
 	Success  bool
 	BadToken bool
-	Err      error
+	// ValidatedOnly: a check push FCM validated without delivering (a dry
+	// run). Not proof the app is still installed, so not a Success.
+	ValidatedOnly bool
+	Err           error
 }
 
 type APNsConfig struct {
@@ -333,8 +336,13 @@ func (d *Dispatcher) sendFCM(notif *Notification) *Result {
 			_, err = d.fcmClient.SendDryRun(context.Background(), msg)
 		}
 		if err != nil {
-			bad := messaging.IsUnregistered(err) || messaging.IsInvalidArgument(err)
-			return &Result{Token: notif.Token, BadToken: bad, Err: err}
+			// Only "unregistered" means the app is gone: InvalidArgument
+			// can be the message's fault, and would mark every device
+			// checked that day as dead.
+			return &Result{Token: notif.Token, BadToken: messaging.IsUnregistered(err), Err: err}
+		}
+		if !notif.CheckDelivers {
+			return &Result{Token: notif.Token, ValidatedOnly: true}
 		}
 		return &Result{Token: notif.Token, Success: true}
 	}

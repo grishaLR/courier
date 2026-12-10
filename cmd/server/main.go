@@ -246,6 +246,31 @@ func main() {
 		log.Printf("subscriptions: rebuild error: %v", err)
 	}
 
+	// markPushed records an accepted push for the sweep, off the delivery
+	// path: queued, and at most once an hour per token (the registry
+	// keeps the same pace).
+	pushedTokens := make(chan string, 256)
+	var lastMarked sync.Map // token -> time.Time
+	markPushed := func(token string) {
+		if t, ok := lastMarked.Load(token); ok && time.Since(t.(time.Time)) < time.Hour {
+			return
+		}
+		lastMarked.Store(token, time.Now())
+		select {
+		case pushedTokens <- token:
+		default: // busy: the next push records it
+			lastMarked.Delete(token)
+		}
+	}
+	go func() {
+		for token := range pushedTokens {
+			if err := reg.MarkPushed(context.Background(), token); err != nil {
+				log.Printf("push: marking %s… pushed: %v", push.TokenPrefix(token), err)
+				lastMarked.Delete(token)
+			}
+		}
+	}()
+
 	// sendPush delivers an enriched notification to the user's device, if they
 	// have a push target. Shared by the firehose, blog and inbound paths.
 	// dispatch sends one push and queues the device token for cleanup if
@@ -259,9 +284,7 @@ func main() {
 				log.Printf("✅ push: sent to %s…", push.TokenPrefix(token))
 			}
 			if result.Success {
-				if err := reg.MarkPushed(context.Background(), token); err != nil {
-					log.Printf("push: marking %s… pushed: %v", push.TokenPrefix(token), err)
-				}
+				markPushed(token)
 			}
 			if result.BadToken {
 				select {
@@ -1429,21 +1452,15 @@ func main() {
 	// ADMIN_DIDS (comma-separated) get a push when its list changes.
 	adminDIDs := strings.FieldsFunc(env("ADMIN_DIDS", ""), func(r rune) bool { return r == ',' || r == ' ' })
 	sweeper := &stalesweep.Sweeper{
-		Reg: reg,
-		RDB: rdb,
-		DIDs: func() []string {
-			dids, err := reg.GetWatchedDIDs(ctx)
-			if err != nil {
-				log.Printf("sweep: listing accounts: %v", err)
-			}
-			return dids
-		},
+		Reg:        reg,
+		RDB:        rdb,
+		DIDs:       reg.GetWatchedDIDs,
 		Live:       oauthSessions.Live,
 		EndSession: oauthSessions.EndSessionHash,
 		OnDelete:   onUnregister,
-		Check: func(ctx context.Context, did string, d registry.Device) {
+		Check: func(ctx context.Context, did string, d registry.Device) stalesweep.CheckResult {
 			if dispatcher == nil {
-				return
+				return stalesweep.CheckNotSent
 			}
 			res := dispatcher.Send(&push.Notification{
 				Token: d.Token, Platform: d.Platform, WebPushKeys: webPushKeys(d),
@@ -1451,13 +1468,14 @@ func main() {
 			})
 			switch {
 			case res.BadToken:
-				if err := reg.RemoveByToken(ctx, d.Token); err != nil {
-					log.Printf("sweep: clearing dead token: %v", err)
-				}
+				return stalesweep.CheckDead
 			case res.Success:
-				reg.MarkPushed(ctx, d.Token)
-			case res.Err != nil:
+				return stalesweep.CheckAccepted
+			case res.ValidatedOnly:
+				return stalesweep.CheckUnknown
+			default:
 				log.Printf("sweep: check of %s's %s: %v", did, d.ID, res.Err)
+				return stalesweep.CheckFailed
 			}
 		},
 		Notify: func(summary string) {

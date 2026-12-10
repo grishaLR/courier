@@ -7,10 +7,14 @@
 //     is signed out after DeadAfter. Tokens that haven't had a push
 //     accepted lately get a check push, which shows nothing, to find out;
 //   - notifications turned off on the device for NotifOffAfter;
-//   - an account with no device left and no web session is deleted, by the
-//     same rule as signing out of the last device.
+//   - a device with no token that was never rejected (it never had one) is
+//     signed out once its session has ended too;
+//   - an account with no device left and no one signed in is deleted.
 //
-// Until Enabled, it only reports what it would do.
+// Until Enabled, it only reports what it would do, and changes nothing:
+// check pushes are still sent, so the report can say which tokens are
+// dead, but their answers aren't stored. (Pushes Courier sends anyway still
+// clear rejected tokens, as they always have.)
 package stale
 
 import (
@@ -47,7 +51,7 @@ type Sweeper struct {
 	Reg *registry.Registry
 	RDB *redis.Client
 	// DIDs lists the registered accounts.
-	DIDs func() []string
+	DIDs func(ctx context.Context) ([]string, error)
 	// Live returns the account's unexpired sessions by SessionHash, true
 	// for web ones (oauth.SessionStore.Live).
 	Live func(ctx context.Context, did string) (map[string]bool, error)
@@ -55,15 +59,32 @@ type Sweeper struct {
 	EndSession func(ctx context.Context, did, hash string) (bool, error)
 	// OnDelete runs after an account is deleted (stop watching it).
 	OnDelete func(did string)
-	// Check sends a check push to the device and waits for the push
-	// service's answer, recording it (a dead token is cleared).
-	Check func(ctx context.Context, did string, d registry.Device)
+	// Check sends a check push to the device and returns the push
+	// service's answer. It stores nothing: the sweep does, when Enabled.
+	Check func(ctx context.Context, did string, d registry.Device) CheckResult
 	// Notify tells the admins what changed (a push to them).
 	Notify func(summary string)
 	// Enabled: act. Otherwise only report.
 	Enabled bool
 	Now     func() time.Time
 }
+
+// CheckResult is what the push service said about a check push.
+type CheckResult int
+
+const (
+	// CheckNotSent: nothing was sent (no push service set up).
+	CheckNotSent CheckResult = iota
+	// CheckAccepted: delivered, so the token works.
+	CheckAccepted
+	// CheckUnknown: validated without delivering (an FCM dry run), which
+	// doesn't prove the app is still installed.
+	CheckUnknown
+	// CheckDead: rejected as unregistered: the app is gone.
+	CheckDead
+	// CheckFailed: an error that says nothing about the token.
+	CheckFailed
+)
 
 // Entry is one thing the sweep does, or would do.
 type Entry struct {
@@ -116,7 +137,11 @@ func (s *Sweeper) now() time.Time {
 func (s *Sweeper) Run(ctx context.Context) (*Report, error) {
 	now := s.now()
 	rep := &Report{At: now.Unix(), DryRun: !s.Enabled, Entries: []Entry{}}
-	for _, did := range s.DIDs() {
+	dids, err := s.DIDs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing accounts: %w", err)
+	}
+	for _, did := range dids {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -134,50 +159,61 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 	if err != nil {
 		return err
 	}
-	// Tokens not heard from lately get a check first; its answer (a dead
-	// token is cleared) is in the devices read again below.
-	checked := false
-	for _, d := range devs {
+	live, err := s.Live(ctx, did)
+	if err != nil {
+		return err // not knowing who's signed in, leave the account be
+	}
+
+	// Tokens not heard from lately get a check first. Its answer goes into
+	// this run's view of the device; it's stored only when Enabled.
+	for i, d := range devs {
 		if d.Token == "" || time.Unix(d.PushedAt, 0).After(now.Add(-CheckAfter)) {
 			continue
 		}
 		if d.Platform == "unifiedpush" && !d.Checks {
 			continue // no dry run, and an older app would show it
 		}
-		s.Check(ctx, did, d)
-		rep.Checked++
-		checked = true
-	}
-	if checked {
-		if devs, err = s.Reg.Devices(ctx, did); err != nil {
-			return err
+		res := s.Check(ctx, did, d)
+		if res == CheckNotSent {
+			continue
 		}
-	}
-	// Not knowing who's signed in on the web, leave the account be.
-	live, err := s.Live(ctx, did)
-	if err != nil {
-		return err
-	}
-	web := false
-	for _, isWeb := range live {
-		web = web || isWeb
+		rep.Checked++
+		switch res {
+		case CheckAccepted:
+			if s.Enabled {
+				if err := s.Reg.MarkPushed(ctx, d.Token); err != nil {
+					log.Printf("sweep: marking %s's %s pushed: %v", did, d.ID, err)
+				}
+			}
+		case CheckDead:
+			if s.Enabled {
+				if err := s.Reg.RemoveByToken(ctx, d.Token); err != nil {
+					log.Printf("sweep: clearing %s's dead token: %v", did, err)
+				}
+			}
+			devs[i].Token, devs[i].DeadSince = "", now.Unix()
+		}
 	}
 
 	handle := ""
 	if u, err := s.Reg.GetUser(ctx, did); err == nil && u.Handle != did {
 		handle = u.Handle
 	}
-	var lastGone int64 // when the last device goes; 0: one stays
+	var lastGone int64 // when the last device goes
 	allGo := true
+	going := map[string]bool{} // sessions of devices on their way out
 	var due []registry.Device
 	for _, d := range devs {
-		e, ok := deviceEntry(d, now)
+		e, ok := deviceEntry(d, now, live)
 		if !ok {
 			allGo = false
 			continue
 		}
 		e.DID, e.Handle = did, handle
 		rep.Entries = append(rep.Entries, e)
+		if d.Session != "" {
+			going[d.Session] = true
+		}
 		if e.On > lastGone {
 			lastGone = e.On
 		}
@@ -185,15 +221,22 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 			due = append(due, d)
 		}
 	}
-	deleteAccount := allGo && !web
+	// Anyone still signed in keeps the account: on the web, or in an app
+	// that hasn't registered a device yet. Sessions of devices being
+	// signed out don't count; they end with them.
+	signedIn := false
+	for hash := range live {
+		signedIn = signedIn || !going[hash]
+	}
+	deleteAccount := allGo && !signedIn
 	if deleteAccount {
 		on := lastGone
 		if on == 0 {
 			on = now.Unix() // no devices at all
 		}
-		reason := "no device left, not signed in on the web"
+		reason := "no device left, no one signed in"
 		if len(devs) == 0 {
-			reason = "no device, not signed in on the web"
+			reason = "no device, no one signed in"
 		}
 		rep.Entries = append(rep.Entries, Entry{DID: did, Handle: handle, Action: "delete account", Reason: reason, Since: on, On: on})
 	}
@@ -226,20 +269,25 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 	return nil
 }
 
-// deviceEntry says whether the device is on its way out, and when.
-func deviceEntry(d registry.Device, now time.Time) (Entry, bool) {
+// deviceEntry says whether the device is on its way out, and when. live
+// is the account's sessions by hash.
+func deviceEntry(d registry.Device, now time.Time, live map[string]bool) (Entry, bool) {
 	e := Entry{Device: d.ID, Name: d.Name, Platform: d.Platform, Action: "sign out device"}
 	switch {
-	case d.Token == "":
-		since := d.DeadSince
-		if since == 0 {
-			since = d.LastSeen // cleared before dead times were kept
-		}
-		e.Reason = "no working push token"
-		e.Since, e.On = since, time.Unix(since, 0).Add(DeadAfter).Unix()
+	case d.Token == "" && d.DeadSince > 0:
+		e.Reason = "push token rejected"
+		e.Since, e.On = d.DeadSince, time.Unix(d.DeadSince, 0).Add(DeadAfter).Unix()
 	case d.NotifOffSince > 0:
 		e.Reason = "notifications turned off"
 		e.Since, e.On = d.NotifOffSince, time.Unix(d.NotifOffSince, 0).Add(NotifOffAfter).Unix()
+	case d.Token == "":
+		// Never had a token (no push service set up yet), or lost it
+		// before rejections were dated: kept while still signed in.
+		if _, signedIn := live[d.Session]; d.Session != "" && signedIn {
+			return e, false
+		}
+		e.Reason = "no push token, no longer signed in"
+		e.Since, e.On = d.LastSeen, now.Unix()
 	default:
 		return e, false
 	}
@@ -331,7 +379,9 @@ func (s *Sweeper) RunDaily(ctx context.Context) {
 		day := fmt.Sprintf("sweep:run:%s:%v", s.now().UTC().Format("2006-01-02"), s.Enabled)
 		if ok, err := s.RDB.SetNX(ctx, day, "1", 48*time.Hour).Result(); err == nil && ok {
 			if _, err := s.Run(ctx); err != nil {
+				// Not done: free the day for the next try (an hour on).
 				log.Printf("sweep: %v", err)
+				s.RDB.Del(context.Background(), day)
 			}
 		}
 		timer.Reset(time.Hour)

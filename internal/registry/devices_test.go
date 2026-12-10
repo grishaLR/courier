@@ -266,8 +266,10 @@ func TestSweepFields(t *testing.T) {
 	r.rdb.HSet(ctx, "devices:did:plc:a", "phone", data)
 	put(t, r, "did:plc:a", Device{ID: "phone", Token: "tok", Platform: "ios", NotificationsOn: &off})
 	put(t, r, "did:plc:a", Device{ID: "phone", Token: "tok", Platform: "ios"})
-	if d := device(); d.NotifOffSince != first-100 || !d.Checks {
-		t.Fatalf("clock restarted: %+v", d)
+	// The checks flag is the latest registration's: a downgraded app
+	// doesn't keep it.
+	if d := device(); d.NotifOffSince != first-100 || d.Checks {
+		t.Fatalf("clock restarted, or checks kept: %+v", d)
 	}
 	put(t, r, "did:plc:a", Device{ID: "phone", Token: "tok", Platform: "ios", NotificationsOn: &on})
 	if device().NotifOffSince != 0 {
