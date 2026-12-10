@@ -54,8 +54,8 @@ struct AccountMenu: View {
             }
         } message: {
             Text(authManager.accounts.count > 1
-                 ? "You'll stop getting notifications for this account. Your other accounts stay signed in."
-                 : "You'll stop getting notifications.")
+                 ? "This device stops getting notifications for this account. Your other accounts stay signed in."
+                 : "This device stops getting notifications. Other devices you're signed in on keep theirs.")
         }
     }
 }

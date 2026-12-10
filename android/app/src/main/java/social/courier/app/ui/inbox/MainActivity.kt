@@ -54,6 +54,7 @@ import social.courier.app.CourierApplication
 import social.courier.app.api.ApiClient
 import social.courier.app.api.BlogPrefRequest
 import social.courier.app.api.BlogSub
+import social.courier.app.api.DeviceInfo
 import social.courier.app.api.ConnectableApp
 import social.courier.app.api.CatchupWindow
 import social.courier.app.api.HydrateBatchRequest
@@ -202,8 +203,8 @@ class MainActivity : ComponentActivity() {
                 text = {
                     Text(
                         if (authManager.accounts.size > 1)
-                            "You'll stop getting notifications for this account. Your other accounts stay signed in."
-                        else "You'll stop getting notifications."
+                            "This device stops getting notifications for this account. Your other accounts stay signed in."
+                        else "This device stops getting notifications. Other devices you're signed in on keep theirs."
                     )
                 },
                 confirmButton = {
@@ -1282,7 +1283,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** The sections of Preferences. Only one is open at a time. */
-    enum class PrefSection { Appearance, Delivery, Connected, Blogs, Threads, YourApps, Discover }
+    enum class PrefSection { Appearance, Delivery, Devices, Connected, Blogs, Threads, YourApps, Discover }
 
     @Composable
     fun PreferencesContent(padding: PaddingValues, onShowStatus: () -> Unit) {
@@ -1300,6 +1301,10 @@ class MainActivity : ComponentActivity() {
         var appEdits by remember { mutableStateOf(0) }
         val follows by ThreadFollows.follows.collectAsState()
         val maxFollows by ThreadFollows.max.collectAsState()
+        var devices by remember { mutableStateOf(listOf<DeviceInfo>()) }
+        var maxDevices by remember { mutableStateOf(10) }
+        var deviceBusy by remember { mutableStateOf(setOf<String>()) }
+        var removing by remember { mutableStateOf<DeviceInfo?>(null) }
 
         val scope = rememberCoroutineScope()
 
@@ -1326,6 +1331,10 @@ class MainActivity : ComponentActivity() {
             }
             blogSubs = subs
             ThreadFollows.load(authManager.sessionToken)
+            runCatching { ApiClient.api.listDevices(bearer) }.onSuccess {
+                devices = it.devices
+                maxDevices = it.max
+            }
 
             isLoading = false
         }
@@ -1351,6 +1360,30 @@ class MainActivity : ComponentActivity() {
 
         fun toggle(section: PrefSection) {
             open = if (open == section) null else section
+        }
+
+        removing?.let { device ->
+            AlertDialog(
+                onDismissRequest = { removing = null },
+                title = { Text("Remove ${device.displayName}?") },
+                text = { Text("It stops getting notifications and is signed out of this account.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        removing = null
+                        scope.launch {
+                            deviceBusy = deviceBusy + device.id
+                            val token = authManager.sessionToken
+                            val result = runCatching { ApiClient.api.removeDevice("Bearer $token", device.id) }
+                            deviceBusy = deviceBusy - device.id
+                            val gone = result.isSuccess ||
+                                (result.exceptionOrNull() as? retrofit2.HttpException)?.code() == 404
+                            if (gone) devices = devices.filter { it.id != device.id }
+                            else Toast.makeText(this@MainActivity, "Couldn't remove it. Try again.", Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+            )
         }
 
         LazyColumn(
@@ -1393,6 +1426,42 @@ class MainActivity : ComponentActivity() {
                     }
                     if (open == PrefSection.Delivery) {
                         Box(Modifier.padding(horizontal = 8.dp)) { PushDeliverySettings() }
+                    }
+                }
+            }
+
+            item {
+                PrefCard {
+                    SectionHeader(
+                        "Your Devices", Icons.Default.Devices, Color(0xFF007AFF),
+                        open == PrefSection.Devices, count = devices.size,
+                    ) { toggle(PrefSection.Devices) }
+                    if (open == PrefSection.Devices) {
+                        devices.forEach { device ->
+                            RowDivider()
+                            DeviceRow(
+                                device,
+                                busy = device.id in deviceBusy,
+                                onTest = {
+                                    scope.launch {
+                                        deviceBusy = deviceBusy + device.id
+                                        val (_, message) = StatusMonitor.sendTest(
+                                            authManager.sessionToken, if (device.current) null else device.id,
+                                        )
+                                        deviceBusy = deviceBusy - device.id
+                                        Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                                    }
+                                },
+                                onRemove = { removing = device },
+                            )
+                        }
+                        RowDivider()
+                        Text(
+                            "Notifications go to every device you're signed in on, up to $maxDevices. Removing one signs it out.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
                     }
                 }
             }
@@ -1685,6 +1754,52 @@ class MainActivity : ComponentActivity() {
             modifier = Modifier.padding(start = start),
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
         )
+    }
+
+    @Composable
+    fun DeviceRow(device: DeviceInfo, busy: Boolean, onTest: () -> Unit, onRemove: () -> Unit) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (device.platform == "ios") Icons.Default.PhoneIphone else Icons.Default.PhoneAndroid,
+                null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(device.displayName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (device.current) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "This device",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                Text(
+                    if (device.canPush) "Active " + android.text.format.DateUtils.getRelativeTimeSpanString(
+                        device.lastSeen * 1000, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
+                    ) else "Notifications off",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (busy) {
+                CircularProgressIndicator(Modifier.size(18.dp).padding(end = 4.dp), strokeWidth = 2.dp)
+            } else {
+                if (device.canPush) TextButton(onClick = onTest) { Text("Test") }
+                if (!device.current) {
+                    IconButton(onClick = onRemove) {
+                        Icon(Icons.Default.Delete, contentDescription = "Remove ${device.displayName}")
+                    }
+                }
+            }
+        }
     }
 
     @Composable

@@ -14,14 +14,35 @@ data class RegisterRequest(
     val deviceToken: String,
     val platform: String = "android",
     val pushKeys: PushKeys? = null,
-    val preferences: Preferences? = null
+    val preferences: Preferences? = null,
+    val deviceName: String = social.courier.app.service.DeviceIdentity.name,
 )
 /** Where this device receives pushes. An empty [deviceToken] means "nowhere right now". */
 data class DeviceTokenRequest(
     val deviceToken: String,
     val platform: String,
     val pushKeys: PushKeys? = null,
+    val deviceName: String = social.courier.app.service.DeviceIdentity.name,
 )
+/** One of the account's devices, from GET /devices. */
+data class DeviceInfo(
+    val id: String,
+    val name: String? = null,
+    val platform: String,
+    val canPush: Boolean,
+    val addedAt: Long,
+    val lastSeen: Long,
+    /** The device asking: this one. */
+    val current: Boolean,
+) {
+    val displayName: String
+        get() = name?.takeIf { it.isNotBlank() } ?: when (platform) {
+            "ios" -> "iPhone or iPad"
+            "android", "unifiedpush" -> "Android"
+            else -> "Device"
+        }
+}
+data class DeviceList(val devices: List<DeviceInfo> = emptyList(), val max: Int = 10)
 /** An app that delivers notifications by pushing to Courier (e.g. Colibri). */
 data class ConnectableApp(
     val app: String,
@@ -228,6 +249,19 @@ interface CourierApi {
 
     @POST("subscriptions/blogs/refresh")
     suspend fun refreshBlogSubs(@Header("Authorization") bearer: String): List<BlogSub>
+
+    // Devices
+    /** Where this account's pushes go. */
+    @GET("devices")
+    suspend fun listDevices(@Header("Authorization") bearer: String): DeviceList
+
+    /** Stops pushes to another of the account's devices and signs it out. */
+    @DELETE("devices/{id}")
+    suspend fun removeDevice(@Header("Authorization") bearer: String, @Path("id") id: String): StatusResponse
+
+    /** A test push to another of the account's devices; the body explains a failure. */
+    @POST("devices/{id}/test")
+    suspend fun sendTestPushTo(@Header("Authorization") bearer: String, @Path("id") id: String): retrofit2.Response<TestPushResult>
 
     // Threads
     /** Follows the thread uri is in, from uri: replies under it notify. 409 when at the limit. */

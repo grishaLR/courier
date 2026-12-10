@@ -55,7 +55,8 @@ actor APIClient {
     func register(handle: String?, did: String?, deviceToken: String, platform: String = "ios", preferences: Preferences? = nil, sessionToken: String? = nil) async throws -> RegisterResponse {
         var body: [String: Any] = [
             "deviceToken": deviceToken,
-            "platform": platform
+            "platform": platform,
+            "deviceName": DeviceIdentity.name,
         ]
         if let handle { body["handle"] = handle }
         if let did { body["did"] = did }
@@ -80,7 +81,7 @@ actor APIClient {
         var req = try makeRequest("/device-token", method: "PUT", sessionToken: sessionToken)
         // Name the platform: without it the server keeps the account's
         // stored one, which is Android if the account last registered there.
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["deviceToken": token, "platform": "ios"])
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["deviceToken": token, "platform": "ios", "deviceName": DeviceIdentity.name])
         let (_, response) = try await session.data(for: req)
         try checkResponse(response)
     }
@@ -201,16 +202,32 @@ actor APIClient {
         return try ServiceStatus.decoder.decode(ServiceStatus.self, from: data)
     }
 
-    /// Sends a test push to this device. The server explains a failure in
-    /// the body, so it's read whatever the status code.
-    func sendTestPush() async throws -> TestPushResult {
-        let req = try makeRequest("/notifications/test", method: "POST")
+    /// Sends a test push to this device, or with `deviceID` to another of
+    /// the account's devices. The server explains a failure in the body, so
+    /// it's read whatever the status code.
+    func sendTestPush(deviceID: String? = nil) async throws -> TestPushResult {
+        let path = deviceID.map { "/devices/\($0)/test" } ?? "/notifications/test"
+        let req = try makeRequest(path, method: "POST")
         let (data, response) = try await session.data(for: req)
         if let result = try? ServiceStatus.decoder.decode(TestPushResult.self, from: data) {
             return result
         }
         try checkResponse(response)
         throw APIError.invalidResponse
+    }
+
+    // MARK: - Devices
+
+    /// Where this account's pushes go.
+    func listDevices() async throws -> DeviceList {
+        return try await get("/devices")
+    }
+
+    /// Stops pushes to another of the account's devices and signs it out.
+    func removeDevice(id: String) async throws {
+        let req = try makeRequest("/devices/\(id)", method: "DELETE")
+        let (_, response) = try await session.data(for: req)
+        try checkResponse(response)
     }
 
     // MARK: - App Registry
@@ -359,6 +376,8 @@ actor APIClient {
         if let token = sessionToken ?? _sessionToken {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
+        // Which of the account's devices this is.
+        req.setValue(DeviceIdentity.id, forHTTPHeaderField: "X-Courier-Device")
         return req
     }
 
