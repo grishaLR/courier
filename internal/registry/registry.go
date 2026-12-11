@@ -295,7 +295,18 @@ func (r *Registry) Unregister(ctx context.Context, did string) error {
 		pinnedAppsKey(did), userCatalogKey(did), SessionsKey(did),
 	}
 	keys = append(keys, blocks.Keys(did)...)
-	return unregisterScript.Run(ctx, r.rdb, keys, did).Err()
+	if err := unregisterScript.Run(ctx, r.rdb, keys, did).Err(); err != nil {
+		return err
+	}
+	// Out of the lists of who switched on an off-by-default app.
+	for _, app := range CatalogAll() {
+		if app.DefaultOff {
+			if err := r.rdb.SRem(ctx, appOnKey(app.CollectionPrefix), did).Err(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // KEYS: user, devices, then every other key to delete. ARGV: did.

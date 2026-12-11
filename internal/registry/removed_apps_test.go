@@ -90,4 +90,14 @@ func TestDefaultOffApps(t *testing.T) {
 	if on, _ := reg.SwitchedOn(ctx, "io.zzstoatzz.status"); reg.IsAppEnabled(ctx, "did:plc:me", c) || len(on) != 0 {
 		t.Fatalf("switched off: %v", on)
 	}
+	// Deleting the account takes it off the list.
+	if err := reg.SetAppPreferences(ctx, "did:plc:me", map[string]bool{"io.zzstoatzz.status": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Unregister(ctx, "did:plc:me"); err != nil {
+		t.Fatal(err)
+	}
+	if on, _ := reg.SwitchedOn(ctx, "io.zzstoatzz.status"); len(on) != 0 {
+		t.Fatalf("still listed after deletion: %v", on)
+	}
 }
