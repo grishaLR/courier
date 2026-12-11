@@ -275,3 +275,36 @@ func TestAppViewProfile(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 }
+
+// Links are limited per device, not per IP.
+func TestDetailsLinkPerDeviceLimit(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	reg := registry.New(rdb)
+	ctx := context.Background()
+	links, _ := detailslink.Load(ctx, rdb)
+	d := detailsDeps{reg: reg, rdb: rdb, links: links, details: &media.Details{
+		Fetch: func(context.Context, string) (map[string]interface{}, error) {
+			return map[string]interface{}{"text": "x"}, nil
+		},
+	}}
+	storeNotification(reg, "did:plc:me", &EnrichedNotification{Type: "reply", FromDID: "did:plc:them", ForDID: "did:plc:me", URI: "at://did:plc:them/app.bsky.feed.post/1", CreatedAt: "2026-12-08T00:00:00Z"})
+	reg.PutDevice(ctx, "did:plc:me", registry.Device{ID: "a", Token: "ta", Platform: "ios"})
+	reg.PutDevice(ctx, "did:plc:me", registry.Device{ID: "b", Token: "tb", Platform: "ios"})
+	h := detailsLinkHandler(d)
+	call := func(dev string) int {
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest("POST", "/notifications/details/link", strings.NewReader(`{"t":"`+links.Sign("did:plc:me", "at://did:plc:them/app.bsky.feed.post/1", dev)+`"}`)))
+		return w.Code
+	}
+	for i := 0; i < detailsLinkPerDevice; i++ {
+		if c := call("a"); c != 200 {
+			t.Fatalf("call %d: %d", i, c)
+		}
+	}
+	if c := call("a"); c != 429 {
+		t.Fatalf("over the limit: %d", c)
+	}
+	if c := call("b"); c != 200 {
+		t.Fatalf("another device: %d", c)
+	}
+}

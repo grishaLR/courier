@@ -1584,7 +1584,9 @@ func main() {
 	r.Use(func(next http.Handler) http.Handler {
 		limited := ipLimit(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/inbound/webpush/") {
+			// Limited by their own key: inbound pushes per subscription,
+			// details links per device (phones share IPs behind carrier NAT).
+			if strings.HasPrefix(r.URL.Path, "/inbound/webpush/") || r.URL.Path == "/notifications/details/link" {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -1607,9 +1609,11 @@ func main() {
 	r.Group(func(r chi.Router) {
 		// A notification's details for the phone's notification
 		// extensions, by the signed link its push carried.
-		// One per long-press (iOS) or arriving push (Android): under the
-		// global per-IP limit, a tighter one for an endpoint without a session.
-		r.With(httprate.Limit(30, time.Minute, httprate.WithKeyFuncs(clientIPKey))).
+		// One per long-press (iOS) or arriving push (Android). Each device
+		// is limited after its link checks out (detailsLinkHandler); this
+		// only bounds an IP's tries, forged ones included, loosely enough
+		// for many phones behind one carrier NAT.
+		r.With(httprate.Limit(600, time.Minute, httprate.WithKeyFuncs(clientIPKey))).
 			Post("/notifications/details/link", detailsLinkHandler(detailsD))
 
 		// Auth flow

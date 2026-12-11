@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -20,7 +21,9 @@ import (
 )
 
 const (
-	detailsBudget = 4 * time.Second
+	// detailsLinkPerDevice: details fetched by link per device a minute.
+	detailsLinkPerDevice = 60
+	detailsBudget        = 4 * time.Second
 	// An hour, so a deleted reply's words and photos don't linger a day.
 	detailsTTL = time.Hour
 )
@@ -271,6 +274,17 @@ func detailsLinkHandler(d detailsDeps) http.HandlerFunc {
 		if dev, err := d.reg.Device(r.Context(), c.DID, c.Device); err != nil || dev == nil {
 			http.Error(w, `{"error":"device signed out"}`, http.StatusForbidden)
 			return
+		}
+		// Per device: a burst of pushes is fine, a loop isn't.
+		key := fmt.Sprintf("details_link_rate:%s|%s:%d", c.DID, c.Device, time.Now().Unix()/60)
+		if n, err := d.rdb.Incr(r.Context(), key).Result(); err == nil {
+			if n == 1 {
+				d.rdb.Expire(r.Context(), key, 2*time.Minute)
+			}
+			if n > detailsLinkPerDevice {
+				http.Error(w, `{"error":"too many requests"}`, http.StatusTooManyRequests)
+				return
+			}
 		}
 		if req.Expanded {
 			if _, err := d.reg.MarkActive(r.Context(), c.DID, c.Device); err != nil {
