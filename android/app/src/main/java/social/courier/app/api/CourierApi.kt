@@ -41,7 +41,12 @@ data class DeviceInfo(
     val lastSeen: Long,
     /** The device asking: this one. */
     val current: Boolean,
+    /** Last expanded a notification or tapped one of its actions (0: never). */
+    val activeAt: Long = 0,
 ) {
+    /** The latest sign of use: registering, or using a notification. */
+    val lastActive: Long get() = maxOf(lastSeen, activeAt)
+
     val displayName: String
         get() = name?.takeIf { it.isNotBlank() } ?: when (platform) {
             "ios" -> "iPhone or iPad"
@@ -69,6 +74,11 @@ data class RegisterResponse(val did: String, val status: String)
 data class StatusResponse(val status: String)
 
 data class HydrateRequest(val uri: String)
+
+/** A push's signed link to its details. [expanded]: someone opened it to see more (Android builds it on arrival: false). */
+data class DetailsLinkRequest(val t: String, val expanded: Boolean = false)
+data class SweepApproveRequest(val sig: String)
+data class SweepApproveResponse(val summary: String? = null)
 
 /** "Load all details": up to 30 at once. */
 data class HydrateBatchRequest(val uris: List<String>)
@@ -192,6 +202,10 @@ interface CourierApi {
         @Body body: HydrateRequest
     ): social.courier.app.model.NotificationDetails
 
+    /** The same, by the signed link a push carried: no session needed. */
+    @POST("notifications/details/link")
+    suspend fun notificationDetailsByLink(@Body body: DetailsLinkRequest): social.courier.app.model.NotificationDetails
+
     /** "Load all details" in one request; rows the server no longer has are left out. */
     @POST("notifications/hydrate")
     suspend fun hydrateNotifications(
@@ -265,6 +279,17 @@ interface CourierApi {
     /** Whether this device lets Courier show notifications, token or not. */
     @PUT("devices/current")
     suspend fun setNotifications(@Header("Authorization") bearer: String, @Body body: NotificationsReport): retrofit2.Response<Unit>
+
+    /** Someone used one of this device's notifications. */
+    @POST("devices/current/active")
+    suspend fun markActive(@Header("Authorization") bearer: String): retrofit2.Response<Unit>
+
+    /** Approves the stale sweep's report [SweepApproveRequest.sig] (admins only; 409: it changed since). */
+    @POST("admin/sweep/apply")
+    suspend fun approveSweep(
+        @Header("Authorization") bearer: String,
+        @Body body: SweepApproveRequest,
+    ): retrofit2.Response<SweepApproveResponse>
 
     /** Where this account's pushes go. */
     @GET("devices")

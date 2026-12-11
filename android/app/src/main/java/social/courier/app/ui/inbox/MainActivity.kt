@@ -1796,7 +1796,7 @@ class MainActivity : ComponentActivity() {
                 }
                 Text(
                     if (device.canPush) "Active " + android.text.format.DateUtils.getRelativeTimeSpanString(
-                        device.lastSeen * 1000, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
+                        device.lastActive * 1000, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
                     ) else "Notifications off",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

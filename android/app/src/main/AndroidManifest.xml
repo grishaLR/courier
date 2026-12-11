@@ -38,6 +38,20 @@
 
         <activity android:name=".ui.inbox.MainActivity" />
 
+        <!-- A notification tap: records it, opens the post (or the inbox), shows nothing. -->
+        <activity
+            android:name=".service.NotificationTapActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Notification buttons that work in the background (Mute thread, Remove). -->
+        <receiver
+            android:name=".service.NotificationActionReceiver"
+            android:exported="false" />
+
         <service
             android:name=".service.FCMService"
             android:exported="false">
