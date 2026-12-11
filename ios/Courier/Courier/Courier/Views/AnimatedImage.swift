@@ -42,7 +42,7 @@ struct AnimatedImage: View {
 
     /// Every frame (or just the first, when still), downsampled, with the
     /// GIF's own timing.
-    static func decode(_ data: Data, maxPixels: CGFloat, still: Bool) -> UIImage? {
+    nonisolated static func decode(_ data: Data, maxPixels: CGFloat, still: Bool) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let count = still ? min(1, CGImageSourceGetCount(source)) : CGImageSourceGetCount(source)
         let options: [CFString: Any] = [
@@ -63,7 +63,7 @@ struct AnimatedImage: View {
     }
 
     /// A frame's delay; browsers treat very short ones as 0.1s, and so do we.
-    private static func frameDelay(_ source: CGImageSource, at i: Int) -> TimeInterval {
+    nonisolated private static func frameDelay(_ source: CGImageSource, at i: Int) -> TimeInterval {
         let props = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any]
         let gif = props?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
         let delay = (gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
