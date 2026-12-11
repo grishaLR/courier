@@ -706,8 +706,12 @@ struct NotificationRow: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .opacity(showingDetails ? 0 : 1)
                     .accessibilityHidden(true)
+                    // Taps go to the row and its buttons beneath, shown or not.
+                    .allowsHitTesting(false)
             }
         }
+        // At least as tall as the thumbnail, as when it was its own column.
+        .frame(minHeight: thumbURL == nil ? 0 : 48, alignment: .top)
         .padding(.vertical, 2)
     }
 
