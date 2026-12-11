@@ -38,9 +38,12 @@ const roundKey = "bsky_sweep_round"
 const indexedKey = "bsky_grants_indexed"
 
 // markFetched records a fetch, so sweeps leave the user alone for a round.
-// XX: a grant deleted meanwhile isn't brought back.
+// It also lists the user: a grant saved where the list wasn't kept (an
+// older machine, during a deploy) joins it at its first fetch. One deleted
+// while this fetch ran may come back; the next sweep that finds it gone
+// takes it off.
 func (f *Fetcher) markFetched(ctx context.Context, did string) {
-	f.grants.rdb.ZAddXX(ctx, grantsKey, redis.Z{Score: float64(time.Now().Unix()), Member: did})
+	f.grants.rdb.ZAdd(ctx, grantsKey, redis.Z{Score: float64(time.Now().Unix()), Member: did})
 }
 
 func (f *Fetcher) sweepEvery() time.Duration {
@@ -89,7 +92,11 @@ func (f *Fetcher) Sweep(ctx context.Context, dids []string) {
 			break
 		}
 		if !here[did] {
-			continue // not watched (any more)
+			// Not watched: signed out. Off the list, or every outage
+			// round would read it again; a fetch lists it again if it's
+			// back.
+			rdb.ZRem(ctx, grantsKey, did)
+			continue
 		}
 		sem <- struct{}{}
 		wg.Add(1)
@@ -98,7 +105,9 @@ func (f *Fetcher) Sweep(ctx context.Context, dids []string) {
 			fctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			if err := f.Fetch(fctx, did); err != nil {
-				if err != ErrNoGrant {
+				if err == ErrNoGrant {
+					rdb.ZRem(ctx, grantsKey, did) // gone: off the list
+				} else {
 					log.Printf("bskynotif: sweep fetch for %s: %v", did, err)
 				}
 				return

@@ -334,8 +334,8 @@ func TestRevokeTakesTheUserOffTheSweepList(t *testing.T) {
 	}
 }
 
-// A grant that ends at refresh leaves the sweep list, and a fetch running
-// meanwhile doesn't bring it back.
+// A grant that ends at refresh leaves the sweep list. One a fetch put
+// back (deleted while it ran) is taken off by the next sweep.
 func TestDeadGrantLeavesTheSweepList(t *testing.T) {
 	g := testGrants(t)
 	f := newFakeServer(t)
@@ -346,9 +346,43 @@ func TestDeadGrantLeavesTheSweepList(t *testing.T) {
 	if err := fe.Fetch(ctx, "did:plc:me"); err != ErrNoGrant {
 		t.Fatalf("err = %v, want ErrNoGrant", err)
 	}
-	fe.markFetched(ctx, "did:plc:me")
 	if g.rdb.ZScore(ctx, grantsKey, "did:plc:me").Err() != redis.Nil {
 		t.Fatal("a dead grant is still on the sweep list")
+	}
+	g.rdb.ZAdd(ctx, grantsKey, redis.Z{Score: 0, Member: "did:plc:me"}) // a fetch in flight put it back
+	fe.Sweep(ctx, []string{"did:plc:me"})
+	if g.rdb.ZScore(ctx, grantsKey, "did:plc:me").Err() != redis.Nil {
+		t.Fatal("the sweep left a dead grant on the list")
+	}
+}
+
+// A grant saved without the list (an older machine during a deploy) joins
+// it at its first fetch.
+func TestFetchListsAnUnlistedGrant(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 600)
+	fe, _ := collect(g)
+	ctx := context.Background()
+	g.rdb.ZRem(ctx, grantsKey, "did:plc:me")
+	if err := fe.Fetch(ctx, "did:plc:me"); err != nil {
+		t.Fatal(err)
+	}
+	if g.rdb.ZScore(ctx, grantsKey, "did:plc:me").Err() != nil {
+		t.Fatal("a fetched grant isn't on the sweep list")
+	}
+}
+
+// A user on the list who isn't watched (signed out) is taken off.
+func TestSweepDropsUnwatchedUsers(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 600)
+	fe, _ := collect(g)
+	ctx := context.Background()
+	fe.Sweep(ctx, []string{"did:plc:someone-else"})
+	if g.rdb.ZScore(ctx, grantsKey, "did:plc:me").Err() != redis.Nil {
+		t.Fatal("an unwatched user stayed on the sweep list")
 	}
 }
 
