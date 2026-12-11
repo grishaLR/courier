@@ -184,8 +184,17 @@ func (a CatalogApp) Prefixes() []string {
 func CatalogByCollection() map[string]CatalogApp {
 	catalog := CatalogAll()
 	m := make(map[string]CatalogApp, len(catalog))
+	// An app owns its prefix over an alternative client listed under the
+	// same one (SkyFeed under app.bsky), whatever the file's order.
 	for _, app := range catalog {
-		m[app.CollectionPrefix] = app
+		if app.AlternativeFor == "" {
+			m[app.CollectionPrefix] = app
+		}
+	}
+	for _, app := range catalog {
+		if _, taken := m[app.CollectionPrefix]; !taken {
+			m[app.CollectionPrefix] = app
+		}
 	}
 	for _, app := range catalog {
 		for _, p := range app.ExtraPrefixes {

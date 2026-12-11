@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/grishalr/courier-social/internal/blocks"
@@ -141,8 +142,16 @@ func (r *Registry) GetPreferredAppURL(ctx context.Context, did, collection strin
 	if app == nil {
 		return ""
 	}
-	if url, ok := prefs[app.CollectionPrefix]; ok {
-		return url
+	url, ok := prefs[app.CollectionPrefix]
+	if !ok {
+		return ""
+	}
+	// Only a client still in the catalog: one taken out of it would keep
+	// opening links in an app the settings can no longer show or change.
+	for _, a := range CatalogAll() {
+		if a.AppURL == url {
+			return url
+		}
 	}
 	return ""
 }
@@ -179,17 +188,31 @@ func (r *Registry) IsAppEnabled(ctx context.Context, did, collection string) boo
 	if err != nil || prefs == nil {
 		return true // default: all enabled
 	}
-	// Find the best matching prefix
-	catalog := CatalogByCollection()
-	app := MatchApp(collection, catalog)
-	if app == nil {
-		return true // unknown app, allow by default
+	// A setting saved for an app since taken out of the catalog still
+	// counts: the longest saved prefix the collection falls under, when
+	// it's longer than the catalog app's (a sub-app now listed under its
+	// parent keeps its own switch).
+	saved := ""
+	for prefix := range prefs {
+		if under(collection, prefix) && len(prefix) > len(saved) {
+			saved = prefix
+		}
 	}
-	enabled, exists := prefs[app.CollectionPrefix]
-	if !exists {
-		return true // not in prefs, allow by default
+	app := MatchApp(collection, CatalogByCollection())
+	if app != nil {
+		if enabled, ok := prefs[app.CollectionPrefix]; ok && len(app.CollectionPrefix) >= len(saved) {
+			return enabled
+		}
 	}
-	return enabled
+	if saved != "" {
+		return prefs[saved]
+	}
+	return true // not in prefs, or unknown app: allow by default
+}
+
+// under reports whether collection is prefix or one of its NSIDs.
+func under(collection, prefix string) bool {
+	return collection == prefix || strings.HasPrefix(collection, prefix+".")
 }
 
 func New(rdb *redis.Client) *Registry {
