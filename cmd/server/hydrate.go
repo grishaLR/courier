@@ -94,6 +94,11 @@ func rehydrate(ctx context.Context, d hydrateDeps, e *EnrichedNotification) bool
 			if fresh.ContextText != "" {
 				e.ContextText = fresh.ContextText
 			}
+			// A subscription's app comes from the same fetch as its text
+			// (the publication's site): take it with the text.
+			if e.AppName == "" && fresh.AppName != "" {
+				e.AppName, e.AppFavicon = fresh.AppName, fresh.AppFavicon
+			}
 		}
 	}
 	if e.DeepLink == "" {
