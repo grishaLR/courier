@@ -70,6 +70,7 @@ class UnifiedPushService : PushService() {
                 details = json.optString("details"),
                 threadRoot = json.optString("threadRoot"),
                 sweepSig = json.optString("sweepSig"),
+                image = json.optString("image"),
             )
         }
     }

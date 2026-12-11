@@ -51,6 +51,8 @@ object NotificationPoster {
         threadRoot: String = "",
         /** The admins' stale-sweep report: offers "Remove", which approves it. */
         sweepSig: String = "",
+        /** A picture standing for it (a status's bufo), beside it even collapsed. */
+        image: String = "",
     ) {
         val link = deepLink.takeIf { it.startsWith("https://") }
             ?: uri.takeIf { it.isNotEmpty() }?.let(::deepLinkFromURI)
@@ -87,6 +89,15 @@ object NotificationPoster {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(shownText))
         }
         if (rich) builder.setLargeIcon(icon)
+        // Its picture, shown beside the words even collapsed.
+        download(image, PICTURE_SIDE)?.let { picture ->
+            val style = NotificationCompat.BigPictureStyle()
+                .bigPicture(picture)
+                .bigLargeIcon(null as Bitmap?)
+            if (android.os.Build.VERSION.SDK_INT >= 31) style.showBigPictureWhenCollapsed(true)
+            if (shownText.isNotEmpty()) style.setSummaryText(shownText)
+            builder.setStyle(style)
+        }
         // The buttons (Android shows them expanded).
         val tag = group.takeIf { it.isNotEmpty() }
         val nid = if (tag != null) GROUP_ID else id
@@ -180,6 +191,8 @@ object NotificationPoster {
                 .bigPicture(picture)
                 // The avatar stays at the side, not over the picture.
                 .bigLargeIcon(null as Bitmap?)
+            // A status's bufo is the notification: shown collapsed too.
+            if (android.os.Build.VERSION.SDK_INT >= 31) style.showBigPictureWhenCollapsed(type == "status")
             if (words.isNotEmpty()) style.setSummaryText(words)
             return style
         }
@@ -273,7 +286,7 @@ object NotificationPoster {
     /** The expanded picture's longer side, decoded. */
     private const val PICTURE_SIDE = 1024
     /** Shown as a conversation: their words after yours. */
-    private val CONVERSATION = setOf("reply", "mention", "quote", "thread")
+    private val CONVERSATION = setOf("reply", "comment", "mention", "quote", "thread")
 
     private fun channelForType(type: String): String = when (type) {
         "like" -> "likes"
@@ -283,6 +296,7 @@ object NotificationPoster {
         "mention" -> "mentions"
         "quote" -> "quotes"
         "thread" -> "replies"
+        "comment" -> "replies"
         else -> "other"
     }
 

@@ -42,6 +42,7 @@ class FCMService : FirebaseMessagingService() {
             details = message.data["details"] ?: "",
             threadRoot = message.data["threadRoot"] ?: "",
             sweepSig = message.data["sweepSig"] ?: "",
+            image = message.data["image"] ?: "",
         )
     }
 

@@ -948,6 +948,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            // A picture standing for it (a status's bufo).
+            val picture = notification.image
+            if (!showingDetails && !picture.isNullOrEmpty()) {
+                Spacer(Modifier.width(12.dp))
+                AsyncImage(
+                    model = picture,
+                    contentDescription = null,
+                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
+                    contentScale = ContentScale.Fit,
+                )
+            }
         }
         // Press and hold: follow or silence the conversation.
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -981,6 +992,7 @@ class MainActivity : ComponentActivity() {
         NotificationType.LIKE -> Icons.Default.Favorite
         NotificationType.FAVORITE -> Icons.Default.Star
         NotificationType.REPLY -> Icons.Default.Reply
+        NotificationType.COMMENT -> Icons.Default.Comment
         NotificationType.REPOST -> Icons.Default.Repeat
         NotificationType.FOLLOW -> Icons.Default.PersonAdd
         NotificationType.MENTION -> Icons.Default.AlternateEmail
@@ -997,6 +1009,7 @@ class MainActivity : ComponentActivity() {
         NotificationType.INVITE -> Icons.Default.Email
         NotificationType.BLOG_POST -> Icons.Default.Description
         NotificationType.THREAD -> Icons.Default.Forum
+        NotificationType.STATUS -> Icons.Default.Mood
         NotificationType.GENERIC, NotificationType.UNKNOWN, null -> Icons.Default.Notifications
     }
 
@@ -1004,6 +1017,7 @@ class MainActivity : ComponentActivity() {
         NotificationType.LIKE -> Color(0xFFE91E63)
         NotificationType.FAVORITE -> Color(0xFFFFC107)
         NotificationType.REPLY -> Color(0xFF2196F3)
+        NotificationType.COMMENT -> Color(0xFF2196F3)
         NotificationType.REPOST -> Color(0xFF4CAF50)
         NotificationType.FOLLOW -> Color(0xFF9C27B0)
         NotificationType.MENTION -> Color(0xFFFF9800)
@@ -1020,6 +1034,7 @@ class MainActivity : ComponentActivity() {
         NotificationType.INVITE -> Color(0xFFE91E63)
         NotificationType.BLOG_POST -> Color(0xFF2196F3)
         NotificationType.THREAD -> Color(0xFF30B0C7)
+        NotificationType.STATUS -> Color(0xFFFF9800)
         NotificationType.GENERIC, NotificationType.UNKNOWN, null -> Color.Gray
     }
 
