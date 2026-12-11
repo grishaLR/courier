@@ -86,7 +86,7 @@ struct NotificationDetailsView: View {
                         withAnimation(.easeInOut(duration: 0.2)) { _ = revealed.insert(side.uri) }
                     }
                 } else {
-                    MediaGrid(items: side.items, more: side.more, onOpen: onOpenMedia)
+                    MediaGrid(items: side.items, more: side.more, picture: notification.image, onOpen: onOpenMedia)
                 }
             }
         }
@@ -126,10 +126,19 @@ struct SensitiveCover: View {
 struct MediaGrid: View {
     let items: [MediaItem]
     let more: Int
+    /// The notification's own picture (a status's bufo): shown as a
+    /// sticker, playing, rather than as a photo.
+    var picture: String? = nil
     var onOpen: () -> Void
 
     var body: some View {
-        if let item = items.first {
+        if let item = items.first, let picture, item.thumb == picture, let url = URL(string: picture) {
+            Button(action: onOpen) {
+                StickerImage(url: url)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.alt?.isEmpty == false ? item.alt! : "Image")
+        } else if let item = items.first {
             tile(item, more: items.count - 1 + more)
                 .aspectRatio(min(max(item.aspectRatio?.value ?? 1, 0.6), 2), contentMode: .fit)
                 .frame(maxHeight: 320)

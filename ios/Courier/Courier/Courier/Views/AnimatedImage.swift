@@ -8,6 +8,8 @@ struct AnimatedImage: View {
     let url: URL
     /// The longest side it's drawn at, in points.
     let size: CGFloat
+    /// Fills its frame, cropped (an avatar), instead of fitting inside it.
+    var fill = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var scale
@@ -16,7 +18,7 @@ struct AnimatedImage: View {
     var body: some View {
         Group {
             if let image {
-                AnimatedImageView(image: image)
+                AnimatedImageView(image: image, fill: fill)
             } else {
                 Color.clear
             }
@@ -29,10 +31,25 @@ struct AnimatedImage: View {
     /// Frames decoded once per URL and size, kept while memory allows.
     private static let cache = NSCache<NSString, UIImage>()
 
+    /// Bytes already on the phone, by URL: what a push brought with it,
+    /// so the expanded notification needn't download it again.
+    private static let primed = NSCache<NSString, NSData>()
+
+    /// Gives the bytes behind url, so loading it reads them instead.
+    static func prime(_ url: URL, data: Data) {
+        primed.setObject(data as NSData, forKey: url.absoluteString as NSString)
+    }
+
     static func load(_ url: URL, maxPixels: CGFloat, still: Bool) async -> UIImage? {
         let key = "\(url.absoluteString)|\(Int(maxPixels))|\(still)" as NSString
         if let hit = cache.object(forKey: key) { return hit }
-        guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+        let data: Data
+        if let local = primed.object(forKey: url.absoluteString as NSString) {
+            data = local as Data
+        } else {
+            guard let (fetched, _) = try? await URLSession.shared.data(from: url) else { return nil }
+            data = fetched
+        }
         let decoded = await Task.detached(priority: .utility) {
             decode(data, maxPixels: maxPixels, still: still)
         }.value
@@ -75,10 +92,12 @@ struct AnimatedImage: View {
 /// UIImageView plays a UIImage's frames; SwiftUI's Image shows only one.
 private struct AnimatedImageView: UIViewRepresentable {
     let image: UIImage
+    let fill: Bool
 
     func makeUIView(context: Context) -> UIImageView {
         let view = UIImageView()
-        view.contentMode = .scaleAspectFit
+        view.contentMode = fill ? .scaleAspectFill : .scaleAspectFit
+        view.clipsToBounds = true
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         return view
@@ -86,5 +105,17 @@ private struct AnimatedImageView: UIViewRepresentable {
 
     func updateUIView(_ view: UIImageView, context: Context) {
         if view.image !== image { view.image = image }
+    }
+}
+
+/// A picture standing for the notification (a status's bufo) as itself, a
+/// sticker: whole and near its own size, not stretched across a photo tile.
+struct StickerImage: View {
+    let url: URL
+    var side: CGFloat = 112
+
+    var body: some View {
+        AnimatedImage(url: url, size: side)
+            .frame(width: side, height: side)
     }
 }
