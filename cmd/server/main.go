@@ -2322,6 +2322,9 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 		}
 	}
 
+	// The app a subscription's publication lives on, when the record names none.
+	var siteApp *registry.CatalogApp
+
 	// Fetch subject text preview (what was liked/replied to)
 	var contextText string
 	var contextMissing bool
@@ -2359,6 +2362,25 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 		case notif.Type == classifier.BlogPost:
 			// Blog posts: the document IS the content — fetch title from the notification's own URI
 			textURI = notif.URI
+		case e.AppName == "" && notif.Type == classifier.Subscription && strings.HasPrefix(notif.SubjectURI, "at://"):
+			// A record that names no app (standard.site's subscription,
+			// which Leaflet and pckt both write): the publication it's to
+			// does, by where it lives. One fetch for its name and its app.
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				rec, err := lr.FetchRecordErr(ctx, notif.SubjectURI)
+				if rec == nil {
+					textMissing = err != nil
+					return
+				}
+				if parsed, perr := resolver.ParseATURI(notif.SubjectURI); perr == nil {
+					subjectText = lr.TextOf(ctx, parsed.Collection, rec)
+				}
+				if site, _ := rec["url"].(string); site != "" {
+					siteApp = registry.MatchAppBySite(site)
+				}
+			}()
 		case notif.SubjectURI != "":
 			textURI = notif.SubjectURI
 		}
@@ -2406,6 +2428,10 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 	}
 
 	wg.Wait()
+	if siteApp != nil && e.AppName == "" {
+		e.AppName = siteApp.AppName
+		e.AppFavicon = appIcon(siteApp)
+	}
 	if profile != nil {
 		e.FromHandle = profile.Handle
 		e.FromName = profile.DisplayName

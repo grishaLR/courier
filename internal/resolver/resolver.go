@@ -484,6 +484,15 @@ func (r *Resolver) RecordText(ctx context.Context, collection string, raw json.R
 	return r.recordText(ctx, collection, record)
 }
 
+// TextOf is RecordText for a record already decoded (one fetched for more
+// than its text).
+func (r *Resolver) TextOf(ctx context.Context, collection string, record map[string]interface{}) string {
+	if record == nil {
+		return ""
+	}
+	return r.recordText(ctx, collection, record)
+}
+
 func (r *Resolver) recordText(ctx context.Context, collection string, record map[string]interface{}) string {
 	// App-specific rich previews
 	if text := flatten(r.richPreview(ctx, collection, record)); text != "" {
