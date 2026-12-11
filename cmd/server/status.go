@@ -16,9 +16,6 @@ import (
 	"github.com/grishalr/courier-social/internal/svc"
 )
 
-// statusApp is status.zzstoatzz.io's catalog prefix.
-const statusApp = "io.zzstoatzz.status"
-
 const (
 	// statusFollowersTTL is how long who follows a status poster is
 	// remembered: a follow made since shows up after at most this long.
@@ -34,12 +31,12 @@ const (
 // statusWatcher tells Courier users when someone they follow on Bluesky
 // posts a status on status.zzstoatzz.io. The status names nobody, so it's
 // not a link to anyone: who follows its author is asked of Bluesky's
-// AppView, once per author per few minutes, for the users who switched
-// statuses on (they're off until then).
+// AppView, once per author per few minutes, for the users who haven't
+// switched statuses off.
 type statusWatcher struct {
 	sc      *svc.Client
 	appView string
-	users   func(context.Context) []string // users who switched statuses on
+	users   func(context.Context) []string // users who want statuses
 	enqueue func(*classifier.Notification)
 	now     func() time.Time
 
@@ -127,7 +124,7 @@ func (w *statusWatcher) deliver(ctx context.Context, n classifier.Notification) 
 }
 
 // followers returns the users who follow author, from the cache when it's
-// fresh. Users who switched statuses on since it was filled are asked
+// fresh. Users who joined since it was filled are asked
 // about then. On a failed lookup it returns who it found so far, and the
 // error; what was found is still remembered.
 func (w *statusWatcher) followers(ctx context.Context, author string) ([]string, error) {

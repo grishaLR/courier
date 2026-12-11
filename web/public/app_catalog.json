@@ -1049,9 +1049,8 @@
     "appName": "status",
     "appUrl": "https://status.zzstoatzz.io",
     "category": "Other",
-    "description": "Share a status: an emoji and a line. Switch it on and Courier tells you when someone you follow posts one.",
-    "faviconUrl": "https://status.zzstoatzz.io/apple-touch-icon.png",
-    "defaultOff": true
+    "description": "Share a status: an emoji and a line. Courier tells you when someone you follow posts one.",
+    "faviconUrl": "https://status.zzstoatzz.io/apple-touch-icon.png"
   },
   {
     "collectionPrefix": "com.stonking",

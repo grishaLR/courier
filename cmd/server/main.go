@@ -804,22 +804,20 @@ func main() {
 		}
 	}
 
-	// Statuses from people Courier users follow, for the users who
-	// switched statuses on (they're off until then). They arrive only on
-	// the undivided Jetstream subscription Spacedust mode makes: in
-	// Jetstream-only mode it carries Courier users' own records alone.
+	// Statuses from people Courier users follow, for users who haven't
+	// switched statuses off. They arrive only on the undivided Jetstream
+	// subscription Spacedust mode makes: in Jetstream-only mode it carries
+	// Courier users' own records alone.
 	statusW := newStatusWatcher(services, bskyAPIURL, func(ctx context.Context) []string {
-		on, err := reg.SwitchedOn(ctx, statusApp)
-		if err != nil {
-			log.Printf("status: who switched it on: %v", err)
-			return nil
+		didMu.RLock()
+		all := make([]string, 0, len(didSet))
+		for did := range didSet {
+			all = append(all, did)
 		}
+		didMu.RUnlock()
 		var out []string
-		for _, did := range on {
-			didMu.RLock()
-			here := didSet[did]
-			didMu.RUnlock()
-			if here && reg.IsAppEnabled(ctx, did, resolver.StatusCollection) {
+		for _, did := range all {
+			if reg.IsAppEnabled(ctx, did, resolver.StatusCollection) {
 				out = append(out, did)
 			}
 		}
