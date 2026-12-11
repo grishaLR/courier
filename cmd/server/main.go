@@ -45,6 +45,7 @@ import (
 	"github.com/grishalr/courier-social/internal/oauth"
 	"github.com/grishalr/courier-social/internal/push"
 	"github.com/grishalr/courier-social/internal/pushlimit"
+	"github.com/grishalr/courier-social/internal/redisstats"
 	"github.com/grishalr/courier-social/internal/registry"
 	"github.com/grishalr/courier-social/internal/resolver"
 	"github.com/grishalr/courier-social/internal/spacedust"
@@ -97,6 +98,18 @@ func main() {
 		rdb = redis.NewClient(opts)
 	} else {
 		rdb = redis.NewClient(&redis.Options{Addr: redisURL})
+	}
+	// REDIS_COUNT_COMMANDS=1h logs this machine's commands by command and
+	// key prefix every hour (any duration), to see what drives the bill.
+	if every := env("REDIS_COUNT_COMMANDS", ""); every != "" {
+		d, err := time.ParseDuration(every)
+		if err != nil || d <= 0 {
+			d = time.Hour
+		}
+		counter := redisstats.New()
+		rdb.AddHook(counter)
+		go counter.Run(context.Background(), d)
+		log.Printf("redis: counting commands, logged every %s", d)
 	}
 	if err := rdb.Ping(context.Background()).Err(); err != nil {
 		log.Fatalf("redis: %v", err)
