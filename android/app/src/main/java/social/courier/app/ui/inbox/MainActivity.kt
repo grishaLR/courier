@@ -799,7 +799,7 @@ class MainActivity : ComponentActivity() {
                     onLongClickLabel = threadFollowed?.let { if (it) "Silence thread" else "Follow thread" },
                     onLongClick = if (threadFollowed != null) ({ menuOpen = true }) else null,
                 )
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = RowPaddingH, vertical = RowPaddingV),
             verticalAlignment = Alignment.Top,
         ) {
             // App favicon or colored monogram (matches iOS layout)
@@ -988,7 +988,8 @@ class MainActivity : ComponentActivity() {
                 picture,
                 Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 10.dp, end = 16.dp)
+                    // At the row's own padding: level with its first line.
+                    .padding(top = RowPaddingV, end = RowPaddingH)
                     .size(48.dp)
                     .graphicsLayer { this.alpha = alpha }
                     .clip(RoundedCornerShape(8.dp)),
@@ -1991,3 +1992,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
+/** An inbox row's padding; its thumbnail sits at the same insets. */
+private val RowPaddingH = 16.dp
+private val RowPaddingV = 10.dp
