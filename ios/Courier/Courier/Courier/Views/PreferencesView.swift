@@ -9,6 +9,8 @@ struct AppInfo: Codable, Identifiable {
     let description: String?
     let faviconUrl: String?
     let alternativeFor: String?
+    /// Off until switched on (statuses from everyone you follow).
+    var defaultOff: Bool? = nil
 
     var id: String { collectionPrefix + appUrl }
 }
@@ -456,7 +458,7 @@ struct PreferencesView: View {
             )
             Spacer(minLength: 8)
             Toggle("Notifications from \(app.appName)", isOn: Binding(
-                get: { appPrefs[app.collectionPrefix] ?? true },
+                get: { appPrefs[app.collectionPrefix] ?? !(app.defaultOff ?? false) },
                 set: { appPrefs[app.collectionPrefix] = $0 }
             ))
             .labelsHidden()

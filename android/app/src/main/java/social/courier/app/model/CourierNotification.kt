@@ -27,6 +27,8 @@ data class CourierNotification(
     val threadRoot: String? = null,
     /** For a thread notification: how many replies this row stands for. */
     val count: Int? = null,
+    /** A picture standing for it (a status's bufo), shown beside the row. */
+    val image: String? = null,
 ) {
     val isIncomplete: Boolean
         get() = !incomplete.isNullOrEmpty()
@@ -89,6 +91,8 @@ data class CourierNotification(
             NotificationType.LIKE -> "liked your $subjectNoun$context"
             NotificationType.FAVORITE -> "favorited your $subjectNoun$context"
             NotificationType.REPLY -> "replied to you$context"
+            NotificationType.COMMENT -> "commented on your $subjectNoun$context"
+            NotificationType.STATUS -> "posted a status$context"
             NotificationType.REPOST -> "reposted your $subjectNoun$context"
             NotificationType.FOLLOW -> "followed you$context"
             NotificationType.MENTION -> "mentioned you$context"
@@ -132,6 +136,7 @@ enum class NotificationType {
     @SerializedName("like") LIKE,
     @SerializedName("favorite") FAVORITE,
     @SerializedName("reply") REPLY,
+    @SerializedName("comment") COMMENT,
     @SerializedName("repost") REPOST,
     @SerializedName("follow") FOLLOW,
     @SerializedName("mention") MENTION,
@@ -148,6 +153,7 @@ enum class NotificationType {
     @SerializedName("invite") INVITE,
     @SerializedName("blogPost") BLOG_POST,
     @SerializedName("thread") THREAD,
+    @SerializedName("status") STATUS,
     @SerializedName("generic") GENERIC,
     @SerializedName("unknown") UNKNOWN,
 }

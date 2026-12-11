@@ -62,6 +62,15 @@ type CatalogApp struct {
 	// SpacedustSources lists the "collection:field" pairs Spacedust needs to deliver
 	// notifications for this app. Omit for apps with no interactive notification model.
 	SpacedustSources []string `json:"spacedustSources,omitempty"`
+	// DefaultOff: no notifications until the person switches the app on
+	// (or adds it to their apps). For apps that tell you about others'
+	// activity, not yours (statuses from everyone you follow).
+	DefaultOff bool `json:"defaultOff,omitempty"`
+	// Kinds names the notification a source makes when the collection's
+	// name doesn't say it ("blog.pckt.mini.post:subject" is a comment,
+	// "...:reply.parent.uri" a reply): source → type ("comment", "mention").
+	// Sources without one are typed by their collection name.
+	Kinds map[string]string `json:"kinds,omitempty"`
 	// AliasSources are "collection:path" pairs in a user's own records whose
 	// value is another DID they own: Tangled repos have their own DIDs,
 	// declared in sh.tangled.repo (repoDid). Records naming such a DID
@@ -153,8 +162,8 @@ func DefaultCatalog() []CatalogApp {
 		{CollectionPrefix: "events.smokesignal", AppName: "Smoke Signal", AppURL: "https://smokesignal.events", Category: CategoryEvents, Description: "Events"},
 		{CollectionPrefix: "app.protoimsg.chat", AppName: "ProtoIMSG", AppURL: "https://protoimsg.app", Category: CategoryMessaging, Description: "Messaging"},
 		{CollectionPrefix: "space.roomy", AppName: "Roomy", AppURL: "https://roomy.space", Category: CategoryCommunities, Description: "Chat spaces"},
-		{CollectionPrefix: "pub.leaflet", AppName: "Leaflet.pub", AppURL: "https://leaflet.pub", Category: CategoryPublishing, Description: "Publishing"},
-		{CollectionPrefix: "blog.pckt", AppName: "pckt.blog", AppURL: "https://pckt.blog", Category: CategoryPublishing, Description: "Blogging"},
+		{CollectionPrefix: "pub.leaflet", AppName: "Leaflet", AppURL: "https://leaflet.pub", Category: CategoryPublishing, Description: "Publishing"},
+		{CollectionPrefix: "blog.pckt", AppName: "pckt", AppURL: "https://pckt.blog", Category: CategoryPublishing, Description: "Blogging"},
 	}
 }
 
@@ -239,6 +248,17 @@ func NotificationSources() []string {
 				seen[src] = true
 				out = append(out, src)
 			}
+		}
+	}
+	return out
+}
+
+// SourceKinds returns every app's kinds: source → notification type.
+func SourceKinds() map[string]string {
+	out := map[string]string{}
+	for _, app := range CatalogAll() {
+		for src, kind := range app.Kinds {
+			out[src] = kind
 		}
 	}
 	return out

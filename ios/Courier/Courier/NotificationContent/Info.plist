@@ -12,6 +12,7 @@
 				<string>like</string>
 				<string>favorite</string>
 				<string>reply</string>
+				<string>comment</string>
 				<string>repost</string>
 				<string>follow</string>
 				<string>mention</string>
@@ -28,6 +29,7 @@
 				<string>invite</string>
 				<string>blogPost</string>
 				<string>thread</string>
+				<string>status</string>
 			</array>
 			<key>UNNotificationExtensionInitialContentSizeRatio</key>
 			<real>0.3</real>

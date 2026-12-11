@@ -22,9 +22,13 @@ class NotificationService: UNNotificationServiceExtension {
         let info = content.userInfo
         let avatarURL = Self.url(info["fromAvatar"])
         let faviconURL = Self.url(info["appFavicon"])
+        // A picture standing for the notification (a status's bufo):
+        // the thumbnail beside it.
+        let pictureURL = Self.url(info["image"])
 
         var avatar: UIImage?
         var favicon: UIImage?
+        var picture: UIImage?
         let group = DispatchGroup()
         if let avatarURL {
             group.enter()
@@ -34,16 +38,23 @@ class NotificationService: UNNotificationServiceExtension {
             group.enter()
             Self.downloadImage(url: faviconURL) { favicon = $0; group.leave() }
         }
+        if let pictureURL {
+            group.enter()
+            Self.downloadImage(url: pictureURL) { picture = $0; group.leave() }
+        }
 
         group.notify(queue: .main) { [weak self] in
             guard let self, self.contentHandler != nil else { return }
+            if let picture, let attachment = Self.attachment(for: picture) {
+                content.attachments = [attachment]
+            }
             if let image = Self.senderImage(avatar: avatar, badge: favicon),
                let updated = self.communicationContent(content, image: image) {
                 self.deliver(updated)
                 return
             }
             // Fallback: the old look, the app's icon as a thumbnail.
-            if let attachment = Self.attachment(for: favicon ?? avatar) {
+            if content.attachments.isEmpty, let attachment = Self.attachment(for: favicon ?? avatar) {
                 content.attachments = [attachment]
             }
             self.deliver(content)

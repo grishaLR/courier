@@ -648,6 +648,18 @@ struct NotificationRow: View {
             }
 
             Spacer()
+
+            // A picture standing for it (a status's bufo).
+            if !showingDetails, let image = notification.image, let url = URL(string: image) {
+                AsyncImage(url: url) { picture in
+                    picture.resizable().scaledToFit()
+                } placeholder: {
+                    Color.clear
+                }
+                .frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .accessibilityHidden(true)
+            }
         }
         .padding(.vertical, 2)
     }
@@ -668,6 +680,7 @@ struct NotificationRow: View {
         case .like: return .pink
         case .favorite: return .yellow
         case .reply: return .blue
+        case .comment: return .blue
         case .repost: return .green
         case .follow: return .purple
         case .mention: return .orange
@@ -684,6 +697,7 @@ struct NotificationRow: View {
         case .invite: return .pink
         case .blogPost: return .blue
         case .thread: return .teal
+        case .status: return .orange
         case .generic: return .gray
         case .unknown: return .gray
         }

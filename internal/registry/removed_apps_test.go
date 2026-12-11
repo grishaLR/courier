@@ -66,3 +66,38 @@ func TestAppOwnsItsPrefixOverAnAlternative(t *testing.T) {
 		t.Fatalf("app.bsky → %+v", app)
 	}
 }
+
+// An app that's off by default stays off until switched on, and who
+// switched it on is listed for it.
+func TestDefaultOffApps(t *testing.T) {
+	SetCatalog([]CatalogApp{{CollectionPrefix: "io.zzstoatzz.status", AppName: "status", DefaultOff: true}})
+	t.Cleanup(func() { SetCatalog(nil) })
+	reg := New(redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()}))
+	ctx := context.Background()
+	const c = "io.zzstoatzz.status.record"
+	if reg.IsAppEnabled(ctx, "did:plc:me", c) {
+		t.Fatal("on without a setting")
+	}
+	if err := reg.SetAppPreferences(ctx, "did:plc:me", map[string]bool{"io.zzstoatzz.status": true}); err != nil {
+		t.Fatal(err)
+	}
+	if on, _ := reg.SwitchedOn(ctx, "io.zzstoatzz.status"); !reg.IsAppEnabled(ctx, "did:plc:me", c) || len(on) != 1 {
+		t.Fatalf("switched on: %v", on)
+	}
+	if err := reg.SetAppPreferences(ctx, "did:plc:me", map[string]bool{"io.zzstoatzz.status": false}); err != nil {
+		t.Fatal(err)
+	}
+	if on, _ := reg.SwitchedOn(ctx, "io.zzstoatzz.status"); reg.IsAppEnabled(ctx, "did:plc:me", c) || len(on) != 0 {
+		t.Fatalf("switched off: %v", on)
+	}
+	// Deleting the account takes it off the list.
+	if err := reg.SetAppPreferences(ctx, "did:plc:me", map[string]bool{"io.zzstoatzz.status": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Unregister(ctx, "did:plc:me"); err != nil {
+		t.Fatal(err)
+	}
+	if on, _ := reg.SwitchedOn(ctx, "io.zzstoatzz.status"); len(on) != 0 {
+		t.Fatalf("still listed after deletion: %v", on)
+	}
+}

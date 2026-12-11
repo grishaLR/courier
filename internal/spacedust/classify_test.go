@@ -53,3 +53,21 @@ func TestOtherAppsLinks(t *testing.T) {
 		}
 	}
 }
+
+// A link is typed by the catalog's kind for its source, as on Jetstream.
+func TestLinksTypedByKinds(t *testing.T) {
+	classifier.SetKinds(map[string]string{
+		"blog.pckt.mini.post:reply.parent.uri": "reply",
+		"blog.pckt.mini.post:subject":          "comment",
+	})
+	t.Cleanup(func() { classifier.SetKinds(nil) })
+	for source, want := range map[string]classifier.NotificationType{
+		"blog.pckt.mini.post:reply.parent.uri": classifier.Reply,
+		"blog.pckt.mini.post:subject":          classifier.Comment,
+		"blog.pckt.mini.follow:subject":        classifier.Follow,
+	} {
+		if n := classify(source, "did:plc:me"); n.Type != want || n.Source != source {
+			t.Errorf("%s: %s, want %s", source, n.Type, want)
+		}
+	}
+}

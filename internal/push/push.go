@@ -221,6 +221,9 @@ const (
 	// DataDetails is a signed link to the notification's details, for the
 	// expanded view; the first thing dropped when a push runs long.
 	DataDetails = "details"
+	// DataImage is a picture standing for the notification, shown where
+	// the app's icon would be: a status's custom emoji (a bufo).
+	DataImage = "image"
 )
 
 func (d *Dispatcher) sendAPNs(notif *Notification) *Result {
@@ -307,7 +310,7 @@ func androidChannelID(category string) string {
 	switch category {
 	case "like":
 		return "likes"
-	case "reply":
+	case "reply", "comment", "thread":
 		return "replies"
 	case "follow":
 		return "follows"
@@ -423,7 +426,7 @@ func fitNativePayload(n *Notification) *Notification {
 		switch k {
 		case "subjectText":
 			v = truncateUTF8(v, maxNativeText)
-		case "uri", "deepLink", "fromAvatar", "appFavicon", DataThread:
+		case "uri", "deepLink", "fromAvatar", "appFavicon", DataImage, DataThread:
 			if len(v) > maxNativeURL {
 				v = ""
 			}
@@ -442,7 +445,7 @@ func fitNativePayload(n *Notification) *Notification {
 	}
 	// Measured as encoded (escaping can multiply text): drop the extras
 	// in order, then cut the body, then the title, until it fits.
-	for _, k := range []string{DataDetails, "subjectText", "fromAvatar", "appFavicon", "deepLink", "fromName", "appName", "fromHandle"} {
+	for _, k := range []string{DataDetails, "subjectText", "fromAvatar", "appFavicon", DataImage, "deepLink", "fromName", "appName", "fromHandle"} {
 		if nativeSize(&out) <= maxNativeTotal {
 			return &out
 		}

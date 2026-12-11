@@ -21,6 +21,8 @@ func TestCatalogSourcesAreKnownKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	SetCatalog(apps)
+	t.Cleanup(func() { SetCatalog(nil); classifier.SetKinds(nil) })
+	classifier.SetKinds(SourceKinds())
 	sources := SpacedustSources()
 	if len(sources) == 0 {
 		t.Fatal("no sources")
@@ -34,8 +36,23 @@ func TestCatalogSourcesAreKnownKinds(t *testing.T) {
 		if strings.HasPrefix(collection, "app.bsky.") {
 			continue // classified by path
 		}
-		if classifier.InferType(collection) == classifier.Generic {
-			t.Errorf("%s: no notification type for %s", s, collection)
+		if classifier.KindFor(s) == classifier.Generic {
+			t.Errorf("%s: no notification type for %s (name it in the app's kinds)", s, collection)
+		}
+	}
+	// A kind must be a type Courier shows, for a source its app reads.
+	for _, app := range apps {
+		for src, kind := range app.Kinds {
+			if !classifier.NotificationType(kind).Known() {
+				t.Errorf("%s: kind %q for %s is no notification type", app.AppName, kind, src)
+			}
+			found := false
+			for _, own := range app.SpacedustSources {
+				found = found || own == src
+			}
+			if !found {
+				t.Errorf("%s: kind for %s, which isn't one of its sources", app.AppName, src)
+			}
 		}
 	}
 }

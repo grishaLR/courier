@@ -165,17 +165,25 @@ func blob(did string, n, parent map[string]interface{}) (Item, bool) {
 const MaxText = 2000
 
 // Text is a record's own words in full: the first of its usual text
-// fields, with a title's description after it.
+// fields, with a title's description after it. A document (Leaflet, pckt,
+// standard.site) reads as its title and body.
 func Text(record map[string]interface{}) string {
 	get := func(k string) string {
 		s, _ := record[k].(string)
 		return strings.TrimSpace(s)
 	}
 	text := ""
+	if body := DocumentText(record); body != "" {
+		text = body
+		if title := get("title"); title != "" {
+			text = title + "\n\n" + body
+		}
+	}
 	for _, k := range []string{"text", "body", "content", "description", "title", "name"} {
-		if text = get(k); text != "" {
+		if text != "" {
 			break
 		}
+		text = get(k)
 	}
 	if title, desc := get("title"), get("description"); title != "" && desc != "" && text == desc {
 		text = title + "\n\n" + desc
@@ -184,6 +192,51 @@ func Text(record map[string]interface{}) string {
 		text = string(r[:MaxText]) + "…"
 	}
 	return text
+}
+
+// DocumentText is a long-form document's body: standard.site's
+// textContent, or the plaintext of its blocks in order (Leaflet keeps its
+// words in pages of blocks, lists nesting theirs in children). "" for a
+// record that isn't one.
+func DocumentText(record map[string]interface{}) string {
+	if s, _ := record["textContent"].(string); strings.TrimSpace(s) != "" {
+		return strings.TrimSpace(s)
+	}
+	pages, ok := record["pages"]
+	if !ok {
+		if content, _ := record["content"].(map[string]interface{}); content != nil {
+			pages, ok = content["pages"]
+		}
+	}
+	if !ok {
+		return ""
+	}
+	var paras []string
+	n := 0
+	var walk func(v interface{})
+	walk = func(v interface{}) {
+		if n > MaxText {
+			return
+		}
+		switch x := v.(type) {
+		case []interface{}:
+			for _, e := range x {
+				walk(e)
+			}
+		case map[string]interface{}:
+			if s, _ := x["plaintext"].(string); strings.TrimSpace(s) != "" {
+				paras = append(paras, strings.TrimSpace(s))
+				n += len(s)
+			}
+			for _, k := range []string{"blocks", "block", "children", "content"} {
+				if c, ok := x[k]; ok {
+					walk(c)
+				}
+			}
+		}
+	}
+	walk(pages)
+	return strings.Join(paras, "\n\n")
 }
 
 // Via says how to reach media held by other records: records linking to

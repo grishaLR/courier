@@ -25,6 +25,8 @@ struct CourierNotification: Codable, Identifiable, Equatable {
     var threadRoot: String? = nil
     /// For a thread notification: how many replies this row stands for.
     var count: Int? = nil
+    /// A picture standing for it (a status's bufo), shown beside the row.
+    var image: String? = nil
 
     var id: String { uri + createdAt }
 
@@ -86,6 +88,8 @@ struct CourierNotification: Codable, Identifiable, Equatable {
         case .like: return "liked your \(subjectNoun)\(context)"
         case .favorite: return "favorited your \(subjectNoun)\(context)"
         case .reply: return "replied to you\(context)"
+        case .comment: return "commented on your \(subjectNoun)\(context)"
+        case .status: return "posted a status\(context)"
         case .repost: return "reposted your \(subjectNoun)\(context)"
         case .follow: return "followed you\(context)"
         case .mention: return "mentioned you\(context)"

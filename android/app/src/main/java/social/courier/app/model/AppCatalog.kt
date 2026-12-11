@@ -7,7 +7,9 @@ data class AppInfo(
     val category: String,
     val description: String? = null,
     val faviconUrl: String? = null,
-    val alternativeFor: String? = null
+    val alternativeFor: String? = null,
+    /** Off until switched on (statuses from everyone you follow). */
+    val defaultOff: Boolean = false
 )
 
 data class AppGroup(

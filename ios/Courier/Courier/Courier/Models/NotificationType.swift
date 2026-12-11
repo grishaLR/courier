@@ -4,6 +4,7 @@ enum NotificationType: String, Codable, CaseIterable {
     case like
     case favorite
     case reply
+    case comment
     case repost
     case follow
     case mention
@@ -20,6 +21,7 @@ enum NotificationType: String, Codable, CaseIterable {
     case invite
     case blogPost
     case thread
+    case status
     case generic
     case unknown
 
@@ -33,6 +35,7 @@ enum NotificationType: String, Codable, CaseIterable {
         case .like: return "Likes"
         case .favorite: return "Favorites"
         case .reply: return "Replies"
+        case .comment: return "Comments"
         case .repost: return "Reposts"
         case .follow: return "Follows"
         case .mention: return "Mentions"
@@ -49,6 +52,7 @@ enum NotificationType: String, Codable, CaseIterable {
         case .invite: return "Invites"
         case .blogPost: return "New Posts"
         case .thread: return "Threads"
+        case .status: return "Statuses"
         case .generic: return "Other"
         case .unknown: return "Other"
         }
@@ -59,6 +63,7 @@ enum NotificationType: String, Codable, CaseIterable {
         case .like: return "heart.fill"
         case .favorite: return "star.fill"
         case .reply: return "arrowshape.turn.up.left.fill"
+        case .comment: return "text.bubble.fill"
         case .repost: return "arrow.2.squarepath"
         case .follow: return "person.fill.badge.plus"
         case .mention: return "at"
@@ -75,6 +80,7 @@ enum NotificationType: String, Codable, CaseIterable {
         case .invite: return "envelope.open.fill"
         case .blogPost: return "doc.text.fill"
         case .thread: return "bubble.left.and.bubble.right.fill"
+        case .status: return "face.smiling"
         case .generic: return "bell.fill"
         case .unknown: return "bell.fill"
         }
