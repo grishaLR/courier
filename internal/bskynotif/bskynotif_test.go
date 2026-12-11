@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -520,5 +521,26 @@ func TestFetchPagingIsCapped(t *testing.T) {
 	}
 	if len(*got) != maxPages*pageLimit {
 		t.Fatalf("delivered %d, want %d", len(*got), maxPages*pageLimit)
+	}
+}
+
+// Sweeps run while no stream is up and once after, never on a healthy day.
+func TestSweepsOnlyDuringAndAfterAnOutage(t *testing.T) {
+	f := &Fetcher{}
+	ctx := context.Background()
+	up := true
+	covered := func(context.Context) bool { return up }
+	down := false
+	var got []bool
+	for _, u := range []bool{true, true, false, false, true, true, true} {
+		up = u
+		got = append(got, f.sweepDue(ctx, covered, &down))
+	}
+	want := []bool{false, false, true, true, true, false, false}
+	if !slices.Equal(got, want) {
+		t.Fatalf("sweeps %v, want %v", got, want)
+	}
+	if !f.sweepDue(ctx, nil, &down) {
+		t.Fatal("without a way to tell, sweep")
 	}
 }

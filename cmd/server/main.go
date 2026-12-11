@@ -1153,11 +1153,6 @@ func main() {
 	}
 	go syncer.Run(ctx)
 
-	// Users who granted Bluesky access are also fetched every few minutes,
-	// so they're notified even if every stream is down. Fetches triggered
-	// by stream events count, so a busy user isn't fetched twice.
-	go bskyFetcher.RunSweeps(ctx, syncer.Local)
-
 	// Apps that push to Courier (see internal/inbound). Pushes are relayed
 	// through the same preferences, moderation, inbox and device push as
 	// firehose notifications.
@@ -1262,6 +1257,25 @@ func main() {
 			time.Sleep(30 * time.Second)
 		}
 	}()
+
+	// Users who granted Bluesky access are fetched by sweeps only while no
+	// machine has a stream up (and once after): otherwise stream events
+	// trigger their fetches, each paging back to where the last stopped.
+	streamsUp := func(ctx context.Context) bool {
+		machines := []status.MachineHealth{localHealth()}
+		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if others, err := board.All(pctx); err == nil {
+			for _, m := range others {
+				if m.Machine != machineID {
+					machines = append(machines, m)
+				}
+			}
+		}
+		sd, js, covering := status.Merge(machines)
+		return covering || (sd != nil && sd.Connected) || (sd == nil && js != nil && js.Connected)
+	}
+	go bskyFetcher.RunSweeps(ctx, syncer.Local, streamsUp)
 
 	// Missed-activity catch-up: machines with a working stream move the
 	// shared clock; a stretch nobody covered becomes a window, filled into

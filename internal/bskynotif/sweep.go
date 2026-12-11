@@ -11,11 +11,12 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// DefaultSweepEvery is how often each user with a grant is fetched even
-// when no stream has said anything happened (Fetcher.SweepEvery). Fetches
-// are normally triggered by Spacedust or Jetstream events; the sweep is what
-// still notifies these users if every stream is down, or an event never
-// arrives.
+// DefaultSweepEvery is how often each user with a grant is fetched while no
+// stream is up (Fetcher.SweepEvery). Fetches are normally triggered by
+// Spacedust or Jetstream events, and each pages back to where the last one
+// stopped: an event a stream drops is delivered by the user's next fetch.
+// So sweeps run only during an outage, once when it ends (paging back over
+// the gap), and once at startup (in case every machine was down).
 const DefaultSweepEvery = 5 * time.Minute
 
 // firstSweepAfter is when the first sweep runs after startup.
@@ -138,9 +139,10 @@ func (g *Grants) IndexGrants(ctx context.Context) error {
 	return g.rdb.Set(ctx, indexedKey, "1", 0).Err()
 }
 
-// RunSweeps sweeps the users dids returns shortly after startup, then every
-// SweepEvery, until ctx is done.
-func (f *Fetcher) RunSweeps(ctx context.Context, dids func() []string) {
+// RunSweeps sweeps the users dids returns shortly after startup; then,
+// checking every SweepEvery, each round while covered says no stream is up,
+// and once when one is back. A nil covered sweeps every round.
+func (f *Fetcher) RunSweeps(ctx context.Context, dids func() []string, covered func(context.Context) bool) {
 	if f == nil {
 		return
 	}
@@ -155,12 +157,33 @@ func (f *Fetcher) RunSweeps(ctx context.Context, dids func() []string) {
 	}
 	t := time.NewTicker(f.sweepEvery())
 	defer t.Stop()
+	down := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			f.Sweep(ctx, dids())
+			if f.sweepDue(ctx, covered, &down) {
+				f.Sweep(ctx, dids())
+			}
 		}
 	}
+}
+
+// sweepDue says whether this round sweeps: while no stream is up, and the
+// first round after one is back (down tracks the outage between rounds).
+func (f *Fetcher) sweepDue(ctx context.Context, covered func(context.Context) bool, down *bool) bool {
+	if covered == nil || !covered(ctx) {
+		if !*down {
+			log.Printf("bskynotif: no stream is up: sweeping every %s", f.sweepEvery())
+		}
+		*down = true
+		return true
+	}
+	if *down {
+		log.Printf("bskynotif: a stream is back: one sweep over the gap")
+		*down = false
+		return true
+	}
+	return false
 }
