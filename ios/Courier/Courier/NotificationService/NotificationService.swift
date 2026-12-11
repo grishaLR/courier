@@ -28,7 +28,7 @@ class NotificationService: UNNotificationServiceExtension {
 
         var avatar: UIImage?
         var favicon: UIImage?
-        var picture: UIImage?
+        var picture: Data?
         let group = DispatchGroup()
         if let avatarURL {
             group.enter()
@@ -40,12 +40,12 @@ class NotificationService: UNNotificationServiceExtension {
         }
         if let pictureURL {
             group.enter()
-            Self.downloadImage(url: pictureURL) { picture = $0; group.leave() }
+            Self.downloadData(url: pictureURL) { picture = $0; group.leave() }
         }
 
         group.notify(queue: .main) { [weak self] in
             guard let self, self.contentHandler != nil else { return }
-            if let picture, let attachment = Self.attachment(for: picture) {
+            if let picture, let attachment = Self.pictureAttachment(picture) {
                 content.attachments = [attachment]
             }
             if let image = Self.senderImage(avatar: avatar, badge: favicon),
@@ -185,23 +185,39 @@ class NotificationService: UNNotificationServiceExtension {
     }()
 
     private static func downloadImage(url: URL, completion: @escaping (UIImage?) -> Void) {
+        downloadData(url: url) { completion($0.flatMap(UIImage.init(data:))) }
+    }
+
+    private static func downloadData(url: URL, completion: @escaping (Data?) -> Void) {
         urlSession.dataTask(with: url) { data, _, error in
-            guard let data, error == nil else {
-                completion(nil)
-                return
-            }
-            completion(UIImage(data: data))
+            completion(error == nil ? data : nil)
         }.resume()
+    }
+
+    /// The notification's picture: a GIF (a bufo) kept as it is, so the
+    /// expanded notification plays it without fetching it again; anything
+    /// else as a JPEG.
+    private static func pictureAttachment(_ data: Data) -> UNNotificationAttachment? {
+        guard data.starts(with: Array("GIF8".utf8)) else {
+            return attachment(for: UIImage(data: data), identifier: "picture")
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".gif")
+        do {
+            try data.write(to: url)
+            return try UNNotificationAttachment(identifier: "picture", url: url, options: nil)
+        } catch {
+            return attachment(for: UIImage(data: data), identifier: "picture")
+        }
     }
 
     /// A JPEG copy of the image as an attachment (notifications don't
     /// support WebP, which many avatars are).
-    private static func attachment(for image: UIImage?) -> UNNotificationAttachment? {
+    private static func attachment(for image: UIImage?, identifier: String = "media") -> UNNotificationAttachment? {
         guard let image, let jpeg = image.jpegData(compressionQuality: 0.8) else { return nil }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
         do {
             try jpeg.write(to: url)
-            return try UNNotificationAttachment(identifier: "media", url: url, options: nil)
+            return try UNNotificationAttachment(identifier: identifier, url: url, options: nil)
         } catch {
             return nil
         }

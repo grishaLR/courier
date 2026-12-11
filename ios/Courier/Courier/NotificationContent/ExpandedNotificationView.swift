@@ -11,53 +11,106 @@ struct ExpandedNotificationView: View {
     @ObservedObject var model: ExpandedModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                if !model.title.isEmpty {
-                    Text(model.title)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                if !model.headline.isEmpty {
-                    Text(model.headline)
-                        .font(.subheadline.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 14) {
+            // Who and where, as the banner had them: iOS hides the banner's
+            // own avatar while this view shows.
+            HStack(alignment: .center, spacing: 12) {
+                SenderAvatar(avatar: model.avatar, badge: model.badge)
+                VStack(alignment: .leading, spacing: 3) {
+                    if !model.headline.isEmpty {
+                        Text(model.headline)
+                            .font(.subheadline.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    let source = model.source.isEmpty ? model.title : model.source
+                    if !source.isEmpty {
+                        Text(source)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
             }
-            if let details = model.details, details.hasContent {
-                content(details)
-            } else {
-                if !model.preview.isEmpty {
-                    Text(model.preview)
-                        .font(.subheadline)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if model.loading {
-                    ProgressView().controlSize(.small)
+            Divider()
+            VStack(alignment: .leading, spacing: 12) {
+                if let details = model.details, details.hasContent {
+                    content(details)
+                } else {
+                    if !model.preview.isEmpty {
+                        Text(model.preview)
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    // The picture needs no details: it came with the push.
+                    if let picture = model.picture {
+                        StickerImage(url: picture)
+                    }
+                    if model.loading {
+                        ProgressView().controlSize(.small)
+                    }
                 }
             }
         }
-        .padding(16)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 18)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private func content(_ d: NotificationDetails) -> some View {
         if let p = d.profile {
-            ProfileCardView(card: p)
+            // The header already shows their avatar.
+            ProfileCardView(card: p, showAvatar: model.avatar == nil)
         }
         if let theirs = d.theirs {
-            SideView(side: theirs, quoted: false)
+            SideView(side: theirs, quoted: false, picture: model.picture)
         }
         if let subject = d.subject {
             // Under their words, what they answered: yours, set back.
-            SideView(side: subject, quoted: d.theirs != nil)
+            SideView(side: subject, quoted: d.theirs != nil, picture: model.picture)
         }
+    }
+}
+
+/// The sender's avatar with the app's icon badged on it, as in the banner.
+struct SenderAvatar: View {
+    let avatar: URL?
+    let badge: URL?
+    private let side: CGFloat = 44
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Group {
+                if let avatar {
+                    AnimatedImage(url: avatar, size: side, fill: true)
+                } else if let badge {
+                    AnimatedImage(url: badge, size: side, fill: true)
+                } else {
+                    Image(systemName: "person.fill")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: side, height: side)
+            .background(.secondary.opacity(0.15))
+            .clipShape(Circle())
+
+            if avatar != nil, let badge {
+                AnimatedImage(url: badge, size: 18, fill: true)
+                    .frame(width: 18, height: 18)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .padding(2)
+                    .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 6))
+                    .offset(x: 4, y: 4)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
 struct SideView: View {
     let side: DetailSide
     let quoted: Bool
+    /// The notification's own picture (a status's bufo): a sticker, playing.
+    var picture: URL? = nil
 
     var body: some View {
         let inner = VStack(alignment: .leading, spacing: 8) {
@@ -72,6 +125,8 @@ struct SideView: View {
                     Label("Media labelled adult or graphic", systemImage: "eye.slash")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                } else if let picture, first.thumb == picture.absoluteString {
+                    StickerImage(url: picture)
                 } else {
                     LargeMedia(item: first, more: side.items.count - 1 + side.more)
                 }
@@ -133,10 +188,11 @@ struct LargeMedia: View {
 
 struct ProfileCardView: View {
     let card: ProfileCard
+    var showAvatar = true
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            avatar
+            if showAvatar { avatar }
             VStack(alignment: .leading, spacing: 4) {
                 Text(card.name)
                     .font(.headline)
