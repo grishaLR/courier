@@ -259,3 +259,15 @@ func TestDocumentText(t *testing.T) {
 		t.Errorf("post = %q", got)
 	}
 }
+
+// A Leaflet comment's words are its plaintext.
+func TestTextLeafletComment(t *testing.T) {
+	rec := map[string]interface{}{
+		"$type":     "pub.leaflet.comment",
+		"plaintext": "  love the second stanza  ",
+		"subject":   "at://did:plc:me/site.standard.document/3n",
+	}
+	if got := Text(rec); got != "love the second stanza" {
+		t.Fatalf("%q", got)
+	}
+}

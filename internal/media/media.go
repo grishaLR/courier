@@ -179,7 +179,8 @@ func Text(record map[string]interface{}) string {
 			text = title + "\n\n" + body
 		}
 	}
-	for _, k := range []string{"text", "body", "content", "description", "title", "name"} {
+	// plaintext: a Leaflet comment's words.
+	for _, k := range []string{"text", "plaintext", "body", "content", "description", "title", "name"} {
 		if text != "" {
 			break
 		}
