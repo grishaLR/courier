@@ -49,6 +49,10 @@ type Device struct {
 	// Checks: the app ignores check pushes quietly, so it can get real
 	// ones (older Android apps would show one; theirs is a dry run).
 	Checks bool `json:"checks,omitempty"`
+	// ActiveAt: the last time someone used one of the device's
+	// notifications: expanded it to see more, or tapped one of its actions
+	// (unix seconds; 0: never).
+	ActiveAt int64 `json:"activeAt,omitempty"`
 
 	// NotificationsOn is what the app reported with this registration;
 	// nil: it didn't say. PutDevice turns it into NotifOffSince.
@@ -213,7 +217,7 @@ func (r *Registry) PutDevice(ctx context.Context, did string, d Device) error {
 	// registration means the app is there: no rejected token stands.
 	now := time.Now().Unix()
 	d.AddedAt, d.LastSeen = now, now
-	d.PushedAt, d.DeadSince, d.NotifOffSince = 0, 0, 0
+	d.PushedAt, d.DeadSince, d.NotifOffSince, d.ActiveAt = 0, 0, 0, 0
 	report := ""
 	if d.NotificationsOn != nil {
 		report = "0"
@@ -277,6 +281,7 @@ if old then
 	if new.name == nil or new.name == '' then new.name = old.name end
 	if old.token == new.token then new.pushedAt = old.pushedAt end
 	new.notifOffSince = old.notifOffSince
+	new.activeAt = old.activeAt
 end
 if ARGV[5] == '1' then
 	new.notifOffSince = nil
@@ -421,6 +426,28 @@ for i = 1, #all, 2 do
 	end
 end
 return 0
+`)
+
+// MarkActive records that someone used one of the device's notifications
+// (at most once a minute). False if there's no such device.
+func (r *Registry) MarkActive(ctx context.Context, did, id string) (bool, error) {
+	if did == "" || id == "" {
+		return false, nil
+	}
+	now := time.Now().Unix()
+	return markActiveScript.Run(ctx, r.rdb, []string{devicesKey(did)}, id, now, now-60).Bool()
+}
+
+// KEYS: devices. ARGV: id, now, stale-before.
+var markActiveScript = redis.NewScript(`
+local v = redis.call('HGET', KEYS[1], ARGV[1])
+if not v then return 0 end
+local d = cjson.decode(v)
+if (tonumber(d.activeAt) or 0) < tonumber(ARGV[3]) then
+	d.activeAt = tonumber(ARGV[2])
+	redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(d))
+end
+return 1
 `)
 
 // SetNotifications records whether the device lets Courier show

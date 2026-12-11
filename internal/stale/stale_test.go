@@ -3,6 +3,7 @@ package stale
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ type fixture struct {
 	orphaned []string // sessions ended after their account was gone
 	deleted  []string
 	notified []string
+	notices  []Notice
 }
 
 func setup(t *testing.T) *fixture {
@@ -67,8 +69,11 @@ func setup(t *testing.T) *fixture {
 			}
 			return CheckAccepted
 		},
-		Notify: func(s string) { f.notified = append(f.notified, s) },
-		Now:    func() time.Time { return now },
+		Notify: func(n Notice) {
+			f.notified = append(f.notified, n.Summary)
+			f.notices = append(f.notices, n)
+		},
+		Now: func() time.Time { return now },
 	}
 	return f
 }
@@ -329,5 +334,152 @@ func TestCheckCounting(t *testing.T) {
 	f.run()
 	if len(f.checked) != 1 || f.checked[0] != "fcm" {
 		t.Fatalf("second run checked %v", f.checked)
+	}
+}
+
+// Approve: what's due waits for an admin; approving the report carries it
+// out, once.
+func TestApproveWaits(t *testing.T) {
+	f := setup(t)
+	f.s.Enabled, f.s.Approve = true, true
+	f.account("did:a", "a.test", registry.Device{ID: "gone", Platform: "ios", DeadSince: ago(8 * day)})
+	f.account("did:b", "b.test", registry.Device{ID: "fine", Token: "f-tok", Platform: "ios", PushedAt: ago(time.Hour)})
+	ctx := context.Background()
+
+	rep := f.run()
+	if len(f.deleted) != 0 || len(f.devices("did:a")) != 1 {
+		t.Fatalf("acted without approval: deleted %v", f.deleted)
+	}
+	if rep.Pending() != 2 {
+		t.Fatalf("pending %d: %+v", rep.Pending(), rep.Entries)
+	}
+	if len(f.notices) != 1 || f.notices[0].Pending != 2 || f.notices[0].Sig == "" || len(f.notices[0].Lines) != 2 {
+		t.Fatalf("notices: %+v", f.notices)
+	}
+	if want := "Signed out 0 device(s), deleted 0 account(s); 2 waiting for your approval"; f.notified[0] != want {
+		t.Fatalf("summary %q", f.notified[0])
+	}
+	if f.notices[0].Lines[1] != "delete a.test: no device left, no one signed in" {
+		t.Fatalf("lines: %q", f.notices[0].Lines)
+	}
+	// The same report again: no new push.
+	f.run()
+	if len(f.notices) != 1 {
+		t.Fatalf("pushed the same report again: %+v", f.notices)
+	}
+
+	sig := f.notices[0].Sig
+	if _, err := f.s.Apply(ctx, "nope"); err != ErrStale {
+		t.Fatalf("wrong sig: %v", err)
+	}
+	rep, err := f.s.Apply(ctx, sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.deleted) != 1 || f.deleted[0] != "did:a" {
+		t.Fatalf("deleted: %v", f.deleted)
+	}
+	if rep.Pending() != 0 || !strings.HasPrefix(Summary(rep), "Signed out 1 device(s), deleted 1 account(s)") {
+		t.Fatalf("after: %q", Summary(rep))
+	}
+	if _, err := f.s.Apply(ctx, sig); err == nil {
+		t.Fatal("applied the same approval twice")
+	}
+	if len(f.devices("did:b")) != 1 {
+		t.Fatal("did:b touched")
+	}
+}
+
+// Approval covers only what was shown, as it still is: someone signed back
+// in keeps their account; something newly due waits for the next report.
+func TestApproveOnlyWhatStillHolds(t *testing.T) {
+	f := setup(t)
+	f.s.Enabled, f.s.Approve = true, true
+	f.account("did:a", "a.test", registry.Device{ID: "gone", Platform: "ios", DeadSince: ago(8 * day)})
+	f.account("did:b", "b.test", registry.Device{ID: "gone", Platform: "ios", DeadSince: ago(9 * day)})
+	f.run()
+	sig := f.notices[0].Sig
+
+	f.web["did:a"] = true // signed back in on the web
+	f.account("did:c", "c.test", registry.Device{ID: "gone", Platform: "ios", DeadSince: ago(8 * day)})
+	rep, err := f.s.Apply(context.Background(), sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.deleted) != 1 || f.deleted[0] != "did:b" {
+		t.Fatalf("deleted: %v", f.deleted)
+	}
+	if _, err := f.reg.GetUser(context.Background(), "did:c"); err != nil {
+		t.Fatal("did:c deleted without approval")
+	}
+	if rep.Pending() != 2 { // did:c's device and account
+		t.Fatalf("pending after: %+v", rep.Entries)
+	}
+	// did:a's device was approved and still due: it goes; the account,
+	// signed in, stays.
+	if len(f.devices("did:a")) != 0 {
+		t.Fatal("did:a's dead device kept")
+	}
+	if _, err := f.reg.GetUser(context.Background(), "did:a"); err != nil {
+		t.Fatal("did:a deleted while signed in")
+	}
+}
+
+// One sweep at a time.
+func TestBusy(t *testing.T) {
+	f := setup(t)
+	f.rdb.Set(context.Background(), lockKey, "1", time.Minute)
+	if _, err := f.s.Run(context.Background()); err != ErrBusy {
+		t.Fatalf("run: %v", err)
+	}
+	if _, err := f.s.Apply(context.Background(), "x"); err != ErrBusy {
+		t.Fatalf("apply: %v", err)
+	}
+}
+
+// An approved account deletion waits when one of its devices became due
+// after the report: deleting the account would take that device too.
+func TestApproveHoldsAccountWithUnapprovedDevice(t *testing.T) {
+	f := setup(t)
+	f.s.Enabled, f.s.Approve = true, true
+	f.account("did:a", "a.test", registry.Device{ID: "gone", Platform: "ios", DeadSince: ago(8 * day)})
+	f.run()
+	sig := f.notices[0].Sig
+
+	f.account("did:a", "a.test", registry.Device{ID: "late", Platform: "ios", DeadSince: ago(8 * day)})
+	rep, err := f.s.Apply(context.Background(), sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.deleted) != 0 {
+		t.Fatalf("deleted %v with an unapproved device on it", f.deleted)
+	}
+	devs := f.devices("did:a")
+	if len(devs) != 1 || devs[0].ID != "late" {
+		t.Fatalf("devices: %+v", devs)
+	}
+	if rep.Pending() != 2 { // "late" and the account
+		t.Fatalf("pending: %+v", rep.Entries)
+	}
+}
+
+// A run that outlasted its lock doesn't free the next run's.
+func TestLockIsOwned(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	unlock, err := f.s.lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rdb.Set(ctx, lockKey, "someone-else", time.Minute) // expired, retaken
+	unlock()
+	if v, _ := f.rdb.Get(ctx, lockKey).Result(); v != "someone-else" {
+		t.Fatalf("freed another run's lock: %q", v)
+	}
+	f.rdb.Del(ctx, lockKey)
+	unlock, _ = f.s.lock(ctx)
+	unlock()
+	if n, _ := f.rdb.Exists(ctx, lockKey).Result(); n != 0 {
+		t.Fatal("own lock kept")
 	}
 }

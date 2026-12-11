@@ -296,3 +296,71 @@ func TestFitNativePayload(t *testing.T) {
 		t.Fatalf("unexpected data: %v", n.Data)
 	}
 }
+
+// The details link fits an ordinary push, and goes first when a push runs
+// long.
+func TestFitNativePayloadDetails(t *testing.T) {
+	link := strings.Repeat("a", 300) + "." + strings.Repeat("b", 22)
+	n := fitNativePayload(&Notification{Title: "hi", Body: "there", Data: map[string]string{DataDetails: link, "type": "like"}})
+	if n.Data[DataDetails] != link {
+		t.Fatalf("link dropped from a small push: %v", n.Data)
+	}
+	big := strings.Repeat("x", 5000)
+	n = fitNativePayload(&Notification{Title: big, Body: big, Data: map[string]string{
+		DataDetails: link, "subjectText": big, "type": "like",
+		"fromAvatar": "https://x/" + strings.Repeat("y", 380), "appFavicon": "https://x/" + strings.Repeat("y", 380),
+		"deepLink": "https://x/" + strings.Repeat("y", 380), "uri": "at://" + strings.Repeat("y", 390),
+		"fromName": strings.Repeat("n", 120), "appName": strings.Repeat("n", 120), "fromHandle": strings.Repeat("n", 120),
+	}})
+	b, _ := json.Marshal(map[string]any{"data": n.Data, "notification": map[string]string{"title": n.Title, "body": n.Body}})
+	if len(b) > 4000 {
+		t.Fatalf("payload %d bytes", len(b))
+	}
+	if _, ok := n.Data[DataDetails]; ok {
+		t.Fatalf("link kept in a push near the limit")
+	}
+	// Just over with the link: only the link goes.
+	url := "https://x/" + strings.Repeat("u", 380)
+	long := strings.Repeat("l", 650)
+	n = fitNativePayload(&Notification{Title: strings.Repeat("t", 150), Body: strings.Repeat("b", 500), Data: map[string]string{
+		DataDetails: long, "subjectText": strings.Repeat("s", 290), "type": "like",
+		"fromAvatar": url, "appFavicon": url, "deepLink": url, "uri": url,
+	}})
+	if _, ok := n.Data[DataDetails]; ok || n.Data["subjectText"] == "" || len(n.Body) != 500 {
+		t.Fatalf("link %v, text %d, body %d", ok, len(n.Data["subjectText"]), len(n.Body))
+	}
+}
+
+// Escaping counts: text that grows when encoded (quotes, control
+// characters) can't push the encoded payload past the limit.
+func TestFitNativePayloadEscaped(t *testing.T) {
+	esc := strings.Repeat("\x01", 140) // 6 bytes each, encoded
+	link := strings.Repeat("a", 650)
+	n := fitNativePayload(&Notification{Title: esc, Body: strings.Repeat("\"", 480), Data: map[string]string{
+		DataDetails: link, "subjectText": strings.Repeat("\x02", 290), "type": "reply",
+		"fromName": strings.Repeat("\x03", 120), "appName": strings.Repeat("\x04", 120),
+	}})
+	b, _ := json.Marshal(map[string]any{"data": n.Data, "title": n.Title, "body": n.Body,
+		"notification": map[string]string{"title": n.Title, "body": n.Body}})
+	if len(b) > 4000 {
+		t.Fatalf("payload %d bytes", len(b))
+	}
+	if _, ok := n.Data[DataDetails]; ok {
+		t.Fatal("link kept in a push that encodes near the limit")
+	}
+}
+
+// Web Push drops the link before the preview.
+func TestWebPushDropsLinkFirst(t *testing.T) {
+	b, err := webPushPayload(&Notification{Title: "t", Body: strings.Repeat("b", 2400), Data: map[string]string{
+		DataDetails: strings.Repeat("a", 700), "subjectText": strings.Repeat("s", 1000),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]string
+	json.Unmarshal(b, &m)
+	if m[DataDetails] != "" || m["subjectText"] == "" {
+		t.Fatalf("link %d bytes, preview %d bytes", len(m[DataDetails]), len(m["subjectText"]))
+	}
+}

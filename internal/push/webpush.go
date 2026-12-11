@@ -170,7 +170,7 @@ func webPushPayload(notif *Notification) ([]byte, error) {
 
 	var b []byte
 	var err error
-	for _, drop := range []string{"", "subjectText", "fromAvatar", "appFavicon", "fromDid"} {
+	for _, drop := range []string{"", DataDetails, "subjectText", "fromAvatar", "appFavicon", "fromDid"} {
 		if drop != "" {
 			delete(msg, drop)
 		}

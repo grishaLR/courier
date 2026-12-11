@@ -11,6 +11,9 @@
 //     signed out once its session has ended too;
 //   - an account with no device left and no one signed in is deleted.
 //
+// With Approve, what's due waits for an admin to approve it from the
+// report's push (Apply); the rest (rejected tokens) is still done.
+//
 // Until Enabled, it only reports what it would do. Check pushes are still
 // sent, so the report can say which tokens are dead; an accepted one is
 // recorded (a push went through, as for any push), a rejection isn't.
@@ -20,9 +23,11 @@ package stale
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -45,6 +50,18 @@ const (
 
 	reportKey = "sweep:report"
 	sigKey    = "sweep:report:sig"
+	lockKey   = "sweep:lock"
+	// lockTTL outlasts any run; a crashed one frees it after.
+	lockTTL = 10 * time.Minute
+)
+
+var (
+	// ErrStale: what was approved isn't the latest report any more.
+	ErrStale = errors.New("the report changed since: the latest one has what's waiting")
+	// ErrBusy: a sweep is running.
+	ErrBusy = errors.New("a sweep is running")
+	// ErrNothing: the report has nothing waiting for approval.
+	ErrNothing = errors.New("nothing to approve")
 )
 
 // Sweeper holds what the sweep needs from the server.
@@ -64,10 +81,27 @@ type Sweeper struct {
 	// service's answer. It stores nothing: the sweep does, when Enabled.
 	Check func(ctx context.Context, did string, d registry.Device) CheckResult
 	// Notify tells the admins what changed (a push to them).
-	Notify func(summary string)
+	Notify func(Notice)
 	// Enabled: act. Otherwise only report.
 	Enabled bool
+	// Approve: when Enabled, sign out and delete only what an admin
+	// approved (Apply).
+	Approve bool
 	Now     func() time.Time
+
+	// allow: during Apply, the entries approved (entryKey).
+	allow map[string]bool
+}
+
+// Notice is what the admins' push says.
+type Notice struct {
+	Summary string
+	// Lines: one per entry due now ("delete account alice.test: ...").
+	Lines []string
+	// Sig names the report; Apply takes it back. Pending > 0: the push can
+	// offer to approve.
+	Sig     string
+	Pending int
 }
 
 // CheckResult is what the push service said about a check push.
@@ -101,7 +135,11 @@ type Entry struct {
 	// later than At: scheduled.
 	Since int64 `json:"since"`
 	On    int64 `json:"on"`
+	// Pending: due, waiting for an admin's approval.
+	Pending bool `json:"pending,omitempty"`
 }
+
+func entryKey(did, device, action string) string { return did + "|" + device + "|" + action }
 
 // Report is what one run found.
 type Report struct {
@@ -111,10 +149,11 @@ type Report struct {
 	Entries []Entry `json:"entries"`
 }
 
-// Due counts the device and account entries due now.
+// Due counts the device and account entries due now (and not waiting
+// for approval).
 func (r *Report) Due() (devices, accounts int) {
 	for _, e := range r.Entries {
-		if e.On > r.At {
+		if e.On > r.At || e.Pending {
 			continue
 		}
 		if e.Device == "" {
@@ -124,6 +163,29 @@ func (r *Report) Due() (devices, accounts int) {
 		}
 	}
 	return
+}
+
+// Pending counts the entries waiting for approval.
+func (r *Report) Pending() int {
+	n := 0
+	for _, e := range r.Entries {
+		if e.Pending {
+			n++
+		}
+	}
+	return n
+}
+
+// mayAct says whether the sweep may carry out the entry now.
+func (s *Sweeper) mayAct(key string) bool {
+	switch {
+	case !s.Enabled:
+		return false
+	case s.allow != nil:
+		return s.allow[key]
+	default:
+		return !s.Approve
+	}
 }
 
 func (s *Sweeper) now() time.Time {
@@ -136,6 +198,77 @@ func (s *Sweeper) now() time.Time {
 // Run sweeps every account once, stores the report and, when it changed,
 // tells the admins.
 func (s *Sweeper) Run(ctx context.Context) (*Report, error) {
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return s.run(ctx)
+}
+
+// lock takes the sweep lock, or ErrBusy. The unlock only frees it while
+// it's still this run's: one that outlasted lockTTL mustn't free the next
+// run's.
+func (s *Sweeper) lock(ctx context.Context) (func(), error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return nil, err
+	}
+	token := hex.EncodeToString(buf)
+	ok, err := s.RDB.SetNX(ctx, lockKey, token, lockTTL).Result()
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrBusy
+	}
+	return func() {
+		unlockScript.Run(context.WithoutCancel(ctx), s.RDB, []string{lockKey}, token)
+	}, nil
+}
+
+var unlockScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0
+`)
+
+// Apply carries out what the report named by sig has waiting for
+// approval, as far as it still holds: an account someone signed back in to
+// is kept. A newer report than sig: ErrStale, and the admins get it.
+func (s *Sweeper) Apply(ctx context.Context, sig string) (*Report, error) {
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	cur, err := s.RDB.Get(ctx, sigKey).Result()
+	if err != nil && err != redis.Nil {
+		return nil, err
+	}
+	if sig == "" || cur != sig {
+		return nil, ErrStale
+	}
+	last, err := LastReport(ctx, s.RDB)
+	if err != nil {
+		return nil, err
+	}
+	allow := map[string]bool{}
+	if last != nil {
+		for _, e := range last.Entries {
+			if e.Pending {
+				allow[entryKey(e.DID, e.Device, e.Action)] = true
+			}
+		}
+	}
+	if len(allow) == 0 {
+		return nil, ErrNothing
+	}
+	t := *s
+	t.allow = allow
+	return t.run(ctx)
+}
+
+func (s *Sweeper) run(ctx context.Context) (*Report, error) {
 	now := s.now()
 	rep := &Report{At: now.Unix(), DryRun: !s.Enabled, Entries: []Entry{}}
 	dids, err := s.DIDs(ctx)
@@ -209,6 +342,7 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 	allGo := true
 	going := map[string]bool{} // sessions of devices on their way out
 	var due []registry.Device
+	devicePending := false
 	for _, d := range devs {
 		e, ok := deviceEntry(d, now, live)
 		if !ok {
@@ -216,6 +350,10 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 			continue
 		}
 		e.DID, e.Handle = did, handle
+		if e.On <= now.Unix() && s.Enabled && !s.mayAct(entryKey(did, d.ID, e.Action)) {
+			e.Pending = true
+			devicePending = true
+		}
 		rep.Entries = append(rep.Entries, e)
 		if d.Session != "" {
 			going[d.Session] = true
@@ -226,7 +364,7 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 		if e.Since > lastSince {
 			lastSince = e.Since
 		}
-		if e.On <= now.Unix() {
+		if e.On <= now.Unix() && !e.Pending {
 			due = append(due, d)
 		}
 	}
@@ -249,7 +387,14 @@ func (s *Sweeper) account(ctx context.Context, did string, now time.Time, rep *R
 		}
 		// Since: when the last device's reason began (0 with no devices:
 		// unknown).
-		rep.Entries = append(rep.Entries, Entry{DID: did, Handle: handle, Action: "delete account", Reason: reason, Since: since, On: on})
+		e := Entry{DID: did, Handle: handle, Action: "delete account", Reason: reason, Since: since, On: on}
+		// A device on it waiting for approval holds the account too:
+		// deleting it would take that device with it.
+		if on <= now.Unix() && s.Enabled && (devicePending || !s.mayAct(entryKey(did, "", e.Action))) {
+			e.Pending = true
+			deleteAccount = false
+		}
+		rep.Entries = append(rep.Entries, e)
 	}
 	if !s.Enabled {
 		return nil
@@ -329,15 +474,37 @@ func (s *Sweeper) store(ctx context.Context, rep *Report) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%v|", rep.DryRun)
 	for _, e := range rep.Entries {
-		fmt.Fprintf(&b, "%s/%s/%s/%v;", e.DID, e.Device, e.Action, e.On <= rep.At)
+		fmt.Fprintf(&b, "%s/%s/%s/%v/%v;", e.DID, e.Device, e.Action, e.On <= rep.At, e.Pending)
 	}
 	sum := sha256.Sum256([]byte(b.String()))
 	sig := hex.EncodeToString(sum[:8])
 	old, _ := s.RDB.GetSet(ctx, sigKey, sig).Result()
 	acted := s.Enabled && devices+accounts > 0
 	if s.Notify != nil && (acted || (sig != old && len(rep.Entries) > 0)) {
-		s.Notify(summary)
+		n := Notice{Summary: summary, Sig: sig, Pending: rep.Pending()}
+		for _, e := range rep.Entries {
+			if e.On <= rep.At {
+				n.Lines = append(n.Lines, e.Line())
+			}
+		}
+		s.Notify(n)
 	}
+}
+
+// Line describes the entry in a few words, for the admins' push.
+func (e Entry) Line() string {
+	who := e.Handle
+	if who == "" {
+		who = e.DID
+	}
+	if e.Device == "" {
+		return fmt.Sprintf("delete %s: %s", who, e.Reason)
+	}
+	dev := e.Name
+	if dev == "" {
+		dev = e.Platform
+	}
+	return fmt.Sprintf("sign out %s's %s: %s", who, dev, e.Reason)
 }
 
 // Summary is one line for the admins' push and the log.
@@ -356,6 +523,9 @@ func Summary(rep *Report) string {
 	s := fmt.Sprintf("%s %d device(s), %s %d account(s)", verb, devices, del, accounts)
 	if later > 0 {
 		s += fmt.Sprintf("; %d more scheduled", later)
+	}
+	if p := rep.Pending(); p > 0 {
+		s += fmt.Sprintf("; %d waiting for your approval", p)
 	}
 	if rep.Checked > 0 {
 		s += fmt.Sprintf("; %d check push(es)", rep.Checked)

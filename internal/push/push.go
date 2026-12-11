@@ -3,6 +3,7 @@ package push
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -217,6 +218,9 @@ const (
 	// Push's topic, and the Android app's notification id. At most 32
 	// characters of [A-Za-z0-9_-].
 	DataGroup = "group"
+	// DataDetails is a signed link to the notification's details, for the
+	// expanded view; the first thing dropped when a push runs long.
+	DataDetails = "details"
 )
 
 func (d *Dispatcher) sendAPNs(notif *Notification) *Result {
@@ -404,6 +408,10 @@ const (
 	maxNativeText  = 300 // subjectText
 	maxNativeURL   = 400
 	maxNativeOther = 128
+	maxNativeLink  = 700 // DataDetails
+	// maxNativeTotal: past this the details link is dropped (the expanded
+	// view then shows what the push has), to stay clear of 4 KB.
+	maxNativeTotal = 3700
 )
 
 func fitNativePayload(n *Notification) *Notification {
@@ -419,6 +427,10 @@ func fitNativePayload(n *Notification) *Notification {
 			if len(v) > maxNativeURL {
 				v = ""
 			}
+		case DataDetails:
+			if len(v) > maxNativeLink {
+				v = ""
+			}
 		default:
 			if len(v) > maxNativeOther {
 				v = ""
@@ -428,5 +440,44 @@ func fitNativePayload(n *Notification) *Notification {
 			out.Data[k] = v
 		}
 	}
+	// Measured as encoded (escaping can multiply text): drop the extras
+	// in order, then cut the body, then the title, until it fits.
+	for _, k := range []string{DataDetails, "subjectText", "fromAvatar", "appFavicon", "deepLink", "fromName", "appName", "fromHandle"} {
+		if nativeSize(&out) <= maxNativeTotal {
+			return &out
+		}
+		delete(out.Data, k)
+	}
+	for nativeSize(&out) > maxNativeTotal && (out.Body != "" || out.Title != "") {
+		if out.Body != "" {
+			out.Body = shrinkUTF8(out.Body)
+		} else {
+			out.Title = shrinkUTF8(out.Title)
+		}
+	}
 	return &out
+}
+
+// shrinkUTF8 cuts s to about two thirds, on a character boundary.
+func shrinkUTF8(s string) string {
+	keep := len(s) * 2 / 3
+	if keep < 8 {
+		return ""
+	}
+	return truncateUTF8(s, keep)
+}
+
+// nativeSize is the push's size as encoded, with FCM's title and body
+// twice (notification and data); escaping counts.
+func nativeSize(n *Notification) int {
+	b, err := json.Marshal(map[string]any{
+		"data":         n.Data,
+		"title":        n.Title,
+		"body":         n.Body,
+		"notification": map[string]string{"title": n.Title, "body": n.Body},
+	})
+	if err != nil {
+		return 1 << 20
+	}
+	return len(b)
 }
