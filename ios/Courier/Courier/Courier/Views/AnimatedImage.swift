@@ -89,22 +89,72 @@ struct AnimatedImage: View {
     }
 }
 
-/// UIImageView plays a UIImage's frames; SwiftUI's Image shows only one.
+/// Shows a UIImage, playing its frames when it has them. SwiftUI's Image
+/// shows only one.
 private struct AnimatedImageView: UIViewRepresentable {
     let image: UIImage
     let fill: Bool
 
-    func makeUIView(context: Context) -> UIImageView {
-        let view = UIImageView()
-        view.contentMode = fill ? .scaleAspectFill : .scaleAspectFit
-        view.clipsToBounds = true
-        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        return view
+    func makeUIView(context: Context) -> PlayingImageView {
+        PlayingImageView()
     }
 
-    func updateUIView(_ view: UIImageView, context: Context) {
-        if view.image !== image { view.image = image }
+    func updateUIView(_ view: PlayingImageView, context: Context) {
+        view.fill = fill
+        view.image = image
+    }
+}
+
+/// Plays an animated image's frames as a layer animation set by the clock:
+/// each time it's back on screen (a list adds a row just before it shows,
+/// and drops the animation when it scrolls away) it starts where it would
+/// be had it never stopped, so it never looks paused or restarted, and the
+/// same picture in two rows plays in step.
+final class PlayingImageView: UIView {
+    var fill = false {
+        didSet { layer.contentsGravity = fill ? .resizeAspectFill : .resizeAspect }
+    }
+
+    var image: UIImage? {
+        didSet {
+            guard image !== oldValue else { return }
+            layer.contents = (image?.images?.first ?? image)?.cgImage
+            play()
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        layer.contentsGravity = .resizeAspect
+        // Coming back from the background drops layer animations too.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(play),
+            name: UIApplication.willEnterForegroundNotification, object: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        play()
+    }
+
+    @objc private func play() {
+        layer.removeAnimation(forKey: "frames")
+        guard window != nil, let image, let frames = image.images?.compactMap(\.cgImage),
+              frames.count > 1, image.duration > 0 else { return }
+        let animation = CAKeyframeAnimation(keyPath: "contents")
+        animation.values = frames
+        animation.calculationMode = .discrete
+        // Discrete keyframes take one more time than values: each frame
+        // holds until the next one's time.
+        animation.keyTimes = (0...frames.count).map { NSNumber(value: Double($0) / Double(frames.count)) }
+        animation.duration = image.duration
+        animation.repeatCount = .infinity
+        animation.isRemovedOnCompletion = false
+        animation.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: image.duration)
+        layer.add(animation, forKey: "frames")
     }
 }
 
