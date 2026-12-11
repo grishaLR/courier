@@ -238,6 +238,7 @@ func statusSide(uri string, rec map[string]interface{}) media.Side {
 	emoji, _ := rec["emoji"].(string)
 	if img := resolver.StatusEmojiImage(emoji); img != "" {
 		name := strings.TrimPrefix(emoji, "custom:")
+		name = name[strings.LastIndex(name, "/")+1:] // a pack's emoji: its own name
 		s.Media = []media.Item{{Kind: "image", Thumb: img, Full: img, Alt: strings.ReplaceAll(name, "-", " "),
 			AspectRatio: &media.Aspect{Width: 1, Height: 1}}}
 		s.Count = 1

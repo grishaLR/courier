@@ -606,7 +606,11 @@
       "pub.leaflet.document:pages.blocks.block.facets.features.did",
       "pub.leaflet.document:pages.blocks.block.children.content.facets.features.did",
       "site.standard.document:content.pages.blocks.block.facets.features.did",
-      "site.standard.document:content.pages.blocks.block.children.content.facets.features.did"
+      "site.standard.document:content.pages.blocks.block.children.content.facets.features.did",
+      "pub.leaflet.document:pages.blocks.block.postRef.uri",
+      "site.standard.document:content.pages.blocks.block.postRef.uri",
+      "pub.leaflet.document:pages.blocks.block.facets.features.atURI",
+      "site.standard.document:content.pages.blocks.block.facets.features.atURI"
     ],
     "kinds": {
       "pub.leaflet.comment:reply.parent": "reply",
@@ -616,7 +620,11 @@
       "pub.leaflet.document:pages.blocks.block.facets.features.did": "mention",
       "pub.leaflet.document:pages.blocks.block.children.content.facets.features.did": "mention",
       "site.standard.document:content.pages.blocks.block.facets.features.did": "mention",
-      "site.standard.document:content.pages.blocks.block.children.content.facets.features.did": "mention"
+      "site.standard.document:content.pages.blocks.block.children.content.facets.features.did": "mention",
+      "pub.leaflet.document:pages.blocks.block.postRef.uri": "quote",
+      "site.standard.document:content.pages.blocks.block.postRef.uri": "quote",
+      "pub.leaflet.document:pages.blocks.block.facets.features.atURI": "mention",
+      "site.standard.document:content.pages.blocks.block.facets.features.atURI": "mention"
     }
   },
   {
@@ -1041,8 +1049,9 @@
     "appName": "status",
     "appUrl": "https://status.zzstoatzz.io",
     "category": "Other",
-    "description": "Share a status: an emoji and a line. Courier tells you when someone you follow posts one.",
-    "faviconUrl": "https://status.zzstoatzz.io/apple-touch-icon.png"
+    "description": "Share a status: an emoji and a line. Switch it on and Courier tells you when someone you follow posts one.",
+    "faviconUrl": "https://status.zzstoatzz.io/apple-touch-icon.png",
+    "defaultOff": true
   },
   {
     "collectionPrefix": "com.stonking",

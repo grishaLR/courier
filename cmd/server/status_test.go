@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -48,15 +50,19 @@ func TestStatusReachesFollowers(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	var umu sync.Mutex
 	users := []string{"did:plc:fan", "did:plc:stranger", author}
 	got := make(chan *classifier.Notification, 10)
 	w := newStatusWatcher(svc.New(svc.Config{HTTP: srv.Client()}), srv.URL,
-		func() []string { return users }, func(n *classifier.Notification) { got <- n })
+		func(context.Context) []string { umu.Lock(); defer umu.Unlock(); return append([]string(nil), users...) },
+		func(n *classifier.Notification) { got <- n })
 	now := time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
 	w.now = func() time.Time { return now }
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.run(ctx)
 
-	w.onEvent(ctx, statusEvent(author, "3n4e7i3nufs2h", `{"emoji":"custom:bufo-vibe-dance","text":"feeling loose","createdAt":"2026-12-10T21:59:00Z"}`))
+	w.onEvent(statusEvent(author, "3n4e7i3nufs2h", `{"emoji":"custom:bufo-vibe-dance","text":"feeling loose","createdAt":"2026-12-10T21:59:00Z"}`))
 	n := <-got
 	if n.ForDID != "did:plc:fan" || n.Type != classifier.Status || n.FromDID != author ||
 		n.URI != "at://"+author+"/"+resolver.StatusCollection+"/3n4e7i3nufs2h" {
@@ -69,10 +75,12 @@ func TestStatusReachesFollowers(t *testing.T) {
 	}
 
 	// Already over: nobody hears of it.
-	w.onEvent(ctx, statusEvent(author, "3n4old", `{"emoji":"🌱","expires":"2026-12-10T21:00:00Z"}`))
+	w.onEvent(statusEvent(author, "3n4old", `{"emoji":"🌱","expires":"2026-12-10T21:00:00Z"}`))
 	// A new user: only they are asked about; the others are remembered.
+	umu.Lock()
 	users = append(users, "did:plc:late")
-	w.onEvent(ctx, statusEvent(author, "3n4new", `{"emoji":"🌱","text":"repotting"}`))
+	umu.Unlock()
+	w.onEvent(statusEvent(author, "3n4new", `{"emoji":"🌱","text":"repotting"}`))
 	var to []string
 	for range 2 {
 		to = append(to, (<-got).ForDID)
@@ -88,7 +96,7 @@ func TestStatusReachesFollowers(t *testing.T) {
 	}
 
 	// Not a status, or not new: ignored.
-	w.onEvent(ctx, &jetstream.Event{Did: author, Kind: "commit", Commit: &jetstream.Commit{Operation: "delete", Collection: resolver.StatusCollection, RKey: "3n4new"}})
+	w.onEvent(&jetstream.Event{Did: author, Kind: "commit", Commit: &jetstream.Commit{Operation: "delete", Collection: resolver.StatusCollection, RKey: "3n4new"}})
 	select {
 	case extra := <-got:
 		t.Fatalf("a delete notified %s", extra.ForDID)
@@ -128,6 +136,14 @@ func TestStatusSide(t *testing.T) {
 	}
 }
 
+// A pack's emoji is named for itself, not its pack.
+func TestStatusSidePackEmojiAlt(t *testing.T) {
+	s := statusSide("at://x/"+resolver.StatusCollection+"/1", map[string]interface{}{"emoji": "custom:pack/bufo-wave"})
+	if len(s.Media) != 1 || s.Media[0].Alt != "bufo wave" {
+		t.Fatalf("%+v", s.Media)
+	}
+}
+
 // A Leaflet reply holds no words: its expanded view is the reply post it
 // names.
 func TestLeafletReplyShowsTheReplyPost(t *testing.T) {
@@ -160,6 +176,74 @@ func TestStatusImage(t *testing.T) {
 		}, nil, nil, nil, nil, nil)
 		if e.Image != want {
 			t.Errorf("%s: image %q", emoji, e.Image)
+		}
+	}
+}
+
+// Workers share the follower cache: many statuses from one author while
+// users arrive must not write one map at once (run with -race). A failed
+// lookup still delivers to the followers found before it.
+func TestStatusWatcherConcurrentAndPartial(t *testing.T) {
+	const author = "did:plc:author"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		others := r.URL.Query()["others"]
+		if slices.Contains(others, "did:plc:broken") {
+			w.WriteHeader(400)
+			return
+		}
+		var rels []map[string]string
+		for _, o := range others {
+			rels = append(rels, map[string]string{"did": o, "followedBy": "at://" + o + "/app.bsky.graph.follow/3k"})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"actor": author, "relationships": rels})
+	}))
+	defer srv.Close()
+
+	var umu sync.Mutex
+	var users []string
+	for i := range statusOthers {
+		users = append(users, fmt.Sprintf("did:plc:u%02d", i))
+	}
+	got := make(chan *classifier.Notification, 1000)
+	w := newStatusWatcher(svc.New(svc.Config{HTTP: srv.Client()}), srv.URL,
+		func(context.Context) []string { umu.Lock(); defer umu.Unlock(); return append([]string(nil), users...) },
+		func(n *classifier.Notification) { got <- n })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.run(ctx)
+	for i := range 20 {
+		umu.Lock()
+		users = append(users, fmt.Sprintf("did:plc:late%02d", i))
+		umu.Unlock()
+		w.onEvent(statusEvent(author, fmt.Sprintf("3n%02d", i), `{"emoji":"🌱"}`))
+	}
+	deadline := time.After(5 * time.Second)
+	for seen := 0; seen < 20*statusOthers; {
+		select {
+		case <-got:
+			seen++
+		case <-deadline:
+			t.Fatalf("only %d delivered", seen)
+		}
+	}
+
+	// A second batch that fails: the first batch's followers still hear.
+	umu.Lock()
+	users = users[:statusOthers]
+	users = append(users, "did:plc:broken")
+	umu.Unlock()
+	w.mu.Lock()
+	w.cache = map[string]statusFollowers{}
+	w.mu.Unlock()
+	for len(got) > 0 {
+		<-got
+	}
+	w.onEvent(statusEvent(author, "3nbroken", `{"emoji":"🌱"}`))
+	for range statusOthers {
+		select {
+		case <-got:
+		case <-time.After(5 * time.Second):
+			t.Fatal("first batch's followers not told")
 		}
 	}
 }

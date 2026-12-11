@@ -16,30 +16,36 @@ import (
 	"github.com/grishalr/courier-social/internal/svc"
 )
 
+// statusApp is status.zzstoatzz.io's catalog prefix.
+const statusApp = "io.zzstoatzz.status"
+
 const (
 	// statusFollowersTTL is how long who follows a status poster is
 	// remembered: a follow made since shows up after at most this long.
 	statusFollowersTTL = 10 * time.Minute
 	// statusOthers is how many accounts one getRelationships call checks.
 	statusOthers = 30
-	// statusBusy is how many statuses are looked into at once; more wait.
-	statusBusy = 4
+	// statusWorkers look into statuses one each; statusQueue more wait,
+	// and past that they're dropped (statuses are rare: a burst is odd).
+	statusWorkers = 2
+	statusQueue   = 256
 )
 
 // statusWatcher tells Courier users when someone they follow on Bluesky
 // posts a status on status.zzstoatzz.io. The status names nobody, so it's
 // not a link to anyone: who follows its author is asked of Bluesky's
-// AppView, once per author per few minutes, for every user at once.
+// AppView, once per author per few minutes, for the users who switched
+// statuses on (they're off until then).
 type statusWatcher struct {
 	sc      *svc.Client
 	appView string
-	users   func() []string // Courier users now
+	users   func(context.Context) []string // users who switched statuses on
 	enqueue func(*classifier.Notification)
 	now     func() time.Time
 
 	mu    sync.Mutex
 	cache map[string]statusFollowers // author → who of the users follows them
-	busy  chan struct{}
+	queue chan classifier.Notification
 }
 
 type statusFollowers struct {
@@ -47,17 +53,37 @@ type statusFollowers struct {
 	until time.Time
 }
 
-func newStatusWatcher(sc *svc.Client, appView string, users func() []string, enqueue func(*classifier.Notification)) *statusWatcher {
+func newStatusWatcher(sc *svc.Client, appView string, users func(context.Context) []string, enqueue func(*classifier.Notification)) *statusWatcher {
 	return &statusWatcher{
 		sc: sc, appView: strings.TrimRight(appView, "/"), users: users, enqueue: enqueue, now: time.Now,
 		cache: map[string]statusFollowers{},
-		busy:  make(chan struct{}, statusBusy),
+		queue: make(chan classifier.Notification, statusQueue),
 	}
 }
 
+// run looks into queued statuses until ctx is done.
+func (w *statusWatcher) run(ctx context.Context) {
+	var wg sync.WaitGroup
+	for range statusWorkers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case n := <-w.queue:
+					w.deliver(ctx, n)
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
 // onEvent takes a Jetstream commit; anything but a new status is ignored.
-// It returns at once: the AppView is asked in the background.
-func (w *statusWatcher) onEvent(ctx context.Context, e *jetstream.Event) {
+// It returns at once: the AppView is asked by run's workers.
+func (w *statusWatcher) onEvent(e *jetstream.Event) {
 	c := e.Commit
 	if c == nil || c.Operation != "create" || c.Collection != resolver.StatusCollection {
 		return
@@ -79,23 +105,19 @@ func (w *statusWatcher) onEvent(ctx context.Context, e *jetstream.Event) {
 		URI:        fmt.Sprintf("at://%s/%s/%s", e.Did, c.Collection, c.RKey),
 		Record:     c.Record,
 	}
-	go func() {
-		select {
-		case w.busy <- struct{}{}:
-		case <-ctx.Done():
-			return
-		}
-		defer func() { <-w.busy }()
-		w.deliver(ctx, notif)
-	}()
+	select {
+	case w.queue <- notif:
+	default:
+		log.Printf("status: queue full, dropping %s", notif.URI)
+	}
 }
 
-// deliver queues the status for every user following its author.
+// deliver queues the status for every user following its author: those
+// found before a failed lookup too.
 func (w *statusWatcher) deliver(ctx context.Context, n classifier.Notification) {
 	followers, err := w.followers(ctx, n.FromDID)
 	if err != nil {
 		log.Printf("status: who follows %s: %v", n.FromDID, err)
-		return
 	}
 	for _, did := range followers {
 		one := n
@@ -105,27 +127,34 @@ func (w *statusWatcher) deliver(ctx context.Context, n classifier.Notification) 
 }
 
 // followers returns the users who follow author, from the cache when it's
-// fresh. Users who joined since it was filled are asked about then.
+// fresh. Users who switched statuses on since it was filled are asked
+// about then. On a failed lookup it returns who it found so far, and the
+// error; what was found is still remembered.
 func (w *statusWatcher) followers(ctx context.Context, author string) ([]string, error) {
-	users := w.users()
+	users := w.users(ctx)
 	now := w.now()
+	// A copy: the cached map is shared with the other worker.
+	known := statusFollowers{users: map[string]bool{}, until: now.Add(statusFollowersTTL)}
 	w.mu.Lock()
-	known, ok := w.cache[author]
-	w.mu.Unlock()
-	if !ok || now.After(known.until) {
-		known = statusFollowers{users: map[string]bool{}, until: now.Add(statusFollowersTTL)}
+	if c, ok := w.cache[author]; ok && !now.After(c.until) {
+		known.until = c.until
+		for u, f := range c.users {
+			known.users[u] = f
+		}
 	}
+	w.mu.Unlock()
 	var ask []string
 	for _, u := range users {
 		if _, asked := known.users[u]; !asked && u != author {
 			ask = append(ask, u)
 		}
 	}
+	var err error
 	for len(ask) > 0 {
 		n := min(statusOthers, len(ask))
-		got, err := w.followedBy(ctx, author, ask[:n])
-		if err != nil {
-			return nil, err
+		var got map[string]bool
+		if got, err = w.followedBy(ctx, author, ask[:n]); err != nil {
+			break
 		}
 		for _, u := range ask[:n] {
 			known.users[u] = got[u]
@@ -146,7 +175,7 @@ func (w *statusWatcher) followers(ctx context.Context, author string) ([]string,
 			out = append(out, u)
 		}
 	}
-	return out, nil
+	return out, err
 }
 
 // followedBy asks the AppView which of others follow actor.
@@ -161,7 +190,7 @@ func (w *statusWatcher) followedBy(ctx context.Context, actor string, others []s
 			FollowedBy string `json:"followedBy"`
 		} `json:"relationships"`
 	}
-	if err := w.sc.GetJSON(ctx, svc.AppView, w.appView+"/xrpc/app.bsky.graph.getRelationships?"+q.Encode(), &res); err != nil {
+	if err := w.sc.GetJSON(ctx, svc.AppViewStatus, w.appView+"/xrpc/app.bsky.graph.getRelationships?"+q.Encode(), &res); err != nil {
 		return nil, err
 	}
 	out := map[string]bool{}

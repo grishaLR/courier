@@ -804,16 +804,28 @@ func main() {
 		}
 	}
 
-	// Statuses from people Courier users follow.
-	statusW := newStatusWatcher(services, bskyAPIURL, func() []string {
-		didMu.RLock()
-		defer didMu.RUnlock()
-		out := make([]string, 0, len(didSet))
-		for did := range didSet {
-			out = append(out, did)
+	// Statuses from people Courier users follow, for the users who
+	// switched statuses on (they're off until then). They arrive only on
+	// the undivided Jetstream subscription Spacedust mode makes: in
+	// Jetstream-only mode it carries Courier users' own records alone.
+	statusW := newStatusWatcher(services, bskyAPIURL, func(ctx context.Context) []string {
+		on, err := reg.SwitchedOn(ctx, statusApp)
+		if err != nil {
+			log.Printf("status: who switched it on: %v", err)
+			return nil
+		}
+		var out []string
+		for _, did := range on {
+			didMu.RLock()
+			here := didSet[did]
+			didMu.RUnlock()
+			if here && reg.IsAppEnabled(ctx, did, resolver.StatusCollection) {
+				out = append(out, did)
+			}
 		}
 		return out
 	}, func(n *classifier.Notification) { enqueue(n, nil) })
+	go statusW.run(ctx)
 
 	// Jetstream event handler (legacy/fallback)
 	onJetstreamEvent := func(event *jetstream.Event) {
@@ -860,7 +872,7 @@ func main() {
 			}
 			// Subscription creates/deletes from watched users
 			processSubscriptionEvent(event)
-			statusW.onEvent(ctx, event)
+			statusW.onEvent(event)
 		}
 
 		// Scan all watched users to find who this event targets.
@@ -1019,6 +1031,7 @@ func main() {
 		clientOpts = append(clientOpts, jetstream.WithIdleTimeout(5*time.Minute))
 		jsClient = jetstream.NewClient(jetstreamURLs, watchedDIDs, onJetstreamEvent, clientOpts...)
 		log.Println("event source: jetstream only")
+		log.Println("statuses: off (people's statuses come on Spacedust mode's undivided Jetstream subscription)")
 	}
 
 	// Spacedust follows alias DIDs (Tangled repos) as it does users, as they

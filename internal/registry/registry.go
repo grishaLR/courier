@@ -161,8 +161,34 @@ func (r *Registry) GetPreferredAppURL(ctx context.Context, did, collection strin
 func (r *Registry) SetAppPreferences(ctx context.Context, did string, prefs map[string]bool) error {
 	key := appPrefsKey(did)
 	data, _ := json.Marshal(prefs)
-	return r.rdb.Set(ctx, key, string(data), userPrefsTTL).Err()
+	if err := r.rdb.Set(ctx, key, string(data), userPrefsTTL).Err(); err != nil {
+		return err
+	}
+	// Who switched on each app that's off until they do.
+	for _, app := range CatalogAll() {
+		if !app.DefaultOff {
+			continue
+		}
+		var err error
+		if prefs[app.CollectionPrefix] {
+			err = r.rdb.SAdd(ctx, appOnKey(app.CollectionPrefix), did).Err()
+		} else {
+			err = r.rdb.SRem(ctx, appOnKey(app.CollectionPrefix), did).Err()
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
+
+// SwitchedOn lists who switched on an app that's off by default (its
+// people may have left since: check them against who's here).
+func (r *Registry) SwitchedOn(ctx context.Context, collectionPrefix string) ([]string, error) {
+	return r.rdb.SMembers(ctx, appOnKey(collectionPrefix)).Result()
+}
+
+func appOnKey(prefix string) string { return "app_on:" + prefix }
 
 // GetAppPreferences returns the user's per-app notification preferences.
 func (r *Registry) GetAppPreferences(ctx context.Context, did string) (map[string]bool, error) {
@@ -182,11 +208,12 @@ func (r *Registry) GetAppPreferences(ctx context.Context, did string) (map[strin
 }
 
 // IsAppEnabled checks if a user wants notifications from a given collection.
-// Returns true if no app preferences are set (default: all enabled).
+// Without a setting, an app is on, unless the catalog has it off until
+// switched on (defaultOff).
 func (r *Registry) IsAppEnabled(ctx context.Context, did, collection string) bool {
 	prefs, err := r.GetAppPreferences(ctx, did)
-	if err != nil || prefs == nil {
-		return true // default: all enabled
+	if err != nil {
+		return true // can't tell: as most apps are
 	}
 	// A setting saved for an app since taken out of the catalog still
 	// counts: the longest saved prefix the collection falls under, when
@@ -207,7 +234,7 @@ func (r *Registry) IsAppEnabled(ctx context.Context, did, collection string) boo
 	if saved != "" {
 		return prefs[saved]
 	}
-	return true // not in prefs, or unknown app: allow by default
+	return app == nil || !app.DefaultOff // not in prefs, or unknown app
 }
 
 // under reports whether collection is prefix or one of its NSIDs.
