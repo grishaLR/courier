@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// A signed-in account. Its Courier session token lives in the Keychain.
 struct Account: Codable, Identifiable, Equatable {
@@ -43,12 +44,24 @@ final class AuthManager: ObservableObject {
         migrateSingleAccount()
         if let data = defaults.data(forKey: accountsKey),
            let saved = try? JSONDecoder().decode([Account].self, from: data) {
-            // Drop any account whose session went missing.
-            accounts = saved.filter { KeychainHelper.load(forKey: tokenKey($0.did)) != nil }
+            // Drop any account whose session went missing; one that can't
+            // be read yet (a launch while the phone is locked) stays.
+            accounts = saved.filter { KeychainHelper.presence(forKey: tokenKey($0.did)) != .missing }
         }
         let active = accounts.first { $0.did == defaults.string(forKey: activeKey) } ?? accounts.first
         activate(active)
         Task { await refreshProfiles() }
+        // Started while locked: the session is readable once it's unlocked.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in AuthManager.shared.reloadSessionAfterUnlock() }
+        }
+    }
+
+    private func reloadSessionAfterUnlock() {
+        guard sessionToken == nil, let account = activeAccount ?? accounts.first else { return }
+        activate(account)
     }
 
     /// Updates each account's handle and avatar from its profile. Failures
@@ -143,6 +156,14 @@ final class AuthManager: ObservableObject {
         // Point the API client at the new session before views reload.
         await APIClient.shared.setSessionToken(KeychainHelper.load(forKey: tokenKey(did)))
         activate(account)
+    }
+
+    /// The session of a signed-in account, for work on its behalf (a
+    /// notification action) whichever account is active. Nil if it isn't
+    /// signed in here, or the Keychain can't be read yet.
+    func session(for did: String) -> String? {
+        guard accounts.contains(where: { $0.did == did }) else { return nil }
+        return KeychainHelper.load(forKey: tokenKey(did))
     }
 
     /// Sends a new device token to the server for every account.

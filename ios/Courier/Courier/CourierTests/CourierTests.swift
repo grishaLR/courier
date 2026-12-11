@@ -161,4 +161,38 @@ struct CourierTests {
         let all = try JSONDecoder().decode(HydrateBatch.self, from: Data(#"{"notifications":[]}"#.utf8))
         #expect(all.notReached == nil)
     }
+
+    // A follow's details are who followed; the bio shows, the handle
+    // stands in for a missing name.
+    @Test func decodesProfileCard() throws {
+        let json = #"{"profile":{"did":"did:plc:them","handle":"them.test","description":"I make things","sensitive":true}}"#
+        let d = try JSONDecoder().decode(NotificationDetails.self, from: Data(json.utf8))
+        #expect(!d.isEmpty)
+        #expect(d.profile?.name == "them.test")
+        #expect(d.profile?.description == "I make things")
+        #expect(d.profile?.sensitive == true)
+        #expect(try JSONDecoder().decode(NotificationDetails.self, from: Data("{}".utf8)).isEmpty)
+    }
+
+    // Your Devices shows the latest sign of use: registering, or using a
+    // notification.
+    @Test func deviceLastActive() throws {
+        let registered = #"{"id":"a","platform":"ios","canPush":true,"addedAt":1,"lastSeen":100,"current":false}"#
+        var d = try JSONDecoder().decode(DeviceInfo.self, from: Data(registered.utf8))
+        #expect(d.lastSeenDate.timeIntervalSince1970 == 100)
+        d.activeAt = 500
+        #expect(d.lastSeenDate.timeIntervalSince1970 == 500)
+        d.activeAt = 50
+        #expect(d.lastSeenDate.timeIntervalSince1970 == 100)
+    }
+
+    // Details that only failed to load show nothing: the expanded view
+    // keeps the push's own text.
+    @Test func detailsWithNothingToShow() throws {
+        let missing = try JSONDecoder().decode(NotificationDetails.self, from: Data(#"{"theirs":{"uri":"at://x","missing":true}}"#.utf8))
+        #expect(!missing.isEmpty)
+        #expect(!missing.hasContent)
+        let text = try JSONDecoder().decode(NotificationDetails.self, from: Data(#"{"subject":{"uri":"at://x","text":"hi"}}"#.utf8))
+        #expect(text.hasContent)
+    }
 }

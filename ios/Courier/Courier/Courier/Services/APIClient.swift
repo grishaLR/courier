@@ -103,6 +103,26 @@ actor APIClient {
         try checkResponse(response)
     }
 
+    /// Someone used one of this device's notifications (tapped an action):
+    /// shown as the device's last activity in Your Devices.
+    func markActive(sessionToken: String) async throws {
+        let req = try makeRequest("/devices/current/active", method: "POST", sessionToken: sessionToken)
+        let (_, response) = try await session.data(for: req)
+        try checkResponse(response)
+    }
+
+    /// Approves the stale sweep's report named by sig (admins only).
+    /// Returns what was done. 409: the report changed, a new one is on
+    /// its way.
+    func approveSweep(sig: String, sessionToken: String) async throws -> String {
+        var req = try makeRequest("/admin/sweep/apply", method: "POST", sessionToken: sessionToken)
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["sig": sig])
+        let (data, response) = try await session.data(for: req)
+        try checkResponse(response)
+        struct Done: Decodable { let summary: String }
+        return try JSONDecoder().decode(Done.self, from: data).summary
+    }
+
     func unregister(did: String) async throws {
         var req = try makeRequest("/unregister", method: "DELETE")
         req.addValue(did, forHTTPHeaderField: "X-DID")
@@ -182,8 +202,8 @@ actor APIClient {
     }
 
     /// Stops following the thread uri is in; returns its root.
-    func silenceThread(uri: String) async throws -> String {
-        var req = try makeRequest("/threads/silence", method: "POST")
+    func silenceThread(uri: String, sessionToken: String? = nil) async throws -> String {
+        var req = try makeRequest("/threads/silence", method: "POST", sessionToken: sessionToken)
         req.httpBody = try JSONSerialization.data(withJSONObject: ["uri": uri])
         let (data, response) = try await session.data(for: req)
         try checkResponse(response)

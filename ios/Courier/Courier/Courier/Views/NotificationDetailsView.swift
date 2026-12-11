@@ -26,6 +26,25 @@ struct NotificationDetailsView: View {
             if let subject = details.subject {
                 side(subject, label: bothHaveMedia ? "Yours" : nil, context: details.theirs != nil)
             }
+            // A follow: who it is, in their own words.
+            if let p = details.profile {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(p.name)
+                        .font(.footnote.weight(.semibold))
+                    if let handle = p.handle, !handle.isEmpty, handle != p.name {
+                        Text("@" + handle)
+                            .font(.caption)
+                            .foregroundStyle(Color("SecondaryText"))
+                    }
+                    if let bio = p.description, !bio.isEmpty {
+                        Text(bio)
+                            .font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .padding(.top, 2)
+                    }
+                }
+            }
             if details.theirs?.missing == true || details.subject?.missing == true {
                 Text("Some of this couldn't load. Try again later.")
                     .font(.caption2)

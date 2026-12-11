@@ -76,6 +76,8 @@ struct CourierApp: App {
 class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        // The buttons under an expanded notification.
+        NotificationActions.register()
         Task { @MainActor in
             // A token comes with or without permission to show
             // notifications: registering either way lets the server hear
@@ -98,21 +100,9 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         }
     }
 
-    // Handle notification tap — prefer server-resolved deep link over raw AT URI
+    // A tap on a notification, or one of its actions (see NotificationActions).
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        let userInfo = response.notification.request.content.userInfo
-        // A push for another account on this phone: show that account's
-        // inbox when the user comes back to Courier.
-        if let forDid = userInfo["forDid"] as? String, !forDid.isEmpty {
-            await AuthManager.shared.switchTo(did: forDid)
-        }
-        if let deepLink = userInfo["deepLink"] as? String,
-           !deepLink.isEmpty,
-           let url = URL(string: deepLink) {
-            await MainActor.run { UIApplication.shared.open(url) }
-        } else if let uri = userInfo["uri"] as? String {
-            DeepLinkHandler.open(atURI: uri)
-        }
+        await NotificationActions.handle(response)
     }
 
     // Show notification even when app is in foreground
