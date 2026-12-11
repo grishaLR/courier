@@ -1,7 +1,8 @@
 // Package redisstats counts the Redis commands a process sends, by command
 // and key prefix (the key up to its first colon), and logs the totals now
 // and then. It's for finding what drives a per-command bill: switched on
-// with REDIS_COUNT_COMMANDS, off by default.
+// with REDIS_COUNT_COMMANDS, off by default. Messages arriving on a
+// subscription (pub/sub) don't pass through hooks and aren't counted.
 package redisstats
 
 import (

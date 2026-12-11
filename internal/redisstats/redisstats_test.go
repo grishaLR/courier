@@ -50,7 +50,8 @@ func TestCountsCommandsAndPipelines(t *testing.T) {
 	c := New()
 	rdb.AddHook(c)
 	ctx := context.Background()
-	c.Take() // the connection's own setup
+	// The first command also opens a connection, whose setup (hello,
+	// client) is counted too: only the labels below are checked.
 	rdb.Get(ctx, "session:x")
 	pipe := rdb.Pipeline()
 	pipe.Get(ctx, "session:y")
