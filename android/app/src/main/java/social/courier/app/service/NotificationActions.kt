@@ -16,6 +16,8 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import social.courier.app.R
 import social.courier.app.api.ApiClient
 import social.courier.app.api.SweepApproveRequest
@@ -156,7 +158,8 @@ class NotificationActionWorker(context: Context, params: WorkerParameters) : Cor
                 MUTE -> {
                     val root = ApiClient.api.silenceThread(bearer, ThreadUriRequest(value)).root
                     // Muted for the account the inbox shows: off its list too.
-                    if (forDid == activeDid()) ThreadFollows.silenced(root)
+                    // ThreadFollows is the inbox's: changed on the main thread.
+                    if (forDid == activeDid()) withContext(Dispatchers.Main) { ThreadFollows.silenced(root) }
                     true
                 }
                 REMOVE -> {
