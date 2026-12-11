@@ -334,3 +334,34 @@ func MatchApp(collection string, catalog map[string]CatalogApp) *CatalogApp {
 	}
 	return best
 }
+
+// MatchAppBySite is the app whose site a page lives on: site's host is the
+// app's own (pckt.blog) or under it (grisha.pckt.blog), "www." aside. For a
+// record that names no app (standard.site's, written by several), found
+// through something it points at that has a url. Alternative clients are
+// skipped: a page lives on the app itself.
+func MatchAppBySite(site string) *CatalogApp {
+	host := siteHost(site)
+	if host == "" {
+		return nil
+	}
+	for _, app := range CatalogAll() {
+		appHost := siteHost(app.AppURL)
+		if app.AlternativeFor != "" || appHost == "" {
+			continue
+		}
+		if host == appHost || strings.HasSuffix(host, "."+appHost) {
+			a := app
+			return &a
+		}
+	}
+	return nil
+}
+
+func siteHost(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return ""
+	}
+	return strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+}
