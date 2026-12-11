@@ -240,7 +240,7 @@ class PreferencesActivity : ComponentActivity() {
                         ) { app ->
                             AppToggleRow(
                                 app = app,
-                                isEnabled = appPrefs[app.collectionPrefix] ?: true,
+                                isEnabled = appPrefs[app.collectionPrefix] ?: !app.defaultOff,
                                 onToggle = { appPrefs = appPrefs.toMutableMap().apply { put(app.collectionPrefix, it) } },
                                 onTap = { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(app.appUrl))) },
                             )
