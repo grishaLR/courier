@@ -46,7 +46,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
+import coil.request.ImageRequest
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -952,8 +956,22 @@ class MainActivity : ComponentActivity() {
             val picture = notification.image
             if (!showingDetails && !picture.isNullOrEmpty()) {
                 Spacer(Modifier.width(12.dp))
+                val context = LocalContext.current
+                // Animated (a GIF bufo) unless the system has animations off.
+                val animate = remember {
+                    android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+                }
+                val request = remember(picture, animate) {
+                    ImageRequest.Builder(context).data(picture).apply {
+                        if (animate) {
+                            decoderFactory(
+                                if (Build.VERSION.SDK_INT >= 28) ImageDecoderDecoder.Factory() else GifDecoder.Factory()
+                            )
+                        }
+                    }.build()
+                }
                 AsyncImage(
-                    model = picture,
+                    model = request,
                     contentDescription = null,
                     modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
                     contentScale = ContentScale.Fit,
