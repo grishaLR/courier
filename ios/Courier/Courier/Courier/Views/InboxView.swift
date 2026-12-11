@@ -651,12 +651,8 @@ struct NotificationRow: View {
 
             // A picture standing for it (a status's bufo).
             if !showingDetails, let image = notification.image, let url = URL(string: image) {
-                AsyncImage(url: url) { picture in
-                    picture.resizable().scaledToFit()
-                } placeholder: {
-                    Color.clear
-                }
-                .frame(width: 48, height: 48)
+                AnimatedImage(url: url, size: 48)
+                    .frame(width: 48, height: 48)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .accessibilityHidden(true)
             }
