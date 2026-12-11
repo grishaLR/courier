@@ -18,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -46,11 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
-import coil.decode.GifDecoder
-import coil.decode.ImageDecoderDecoder
-import coil.request.ImageRequest
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -777,8 +774,21 @@ class MainActivity : ComponentActivity() {
         onToggleThread: () -> Unit = {},
         onClick: () -> Unit,
     ) {
-        // The expanded part replaces the one-line previews.
+        // The details have come for an open row.
         val showingDetails = expanded && details != null
+        // The side the preview line stands for: their words, or else what
+        // they reacted to (yours); the context line stands for yours under theirs.
+        val primary = details?.theirs ?: details?.subject
+        val secondary = if (details?.theirs != null) details.subject else null
+        val bothHaveMedia = primary?.items.orEmpty().isNotEmpty() && secondary?.items.orEmpty().isNotEmpty()
+        val previewText = primary?.text?.takeIf { showingDetails && it.isNotBlank() }
+            ?: notification.subjectText?.takeIf { it.isNotBlank() }
+        val contextLine = secondary?.text?.takeIf { showingDetails && it.isNotBlank() }
+            ?: notification.contextText?.takeIf { it.isNotBlank() }
+        val picture = notification.image?.takeIf { it.isNotEmpty() }
+        // Room kept beside the lines for the thumbnail, open or not, so
+        // opening the row rewraps nothing.
+        val thumbInset = if (picture != null) 60.dp else 0.dp
         var menuOpen by remember { mutableStateOf(false) }
         Box {
         Row(
@@ -789,7 +799,7 @@ class MainActivity : ComponentActivity() {
                     onLongClickLabel = threadFollowed?.let { if (it) "Silence thread" else "Follow thread" },
                     onLongClick = if (threadFollowed != null) ({ menuOpen = true }) else null,
                 )
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = RowPaddingH, vertical = RowPaddingV),
             verticalAlignment = Alignment.Top,
         ) {
             // App favicon or colored monogram (matches iOS layout)
@@ -821,9 +831,9 @@ class MainActivity : ComponentActivity() {
 
             Spacer(Modifier.width(12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f).animateContentSize()) {
                 // Icon + bold name + secondary action text — all inline like iOS
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = thumbInset)) {
                     Icon(
                         iconForType(notification.type),
                         contentDescription = null,
@@ -844,27 +854,43 @@ class MainActivity : ComponentActivity() {
                         lineHeight = 18.sp,
                     )
                 }
-                if (!showingDetails && !notification.subjectText.isNullOrBlank()) {
+                // The row's own lines stay put when it opens: they only run
+                // past one line, and what's new appears under each.
+                previewText?.let {
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        notification.subjectText,
+                        it,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
+                        maxLines = if (expanded) Int.MAX_VALUE else 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(end = thumbInset),
                     )
                 }
+                if (showingDetails && primary != null) {
+                    SideMedia(primary, if (bothHaveMedia) "Theirs" else null, picture, onOpenMedia)
+                }
                 // What their words answered, marked as such (as in the push).
-                if (!showingDetails && !notification.contextText.isNullOrBlank()) {
+                contextLine?.let {
                     Text(
-                        "↳ ${notification.contextText}",
+                        "↳ $it",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = if (expanded) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(end = thumbInset),
                     )
                 }
                 if (showingDetails && details != null) {
-                    NotificationDetailsView(notification, details, onOpenMedia)
+                    secondary?.let { SideMedia(it, if (bothHaveMedia) "Yours" else null, picture, onOpenMedia) }
+                    details.profile?.let { ProfileDetails(it) }
+                    if (details.partlyMissing) {
+                        Text(
+                            "Some of this couldn't load. Try again later.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     if (threadFollowed != null) {
                         TextButton(
                             onClick = onToggleThread,
@@ -952,31 +978,22 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            // A picture standing for it (a status's bufo).
-            val picture = notification.image
-            if (!showingDetails && !picture.isNullOrEmpty()) {
-                Spacer(Modifier.width(12.dp))
-                val context = LocalContext.current
-                // Animated (a GIF bufo) unless the system has animations off.
-                val animate = remember {
-                    android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
-                }
-                val request = remember(picture, animate) {
-                    ImageRequest.Builder(context).data(picture).apply {
-                        if (animate) {
-                            decoderFactory(
-                                if (Build.VERSION.SDK_INT >= 28) ImageDecoderDecoder.Factory() else GifDecoder.Factory()
-                            )
-                        }
-                    }.build()
-                }
-                AsyncImage(
-                    model = request,
-                    contentDescription = null,
-                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
-                    contentScale = ContentScale.Fit,
-                )
-            }
+        }
+        // A picture standing for it (a status's bufo), over the room the
+        // lines beside it leave in both states; it fades when the row opens,
+        // for the sticker below.
+        if (picture != null) {
+            val alpha by animateFloatAsState(if (showingDetails) 0f else 1f, label = "thumb")
+            AnimatedPicture(
+                picture,
+                Modifier
+                    .align(Alignment.TopEnd)
+                    // At the row's own padding: level with its first line.
+                    .padding(top = RowPaddingV, end = RowPaddingH)
+                    .size(48.dp)
+                    .graphicsLayer { this.alpha = alpha }
+                    .clip(RoundedCornerShape(8.dp)),
+            )
         }
         // Press and hold: follow or silence the conversation.
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -1975,3 +1992,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
+/** An inbox row's padding; its thumbnail sits at the same insets. */
+private val RowPaddingH = 16.dp
+private val RowPaddingV = 10.dp

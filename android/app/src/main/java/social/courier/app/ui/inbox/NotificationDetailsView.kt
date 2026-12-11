@@ -22,93 +22,81 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import android.os.Build
+import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
-import social.courier.app.model.CourierNotification
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
+import coil.request.ImageRequest
 import social.courier.app.model.DetailSide
 import social.courier.app.model.MediaItem
-import social.courier.app.model.NotificationDetails
+import social.courier.app.model.ProfileCard
 
-/**
- * The expanded part of an inbox row: their words and media, then what they
- * reacted to. Falls back to the row's own full text when the server has
- * nothing more (or predates "see more").
- */
+// The pieces an open inbox row adds under its own lines (see
+// NotificationRow): each side's media under that side's words, and for a
+// follow, who it is.
+
+/** One side's media: the first picture large, or a cover while it's labelled adult or graphic. */
 @Composable
-fun NotificationDetailsView(
-    notification: CourierNotification,
-    details: NotificationDetails,
+fun SideMedia(
+    side: DetailSide,
+    label: String?,
+    // The notification's own picture (a status's bufo): a sticker.
+    picture: String?,
     // Opens the post in the person's app: Courier gives context, not a viewer.
     onOpenMedia: () -> Unit,
 ) {
-    val bothHaveMedia = details.theirs?.items.orEmpty().isNotEmpty() && details.subject?.items.orEmpty().isNotEmpty()
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-        if (details.isEmpty) {
-            notification.subjectText?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = MaterialTheme.typography.bodyMedium)
-            }
-            notification.contextText?.takeIf { it.isNotBlank() }?.let {
-                Text("↳ $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        details.theirs?.let { Side(it, if (bothHaveMedia) "Theirs" else null, context = false, onOpenMedia) }
-        details.subject?.let {
-            Side(it, if (bothHaveMedia) "Yours" else null, context = details.theirs != null, onOpenMedia)
-        }
-        // A follow: who it is, in their own words.
-        details.profile?.let { p ->
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(p.name, style = MaterialTheme.typography.titleSmall)
-                p.handle?.takeIf { it.isNotBlank() && it != p.name }?.let {
-                    Text("@$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                p.description?.takeIf { it.isNotBlank() }?.let {
-                    Text(it, style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-        }
-        if (details.partlyMissing) {
+    if (side.items.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+        label?.let {
             Text(
-                "Some of this couldn't load. Try again later.",
+                it,
                 style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        // Nothing is loaded until the person taps to see it.
+        var revealed by remember(side.uri) { mutableStateOf(false) }
+        if (side.sensitive == true && !revealed) {
+            SensitiveCover(side.mediaCount ?: side.items.size) { revealed = true }
+        } else {
+            MediaGrid(side.items, side.more, picture, onOpenMedia)
         }
     }
 }
 
+/** A follow: who it is, in their own words. */
 @Composable
-private fun Side(
-    side: DetailSide,
-    label: String?,
-    context: Boolean,
-    onOpenMedia: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        side.text?.takeIf { it.isNotBlank() }?.let { text ->
-            Text(
-                if (context) "↳ $text" else text,
-                style = if (context) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-                color = if (context) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-            )
+fun ProfileDetails(p: ProfileCard) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(top = 4.dp)) {
+        Text(p.name, style = MaterialTheme.typography.titleSmall)
+        p.handle?.takeIf { it.isNotBlank() && it != p.name }?.let {
+            Text("@$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (side.items.isNotEmpty()) {
-            label?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            // Nothing is loaded until the person taps to see it.
-            var revealed by remember(side.uri) { mutableStateOf(false) }
-            if (side.sensitive == true && !revealed) {
-                SensitiveCover(side.mediaCount ?: side.items.size) { revealed = true }
-            } else {
-                MediaGrid(side.items, side.more, onOpenMedia)
-            }
+        p.description?.takeIf { it.isNotBlank() }?.let {
+            Text(it, style = MaterialTheme.typography.bodyMedium)
         }
     }
+}
+
+/** A picture that plays when it's animated (a GIF bufo), unless the system has animations off. */
+@Composable
+fun AnimatedPicture(url: String, modifier: Modifier, contentScale: ContentScale = ContentScale.Fit) {
+    val context = LocalContext.current
+    val animate = remember {
+        android.provider.Settings.Global.getFloat(
+            context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
+        ) > 0f
+    }
+    val request = remember(url, animate) {
+        ImageRequest.Builder(context).data(url).apply {
+            if (animate) {
+                decoderFactory(if (Build.VERSION.SDK_INT >= 28) ImageDecoderDecoder.Factory() else GifDecoder.Factory())
+            }
+        }.build()
+    }
+    AsyncImage(model = request, contentDescription = null, modifier = modifier, contentScale = contentScale)
 }
 
 /** Stands in for media labelled adult or graphic. */
@@ -142,9 +130,19 @@ private fun SensitiveCover(count: Int, onShow: () -> Unit) {
 
 /** The first image or video, large at its own shape, with "+N" when the post has more. */
 @Composable
-fun MediaGrid(items: List<MediaItem>, more: Int, onOpen: () -> Unit) {
+fun MediaGrid(items: List<MediaItem>, more: Int, picture: String?, onOpen: () -> Unit) {
     // Only the first, with "+N" for the rest: one picture keeps the row short.
     val item = items.firstOrNull() ?: return
+    // The notification's own picture (a status's bufo): itself, playing,
+    // near its own size; not stretched across a photo tile.
+    if (picture != null && item.thumb == picture) {
+        AnimatedPicture(
+            picture,
+            Modifier.size(112.dp).clickable(onClickLabel = "Open", onClick = onOpen)
+                .semantics { contentDescription = item.alt?.takeIf { it.isNotBlank() } ?: "Image" },
+        )
+        return
+    }
     Tile(
         item, items.size - 1 + more, onOpen,
         // Height first: a portrait photo at full width would be taller
