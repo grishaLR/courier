@@ -508,8 +508,33 @@ struct NotificationRow: View {
 
     /// Follows have nothing more to show.
     private var canExpand: Bool { notification.type != .follow }
-    /// The expanded part replaces the one-line previews.
+    /// The details have come for an open row.
     private var showingDetails: Bool { expanded && details != nil }
+
+    /// The side the preview line stands for: their words, or else what
+    /// they reacted to (yours); the context line stands for yours under theirs.
+    private var primary: DetailSide? { details?.theirs ?? details?.subject }
+    private var secondary: DetailSide? { details?.theirs != nil ? details?.subject : nil }
+    private var bothHaveMedia: Bool {
+        !(primary?.items.isEmpty ?? true) && !(secondary?.items.isEmpty ?? true)
+    }
+
+    /// The preview line: in full from the details once they've come.
+    private var previewText: String? {
+        if showingDetails, let text = primary?.text, !text.isEmpty { return text }
+        if let text = notification.subjectText, !text.isEmpty { return text }
+        return nil
+    }
+
+    private var contextLine: String? {
+        if showingDetails, let text = secondary?.text, !text.isEmpty { return text }
+        if let text = notification.contextText, !text.isEmpty { return text }
+        return nil
+    }
+
+    private var thumbURL: URL? { notification.image.flatMap(URL.init(string:)) }
+    /// Room kept beside the lines for the thumbnail, open or not.
+    private var thumbInset: CGFloat { thumbURL == nil ? 0 : 56 }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -547,30 +572,52 @@ struct NotificationRow: View {
                 )
                     .font(.subheadline)
                     .lineLimit(2)
+                    .padding(.trailing, thumbInset)
 
-                if !showingDetails, let preview = notification.subjectText, !preview.isEmpty {
-                    Text(preview)
+                // The row's own lines stay put when it opens: they only run
+                // past one line, and what's new appears under each.
+                if let text = previewText {
+                    Text(text)
                         .font(.caption)
                         .foregroundStyle(Color("SecondaryText"))
-                        .lineLimit(1)
+                        .lineLimit(expanded ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: expanded)
+                        .padding(.trailing, thumbInset)
+                }
+                if showingDetails, let primary {
+                    SideMedia(side: primary, label: bothHaveMedia ? "Theirs" : nil,
+                              picture: notification.image, onOpen: onOpenMedia)
+                        .padding(.top, 4)
+                        .transition(.opacity)
                 }
 
                 // What their words answered, marked as such (as in the push).
-                if !showingDetails, let context = notification.contextText, !context.isEmpty {
+                if let context = contextLine {
                     Text("↳ " + context)
                         .font(.caption2)
                         .foregroundStyle(Color("SecondaryText").opacity(0.8))
-                        .lineLimit(1)
+                        .lineLimit(expanded ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: expanded)
+                        .padding(.trailing, thumbInset)
                 }
 
                 if showingDetails, let details {
-                    NotificationDetailsView(
-                        notification: notification,
-                        details: details,
-                        onOpenMedia: onOpenMedia
-                    )
-                    .padding(.top, 4)
-                    .transition(.opacity)
+                    if let secondary {
+                        SideMedia(side: secondary, label: bothHaveMedia ? "Yours" : nil,
+                                  picture: notification.image, onOpen: onOpenMedia)
+                            .padding(.top, 4)
+                            .transition(.opacity)
+                    }
+                    if let profile = details.profile {
+                        ProfileDetails(profile: profile)
+                            .padding(.top, 4)
+                            .transition(.opacity)
+                    }
+                    if details.theirs?.missing == true || details.subject?.missing == true {
+                        Text("Some of this couldn't load. Try again later.")
+                            .font(.caption2)
+                            .foregroundStyle(Color("SecondaryText"))
+                    }
 
                     if let followed = threadFollowed {
                         Button(action: onToggleThread) {
@@ -647,16 +694,24 @@ struct NotificationRow: View {
                 }
             }
 
-            Spacer()
-
-            // A picture standing for it (a status's bufo).
-            if !showingDetails, let image = notification.image, let url = URL(string: image) {
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        // A picture standing for it (a status's bufo), over the space the
+        // lines beside it leave in both states, so opening the row (which
+        // fades it, for the sticker below) rewraps nothing.
+        .overlay(alignment: .topTrailing) {
+            if let url = thumbURL {
                 AnimatedImage(url: url, size: 48)
                     .frame(width: 48, height: 48)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .accessibilityHidden(true)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .opacity(showingDetails ? 0 : 1)
+                    .accessibilityHidden(true)
+                    // Taps go to the row and its buttons beneath, shown or not.
+                    .allowsHitTesting(false)
             }
         }
+        // At least as tall as the thumbnail, as when it was its own column.
+        .frame(minHeight: thumbURL == nil ? 0 : 48, alignment: .top)
         .padding(.vertical, 2)
     }
 

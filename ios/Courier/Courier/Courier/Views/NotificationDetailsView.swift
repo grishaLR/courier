@@ -1,93 +1,60 @@
 import SwiftUI
 
-/// The expanded part of an inbox row: their words and media, then what
-/// they reacted to. Falls back to the row's own full text when the server
-/// has nothing more (or predates "see more").
-struct NotificationDetailsView: View {
-    let notification: CourierNotification
-    let details: NotificationDetails
-    /// Opens the post in the person's app: Courier gives context, not a viewer.
-    var onOpenMedia: () -> Void = {}
-    /// Sides whose sensitive media the person chose to see.
-    @State private var revealed: Set<String> = []
+// The pieces an open inbox row adds under its own lines (see
+// NotificationRow): each side's media under that side's words, and for a
+// follow, who it is.
 
-    private var bothHaveMedia: Bool {
-        !(details.theirs?.items.isEmpty ?? true) && !(details.subject?.items.isEmpty ?? true)
-    }
+/// One side's media: the first picture large, or a cover while it's
+/// labelled adult or graphic and not yet shown.
+struct SideMedia: View {
+    let side: DetailSide
+    /// "Theirs" or "Yours" when both sides have media.
+    let label: String?
+    /// The notification's own picture (a status's bufo): a sticker.
+    let picture: String?
+    /// Opens the post in the person's app: Courier gives context, not a viewer.
+    var onOpen: () -> Void = {}
+    @State private var revealed = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if details.isEmpty {
-                fallback
-            }
-            if let theirs = details.theirs {
-                side(theirs, label: bothHaveMedia ? "Theirs" : nil, context: false)
-            }
-            if let subject = details.subject {
-                side(subject, label: bothHaveMedia ? "Yours" : nil, context: details.theirs != nil)
-            }
-            // A follow: who it is, in their own words.
-            if let p = details.profile {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(p.name)
-                        .font(.footnote.weight(.semibold))
-                    if let handle = p.handle, !handle.isEmpty, handle != p.name {
-                        Text("@" + handle)
-                            .font(.caption)
-                            .foregroundStyle(Color("SecondaryText"))
-                    }
-                    if let bio = p.description, !bio.isEmpty {
-                        Text(bio)
-                            .font(.footnote)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                            .padding(.top, 2)
-                    }
-                }
-            }
-            if details.theirs?.missing == true || details.subject?.missing == true {
-                Text("Some of this couldn't load. Try again later.")
-                    .font(.caption2)
-                    .foregroundStyle(Color("SecondaryText"))
-            }
-        }
-    }
-
-    /// Nothing from the server: the row's own text, unclipped.
-    @ViewBuilder private var fallback: some View {
-        if let text = notification.subjectText, !text.isEmpty {
-            Text(text).font(.footnote)
-        }
-        if let context = notification.contextText, !context.isEmpty {
-            Text("↳ " + context)
-                .font(.caption)
-                .foregroundStyle(Color("SecondaryText"))
-        }
-    }
-
-    @ViewBuilder
-    private func side(_ side: DetailSide, label: String?, context: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let text = side.text, !text.isEmpty {
-                Text(context ? "↳ " + text : text)
-                    .font(context ? .caption : .footnote)
-                    .foregroundStyle(context ? Color("SecondaryText") : Color.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-            if !side.items.isEmpty {
+        if !side.items.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
                 if let label {
                     Text(label)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Color("SecondaryText"))
                 }
-                if side.sensitive == true && !revealed.contains(side.uri) {
+                if side.sensitive == true && !revealed {
                     SensitiveCover(count: side.mediaCount ?? side.items.count) {
-                        withAnimation(.easeInOut(duration: 0.2)) { _ = revealed.insert(side.uri) }
+                        withAnimation(.easeInOut(duration: 0.2)) { revealed = true }
                     }
                 } else {
-                    MediaGrid(items: side.items, more: side.more, picture: notification.image, onOpen: onOpenMedia)
+                    MediaGrid(items: side.items, more: side.more, picture: picture, onOpen: onOpen)
                 }
+            }
+        }
+    }
+}
+
+/// A follow: who it is, in their own words.
+struct ProfileDetails: View {
+    let profile: ProfileCard
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(profile.name)
+                .font(.footnote.weight(.semibold))
+            if let handle = profile.handle, !handle.isEmpty, handle != profile.name {
+                Text("@" + handle)
+                    .font(.caption)
+                    .foregroundStyle(Color("SecondaryText"))
+            }
+            if let bio = profile.description, !bio.isEmpty {
+                Text(bio)
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.top, 2)
             }
         }
     }
