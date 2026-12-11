@@ -590,11 +590,34 @@
   },
   {
     "collectionPrefix": "pub.leaflet",
-    "appName": "Leaflet.pub",
+    "appName": "Leaflet",
     "appUrl": "https://leaflet.pub",
     "category": "Publishing",
     "description": "A simple publishing tool for creating and sharing blog-style posts and newsletters over ATProto.",
-    "faviconUrl": "https://leaflet.pub/web-app-manifest-512x512.png"
+    "faviconUrl": "https://leaflet.pub/web-app-manifest-512x512.png",
+    "spacedustSources": [
+      "pub.leaflet.comment:reply.parent",
+      "pub.leaflet.comment:subject",
+      "pub.leaflet.comment:facets.features.did",
+      "pub.leaflet.interactions.reply:subject",
+      "pub.leaflet.interactions.recommend:subject",
+      "site.standard.graph.recommend:document",
+      "pub.leaflet.graph.subscription:publication",
+      "pub.leaflet.document:pages.blocks.block.facets.features.did",
+      "pub.leaflet.document:pages.blocks.block.children.content.facets.features.did",
+      "site.standard.document:content.pages.blocks.block.facets.features.did",
+      "site.standard.document:content.pages.blocks.block.children.content.facets.features.did"
+    ],
+    "kinds": {
+      "pub.leaflet.comment:reply.parent": "reply",
+      "pub.leaflet.comment:subject": "comment",
+      "pub.leaflet.comment:facets.features.did": "mention",
+      "pub.leaflet.interactions.reply:subject": "reply",
+      "pub.leaflet.document:pages.blocks.block.facets.features.did": "mention",
+      "pub.leaflet.document:pages.blocks.block.children.content.facets.features.did": "mention",
+      "site.standard.document:content.pages.blocks.block.facets.features.did": "mention",
+      "site.standard.document:content.pages.blocks.block.children.content.facets.features.did": "mention"
+    }
   },
   {
     "collectionPrefix": "at.margin",
@@ -723,11 +746,20 @@
   },
   {
     "collectionPrefix": "blog.pckt",
-    "appName": "pckt.blog",
+    "appName": "pckt",
     "appUrl": "https://pckt.blog",
     "category": "Publishing",
     "description": "A distraction-free space to write and share your story. Just you, and your words.",
-    "faviconUrl": "https://pckt.blog/android-chrome-512x512.png"
+    "faviconUrl": "https://pckt.blog/android-chrome-512x512.png",
+    "spacedustSources": [
+      "blog.pckt.mini.post:reply.parent.uri",
+      "blog.pckt.mini.post:subject",
+      "blog.pckt.mini.follow:subject"
+    ],
+    "kinds": {
+      "blog.pckt.mini.post:reply.parent.uri": "reply",
+      "blog.pckt.mini.post:subject": "comment"
+    }
   },
   {
     "collectionPrefix": "at.photosky",
@@ -1009,8 +1041,8 @@
     "appName": "status",
     "appUrl": "https://status.zzstoatzz.io",
     "category": "Other",
-    "description": "share your status",
-    "faviconUrl": ""
+    "description": "Share a status: an emoji and a line. Courier tells you when someone you follow posts one.",
+    "faviconUrl": "https://status.zzstoatzz.io/apple-touch-icon.png"
   },
   {
     "collectionPrefix": "com.stonking",

@@ -185,6 +185,7 @@ func main() {
 	}
 	// Which fields of other apps' records point at the person they're for.
 	classifier.SetSources(registry.NotificationSources())
+	classifier.SetKinds(registry.SourceKinds())
 
 	// Seed app registry
 	if err := reg.SeedDefaultApps(ctx); err != nil {
@@ -384,16 +385,17 @@ func main() {
 				Body:     body,
 				Category: string(enriched.Type),
 				Data: map[string]string{
-					"type":        string(enriched.Type),
-					"uri":         enriched.URI,
-					"fromDid":     enriched.FromDID,
-					"fromAvatar":  enriched.FromAvatar,
-					"appFavicon":  enriched.AppFavicon,
-					"appName":     pushAppName(enriched),
-					"fromName":    enriched.FromName,
-					"fromHandle":  enriched.FromHandle,
-					"deepLink":    enriched.DeepLink,
-					"subjectText": enriched.SubjectText,
+					"type":         string(enriched.Type),
+					"uri":          enriched.URI,
+					"fromDid":      enriched.FromDID,
+					"fromAvatar":   enriched.FromAvatar,
+					"appFavicon":   enriched.AppFavicon,
+					"appName":      pushAppName(enriched),
+					"fromName":     enriched.FromName,
+					"fromHandle":   enriched.FromHandle,
+					"deepLink":     enriched.DeepLink,
+					"subjectText":  enriched.SubjectText,
+					push.DataImage: enriched.Image,
 					// Per account: one phone can be signed in to several.
 					push.DataThread: user.DID + "|" + pushThread(enriched),
 					// Which account it's for, so tapping it can switch to that account.
@@ -802,6 +804,17 @@ func main() {
 		}
 	}
 
+	// Statuses from people Courier users follow.
+	statusW := newStatusWatcher(services, bskyAPIURL, func() []string {
+		didMu.RLock()
+		defer didMu.RUnlock()
+		out := make([]string, 0, len(didSet))
+		for did := range didSet {
+			out = append(out, did)
+		}
+		return out
+	}, func(n *classifier.Notification) { enqueue(n, nil) })
+
 	// Jetstream event handler (legacy/fallback)
 	onJetstreamEvent := func(event *jetstream.Event) {
 		// A Courier user blocked or unblocked someone.
@@ -847,6 +860,7 @@ func main() {
 			}
 			// Subscription creates/deletes from watched users
 			processSubscriptionEvent(event)
+			statusW.onEvent(ctx, event)
 		}
 
 		// Scan all watched users to find who this event targets.
@@ -949,6 +963,7 @@ func main() {
 		}
 		jsCols := append(subscriptions.JetstreamCollections(registry.NonBskyNotificationCollections()), blocks.Collection)
 		jsCols = append(jsCols, aliasStore.Collections()...)
+		jsCols = append(jsCols, resolver.StatusCollection)
 		jsOpts = append(jsOpts, jetstream.WithCollections(jsCols))
 		// Blocks alone arrive many times a second, so minutes of silence
 		// means the stream is stuck even if it still answers pings.
@@ -1975,7 +1990,7 @@ func quietPush(t classifier.NotificationType) bool {
 	switch t {
 	case classifier.Like, classifier.Favorite, classifier.Repost, classifier.Follow,
 		classifier.Star, classifier.Reaction, classifier.Subscription, classifier.Play,
-		classifier.Recommend, classifier.Vote:
+		classifier.Recommend, classifier.Vote, classifier.Status:
 		return true
 	}
 	return false
@@ -2102,6 +2117,13 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 		return "New Favorite" + titleSuffix, fmt.Sprintf("%s favorited your %s%s", who(name, n.Count), noun, preview)
 	case classifier.Reply:
 		return "New Reply" + titleSuffix, fmt.Sprintf("%s replied to you%s", name, preview)
+	case classifier.Comment:
+		return "New Comment" + titleSuffix, fmt.Sprintf("%s commented on your %s%s", name, noun, preview)
+	case classifier.Status:
+		if n.SubjectText == "" {
+			return "New Status" + titleSuffix, fmt.Sprintf("%s posted a status", name)
+		}
+		return name + "’s status", n.SubjectText
 	case classifier.Thread:
 		if n.Count > 1 {
 			return "In a thread you follow", fmt.Sprintf("%d new replies, latest from %s%s", n.Count, name, preview)
@@ -2164,8 +2186,10 @@ func wantsNotification(prefs registry.Preferences, t classifier.NotificationType
 	switch t {
 	case classifier.Like, classifier.Favorite, classifier.Star, classifier.Reaction:
 		return prefs.Likes
-	case classifier.Reply:
+	case classifier.Reply, classifier.Comment:
 		return prefs.Replies
+	case classifier.Status:
+		return true // the app's own on/off switch is the choice
 	case classifier.Repost:
 		return prefs.Reposts
 	case classifier.Follow, classifier.Subscription:
@@ -2198,6 +2222,9 @@ type EnrichedNotification struct {
 	AppName     string                      `json:"appName,omitempty"`
 	AppFavicon  string                      `json:"appFavicon,omitempty"`
 	SubjectText string                      `json:"subjectText,omitempty"`
+	// Image stands for the notification beside it, where the app's icon
+	// would be: a status's custom emoji (a bufo).
+	Image string `json:"image,omitempty"`
 	// ContextText is what a reply answered or a quote quoted (usually
 	// yours), when SubjectText is their words.
 	ContextText string `json:"contextText,omitempty"`
@@ -2328,7 +2355,7 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 	if lr != nil {
 		linkURI := notif.URI
 		switch notif.Type {
-		case classifier.Reply, classifier.Quote, classifier.Mention, classifier.Repost, classifier.Like, classifier.Favorite, classifier.Thread:
+		case classifier.Reply, classifier.Comment, classifier.Quote, classifier.Mention, classifier.Repost, classifier.Like, classifier.Favorite, classifier.Thread:
 			// A Bluesky reply, quote or mention opens their post, which
 			// is what the push shows; the rest open what they acted on.
 			if notif.SubjectURI != "" && !theirPost(notif) {
@@ -2362,6 +2389,14 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 	}
 	e.SubjectText = subjectText
 	e.ContextText = contextText
+	if notif.Type == classifier.Status {
+		var rec struct {
+			Emoji string `json:"emoji"`
+		}
+		if json.Unmarshal(notif.Record, &rec) == nil {
+			e.Image = resolver.StatusEmojiImage(rec.Emoji)
+		}
+	}
 	e.DeepLink = deepLink
 	if profileMissing {
 		e.Incomplete = append(e.Incomplete, missingProfile)
@@ -2386,7 +2421,11 @@ func shorten(s string, max int) string {
 // what it answered as context: a reply in any app (a comment on your photo,
 // issue or post), and a Bluesky quote or mention.
 func theirWords(n *classifier.Notification) bool {
-	return n.Type == classifier.Reply || theirPost(n)
+	switch n.Type {
+	case classifier.Reply, classifier.Comment, classifier.Mention, classifier.Quote, classifier.Status:
+		return true // their reply, comment or status, or the post naming you
+	}
+	return theirPost(n)
 }
 
 // theirPost reports whether the push is about a Bluesky post someone wrote
@@ -2395,10 +2434,20 @@ func theirWords(n *classifier.Notification) bool {
 // (their own record often links only to their profile).
 func theirPost(n *classifier.Notification) bool {
 	switch n.Type {
-	case classifier.Reply, classifier.Quote, classifier.Mention, classifier.Thread:
-		return n.Collection == "app.bsky.feed.post"
+	case classifier.Reply, classifier.Comment, classifier.Quote, classifier.Mention, classifier.Thread:
+		return n.Collection == "app.bsky.feed.post" || ownPage[n.Collection]
 	}
 	return false
+}
+
+// ownPage lists other apps' collections whose records have a page of their
+// own, where the app shows them: a pckt note (a reply or comment), a
+// Leaflet reply (a post of its own), a post that mentions you.
+var ownPage = map[string]bool{
+	"blog.pckt.mini.post":            true,
+	"pub.leaflet.interactions.reply": true,
+	"pub.leaflet.document":           true,
+	"site.standard.document":         true,
 }
 
 func replaceDeepLinkDomain(deepLink, preferredAppURL string) string {

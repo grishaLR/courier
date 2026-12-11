@@ -14,6 +14,7 @@ const (
 	Like         NotificationType = "like"
 	Favorite     NotificationType = "favorite"
 	Reply        NotificationType = "reply"
+	Comment      NotificationType = "comment" // on your post or document, not answering a comment
 	Repost       NotificationType = "repost"
 	Follow       NotificationType = "follow"
 	Mention      NotificationType = "mention"
@@ -30,9 +31,20 @@ const (
 	Invite       NotificationType = "invite" // to an event, or onto a repo as a collaborator
 	BlogPost     NotificationType = "blogPost"
 	Thread       NotificationType = "thread" // a reply further down a thread someone follows
+	Status       NotificationType = "status" // someone you follow posted a status
 	Generic      NotificationType = "generic"
 	Unknown      NotificationType = "unknown"
 )
+
+// Known reports whether t is one of the types above.
+func (t NotificationType) Known() bool {
+	switch t {
+	case Like, Favorite, Reply, Comment, Repost, Follow, Mention, Quote, Star, Issue, PullRequest,
+		RSVP, Subscription, Reaction, Play, Recommend, Vote, Invite, BlogPost, Thread, Status, Generic:
+		return true
+	}
+	return false
+}
 
 type Notification struct {
 	Type       NotificationType `json:"type"`

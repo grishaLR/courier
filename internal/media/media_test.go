@@ -224,3 +224,38 @@ func TestVideoPoster(t *testing.T) {
 		t.Fatalf("other app's video: %+v", s.Media)
 	}
 }
+
+// A document reads as its title and body: Leaflet's words are in blocks
+// across pages (a list's in its children), standard.site's in textContent.
+func TestDocumentText(t *testing.T) {
+	var leaflet map[string]interface{}
+	// Blocks as a real Leaflet post has them (Lab Notes 019, trimmed).
+	if err := json.Unmarshal([]byte(`{"$type":"pub.leaflet.document","title":"Bluesky thread viewer","description":"Lab Notes 019","pages":[{"$type":"pub.leaflet.pages.linearDocument","blocks":[
+		{"$type":"pub.leaflet.pages.linearDocument#block","block":{"$type":"pub.leaflet.blocks.text","facets":[],"plaintext":"We added a Bluesky thread viewer in Leaflet! It works for both:"}},
+		{"$type":"pub.leaflet.pages.linearDocument#block","block":{"$type":"pub.leaflet.blocks.unorderedList","children":[{"$type":"pub.leaflet.blocks.unorderedList#listItem","children":[],"content":{"$type":"pub.leaflet.blocks.text","facets":[],"plaintext":"embeds within posts"}}]}},
+		{"$type":"pub.leaflet.pages.linearDocument#block","block":{"$type":"pub.leaflet.blocks.bskyPost","postRef":{"uri":"at://did:plc:x/app.bsky.feed.post/3m"}}},
+		{"$type":"pub.leaflet.pages.linearDocument#block","block":{"$type":"pub.leaflet.blocks.text","plaintext":"  "}}]}]}`), &leaflet); err != nil {
+		t.Fatal(err)
+	}
+	want := "We added a Bluesky thread viewer in Leaflet! It works for both:\n\nembeds within posts"
+	if got := DocumentText(leaflet); got != want {
+		t.Errorf("leaflet body = %q", got)
+	}
+	if got := Text(leaflet); got != "Bluesky thread viewer\n\n"+want {
+		t.Errorf("leaflet text = %q", got)
+	}
+	// standard.site, Leaflet's content inside it.
+	std := map[string]interface{}{"title": "T", "textContent": "the body", "content": map[string]interface{}{"pages": []interface{}{}}}
+	if got := Text(std); got != "T\n\nthe body" {
+		t.Errorf("standard.site text = %q", got)
+	}
+	inner := map[string]interface{}{"title": "T", "content": map[string]interface{}{"$type": "pub.leaflet.content",
+		"pages": []interface{}{map[string]interface{}{"blocks": []interface{}{map[string]interface{}{"block": map[string]interface{}{"plaintext": "inside"}}}}}}}
+	if got := DocumentText(inner); got != "inside" {
+		t.Errorf("leaflet content in standard.site = %q", got)
+	}
+	// Not a document: as before.
+	if got := Text(map[string]interface{}{"text": "hi"}); got != "hi" {
+		t.Errorf("post = %q", got)
+	}
+}

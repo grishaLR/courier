@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/grishalr/courier-social/internal/media"
 	"github.com/grishalr/courier-social/internal/svc"
 	"github.com/redis/go-redis/v9"
 )
@@ -162,6 +163,40 @@ func (r *Resolver) ResolveDeepLink(ctx context.Context, atURI string) string {
 
 	case strings.HasPrefix(parsed.Collection, "blue.pico"):
 		return fmt.Sprintf("https://pico.blue/%s", handle)
+
+	// A reply is a post of its own: open it.
+	case parsed.Collection == "pub.leaflet.interactions.reply":
+		if record := r.fetchRecord(ctx, parsed); record != nil {
+			if doc := extractJSONString(record, "document"); doc != "" {
+				if d, err := ParseATURI(doc); err == nil {
+					return fmt.Sprintf("https://leaflet.pub/p/%s/%s", d.DID, d.RKey)
+				}
+			}
+		}
+		return "https://leaflet.pub/notifications"
+
+	case parsed.Collection == "pub.leaflet.document":
+		return fmt.Sprintf("https://leaflet.pub/p/%s/%s", parsed.DID, parsed.RKey)
+
+	case parsed.Collection == "pub.leaflet.publication":
+		return fmt.Sprintf("https://leaflet.pub/lish/%s/%s", parsed.DID, parsed.RKey)
+
+	// A subscriber opens the publication they subscribed to.
+	case parsed.Collection == "pub.leaflet.graph.subscription":
+		if record := r.fetchRecord(ctx, parsed); record != nil {
+			if pub := extractJSONString(record, "publication"); pub != "" {
+				if p, err := ParseATURI(pub); err == nil {
+					return fmt.Sprintf("https://leaflet.pub/lish/%s/%s", p.DID, p.RKey)
+				}
+			}
+		}
+		return "https://leaflet.pub/notifications"
+
+	case parsed.Collection == "blog.pckt.mini.post":
+		return fmt.Sprintf("https://pckt.blog/n/%s/%s", parsed.DID, parsed.RKey)
+
+	case parsed.Collection == StatusCollection:
+		return fmt.Sprintf("https://status.zzstoatzz.io/status/%s/%s", parsed.DID, parsed.RKey)
 
 	case strings.HasPrefix(parsed.Collection, "pub.leaflet.interactions"),
 		strings.HasPrefix(parsed.Collection, "pub.leaflet.comment"):
@@ -646,28 +681,56 @@ func (r *Resolver) richPreview(ctx context.Context, collection string, record ma
 		}
 		return ""
 
+	// Their words; the post it's on comes as context.
 	case collection == "pub.leaflet.comment":
-		preview := extractJSONString(record, "plaintext")
-		// Also resolve the article title from subject
-		if subjectURI := extractJSONString(record, "subject"); subjectURI != "" {
-			if articleTitle := r.FetchRecordText(ctx, subjectURI); articleTitle != "" {
-				if preview != "" {
-					return fmt.Sprintf("on \"%s\": %s", articleTitle, preview)
+		return extractJSONString(record, "plaintext")
+
+	// A Leaflet reply is a post of its own, named in document: its words
+	// are there.
+	case collection == "pub.leaflet.interactions.reply":
+		if doc := extractJSONString(record, "document"); doc != "" {
+			if parsed, err := ParseATURI(doc); err == nil {
+				if d := r.fetchRecord(ctx, parsed); d != nil {
+					if body := media.DocumentText(d); body != "" {
+						return body
+					}
+					return extractJSONString(d, "title")
 				}
-				return articleTitle
 			}
 		}
-		return preview
+		return ""
 
+	// A subscription names the publication (older ones, subject).
 	case collection == "pub.leaflet.graph.subscription":
-		if subjectURI := extractJSONString(record, "subject"); subjectURI != "" {
-			return r.FetchRecordText(ctx, subjectURI)
+		pub := extractJSONString(record, "publication")
+		if pub == "" {
+			pub = extractJSONString(record, "subject")
+		}
+		if pub != "" {
+			return r.FetchRecordText(ctx, pub)
+		}
+		return ""
+
+	case collection == "site.standard.graph.recommend":
+		if doc := extractJSONString(record, "document"); doc != "" {
+			return r.FetchRecordText(ctx, doc)
 		}
 		return ""
 
 	// Leaflet document — the content record that recommends/comments point to
 	case collection == "pub.leaflet.document":
 		return extractJSONString(record, "title")
+
+	case collection == "pub.leaflet.publication", collection == "site.standard.publication",
+		collection == "blog.pckt.publication":
+		return extractJSONString(record, "name")
+
+	// pckt notes: replies and comments are notes.
+	case collection == "blog.pckt.mini.post":
+		return extractJSONString(record, "text")
+
+	case collection == StatusCollection:
+		return StatusText(record)
 
 	// Plyr/Teal: tracks and lists
 	case collection == "fm.plyr.list" || collection == "fm.plyr.dev.list":
@@ -980,4 +1043,37 @@ func extractJSONNumber(m map[string]interface{}, key string) int {
 		return n
 	}
 	return 0
+}
+
+// StatusCollection is status.zzstoatzz.io's record: an emoji and a line.
+const StatusCollection = "io.zzstoatzz.status.record"
+
+// StatusText is a status as a line: its emoji, then its words. A custom
+// emoji ("custom:bufo-vibe-dance") is a picture, shown in the details; it
+// stands as words only when there are none.
+func StatusText(record map[string]interface{}) string {
+	emoji := extractJSONString(record, "emoji")
+	text := strings.TrimSpace(extractJSONString(record, "text"))
+	if name, ok := strings.CutPrefix(emoji, "custom:"); ok {
+		if text != "" {
+			return text
+		}
+		name = name[strings.LastIndex(name, "/")+1:]
+		return strings.ReplaceAll(name, "-", " ")
+	}
+	return strings.TrimSpace(emoji + " " + text)
+}
+
+// StatusEmojiImage is the picture for a custom status emoji, "" for a
+// plain one. find-bufo.com serves the ones status.zzstoatzz.io offers.
+func StatusEmojiImage(emoji string) string {
+	name, ok := strings.CutPrefix(emoji, "custom:")
+	if !ok || name == "" {
+		return ""
+	}
+	parts := strings.Split(name, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return "https://find-bufo.com/e/" + strings.Join(parts, "/") + ".png"
 }

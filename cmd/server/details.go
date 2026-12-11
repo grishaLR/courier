@@ -16,6 +16,7 @@ import (
 	"github.com/grishalr/courier-social/internal/detailslink"
 	"github.com/grishalr/courier-social/internal/media"
 	"github.com/grishalr/courier-social/internal/registry"
+	"github.com/grishalr/courier-social/internal/resolver"
 	"github.com/grishalr/courier-social/internal/svc"
 	"github.com/redis/go-redis/v9"
 )
@@ -184,7 +185,7 @@ func (d detailsDeps) get(ctx context.Context, e *EnrichedNotification) *Notifica
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		theirs = d.details.Side(ctx, e.URI)
+		theirs = d.theirSide(ctx, e)
 	}()
 	if strings.HasPrefix(e.SubjectURI, "at://") && e.SubjectURI != e.URI {
 		subject = d.details.Side(ctx, e.SubjectURI)
@@ -203,6 +204,45 @@ func (d detailsDeps) get(ctx context.Context, e *EnrichedNotification) *Notifica
 		}
 	}
 	return out
+}
+
+// theirSide is their record's side: the record itself, or where its
+// words are (a Leaflet reply is a post of its own, named in document), or
+// a status, its emoji a picture.
+func (d detailsDeps) theirSide(ctx context.Context, e *EnrichedNotification) media.Side {
+	switch e.Collection {
+	case "pub.leaflet.interactions.reply":
+		rec, err := d.details.Fetch(ctx, e.URI)
+		if err != nil {
+			return media.Side{URI: e.URI, Missing: true}
+		}
+		if doc, _ := rec["document"].(string); strings.HasPrefix(doc, "at://") {
+			return d.details.Side(ctx, doc)
+		}
+	case resolver.StatusCollection:
+		rec, err := d.details.Fetch(ctx, e.URI)
+		if err != nil {
+			return media.Side{URI: e.URI, Missing: true}
+		}
+		if rec == nil {
+			return media.Side{URI: e.URI} // deleted
+		}
+		return statusSide(e.URI, rec)
+	}
+	return d.details.Side(ctx, e.URI)
+}
+
+// statusSide is a status: its line, and a custom emoji as its picture.
+func statusSide(uri string, rec map[string]interface{}) media.Side {
+	s := media.Side{URI: uri, Text: resolver.StatusText(rec)}
+	emoji, _ := rec["emoji"].(string)
+	if img := resolver.StatusEmojiImage(emoji); img != "" {
+		name := strings.TrimPrefix(emoji, "custom:")
+		s.Media = []media.Item{{Kind: "image", Thumb: img, Full: img, Alt: strings.ReplaceAll(name, "-", " "),
+			AspectRatio: &media.Aspect{Width: 1, Height: 1}}}
+		s.Count = 1
+	}
+	return s
 }
 
 // profileDetails is a follow's expanded view: who followed. With no

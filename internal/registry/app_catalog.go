@@ -62,6 +62,11 @@ type CatalogApp struct {
 	// SpacedustSources lists the "collection:field" pairs Spacedust needs to deliver
 	// notifications for this app. Omit for apps with no interactive notification model.
 	SpacedustSources []string `json:"spacedustSources,omitempty"`
+	// Kinds names the notification a source makes when the collection's
+	// name doesn't say it ("blog.pckt.mini.post:subject" is a comment,
+	// "...:reply.parent.uri" a reply): source → type ("comment", "mention").
+	// Sources without one are typed by their collection name.
+	Kinds map[string]string `json:"kinds,omitempty"`
 	// AliasSources are "collection:path" pairs in a user's own records whose
 	// value is another DID they own: Tangled repos have their own DIDs,
 	// declared in sh.tangled.repo (repoDid). Records naming such a DID
@@ -239,6 +244,17 @@ func NotificationSources() []string {
 				seen[src] = true
 				out = append(out, src)
 			}
+		}
+	}
+	return out
+}
+
+// SourceKinds returns every app's kinds: source → notification type.
+func SourceKinds() map[string]string {
+	out := map[string]string{}
+	for _, app := range CatalogAll() {
+		for src, kind := range app.Kinds {
+			out[src] = kind
 		}
 	}
 	return out

@@ -40,10 +40,10 @@ func ClassifyLink(event *Event) *classifier.Notification {
 			notif.Type = classifier.Reply // fallback
 		}
 	default:
-		// Other apps: the same inference as the Jetstream path, so a
-		// collection reads the same whichever stream brought it (Tangled
-		// stars, reactions and comments, Grain, Arabica, Frontpage, RSVPs).
-		notif.Type = classifier.InferType(collection)
+		// Other apps: typed as on the Jetstream path, so a record reads
+		// the same whichever stream brought it: the catalog's kind for the
+		// source, or one inferred from the collection's name.
+		notif.Type = classifier.KindFor(link.Source)
 	}
 
 	return notif

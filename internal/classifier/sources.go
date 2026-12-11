@@ -32,6 +32,37 @@ func SetSources(list []string) {
 	sourcesMu.Unlock()
 }
 
+var (
+	kindsMu sync.RWMutex
+	kinds   map[string]NotificationType // "collection:path" → type
+)
+
+// SetKinds sets the catalog's kinds: the notification a source makes when
+// its collection's name doesn't say (a pckt note is a reply at
+// reply.parent.uri, a comment at subject).
+func SetKinds(m map[string]string) {
+	k := make(map[string]NotificationType, len(m))
+	for src, kind := range m {
+		k[src] = NotificationType(kind)
+	}
+	kindsMu.Lock()
+	kinds = k
+	kindsMu.Unlock()
+}
+
+// KindFor is the type a record found at source makes: the catalog's kind
+// for it, or one inferred from the collection's name.
+func KindFor(source string) NotificationType {
+	kindsMu.RLock()
+	t, ok := kinds[source]
+	kindsMu.RUnlock()
+	if ok {
+		return t
+	}
+	collection, _, _ := strings.Cut(source, ":")
+	return inferTypeFromCollection(collection)
+}
+
 func hasRKeySource(collection string) bool {
 	for _, p := range sourcePaths(collection) {
 		if p == RKeyPath {
@@ -62,12 +93,15 @@ func matchPaths(rkey string, record json.RawMessage, paths []string, did string,
 			values = valuesAt(doc, strings.Split(path, "."))
 		}
 		for _, v := range values {
+			source := base.Collection + ":" + path
 			switch {
 			case v == did, v == "at://"+did: // them
-				base.Type = inferTypeFromCollection(base.Collection)
+				base.Type = KindFor(source)
+				base.Source = source
 				return base
 			case uriAuthorityIs(v, did): // one of their records
-				base.Type = inferTypeFromCollection(base.Collection)
+				base.Type = KindFor(source)
+				base.Source = source
 				base.SubjectURI = v
 				return base
 			}
