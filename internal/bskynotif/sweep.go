@@ -3,8 +3,12 @@ package bskynotif
 import (
 	"context"
 	"log"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 // DefaultSweepEvery is how often each user with a grant is fetched even
@@ -20,14 +24,22 @@ const firstSweepAfter = 30 * time.Second
 // sweepConcurrency bounds fetches in flight during a sweep.
 const sweepConcurrency = 4
 
-// sweepKey is set when a user was fetched (by a trigger or a sweep), for a
-// little under SweepEvery: while it's set, sweeps skip them, and only one
-// machine sweeps each user per round.
-func sweepKey(did string) string { return "bsky_sweep:" + did }
+// grantsKey is a sorted set of the users with a grant, scored by when each
+// was last fetched (unix seconds; 0: not yet). A sweep reads who is due in
+// one command, instead of asking about every user.
+const grantsKey = "bsky_grants"
+
+// roundKey is claimed by the machine that sweeps this round: one claim a
+// round, not one per user per machine.
+const roundKey = "bsky_sweep_round"
+
+// indexedKey marks that grants from before grantsKey existed were listed.
+const indexedKey = "bsky_grants_indexed"
 
 // markFetched records a fetch, so sweeps leave the user alone for a round.
+// XX: a grant deleted meanwhile isn't brought back.
 func (f *Fetcher) markFetched(ctx context.Context, did string) {
-	f.grants.rdb.Set(ctx, sweepKey(did), "1", f.sweepTTL())
+	f.grants.rdb.ZAddXX(ctx, grantsKey, redis.Z{Score: float64(time.Now().Unix()), Member: did})
 }
 
 func (f *Fetcher) sweepEvery() time.Duration {
@@ -43,27 +55,40 @@ func (f *Fetcher) sweepTTL() time.Duration {
 }
 
 // Sweep fetches every user in dids who has a grant and hasn't been fetched
-// this round, on whichever machine claims them first. Deliveries are
-// deduplicated downstream, so a sweep overlapping a triggered fetch only
-// costs a request.
+// for a round. One machine sweeps each round, whichever claims it first.
+// Deliveries are deduplicated downstream, so a sweep overlapping a
+// triggered fetch only costs a request.
 func (f *Fetcher) Sweep(ctx context.Context, dids []string) {
 	if f == nil {
 		return
+	}
+	rdb := f.grants.rdb
+	claimed, err := rdb.SetNX(ctx, roundKey, "1", f.sweepTTL()).Result()
+	if err != nil || !claimed {
+		return
+	}
+	due, err := rdb.ZRangeByScore(ctx, grantsKey, &redis.ZRangeBy{
+		Min: "-inf",
+		Max: strconv.FormatInt(time.Now().Add(-f.sweepTTL()).Unix(), 10),
+	}).Result()
+	if err != nil {
+		log.Printf("bskynotif: sweep: %v", err)
+		return
+	}
+	here := make(map[string]bool, len(dids))
+	for _, did := range dids {
+		here[did] = true
 	}
 	sem := make(chan struct{}, sweepConcurrency)
 	var wg sync.WaitGroup
 	fetched := 0
 	var mu sync.Mutex
-	for _, did := range dids {
+	for _, did := range due {
 		if ctx.Err() != nil {
 			break
 		}
-		if !f.grants.Has(ctx, did) {
-			continue
-		}
-		claimed, err := f.grants.rdb.SetNX(ctx, sweepKey(did), "1", f.sweepTTL()).Result()
-		if err != nil || !claimed {
-			continue
+		if !here[did] {
+			continue // not watched (any more)
 		}
 		sem <- struct{}{}
 		wg.Add(1)
@@ -88,11 +113,39 @@ func (f *Fetcher) Sweep(ctx context.Context, dids []string) {
 	}
 }
 
+// IndexGrants lists grants saved before grantsKey existed, once: a SCAN,
+// then a mark so later starts skip it. A failed scan leaves no mark, so
+// the next start tries again.
+func (g *Grants) IndexGrants(ctx context.Context) error {
+	if n, err := g.rdb.Exists(ctx, indexedKey).Result(); err != nil || n > 0 {
+		return err
+	}
+	iter := g.rdb.Scan(ctx, 0, "bsky_grant:*", 500).Iterator()
+	listed := 0
+	for iter.Next(ctx) {
+		did := strings.TrimPrefix(iter.Val(), "bsky_grant:")
+		if err := g.rdb.ZAddNX(ctx, grantsKey, redis.Z{Score: 0, Member: did}).Err(); err != nil {
+			return err
+		}
+		listed++
+	}
+	if err := iter.Err(); err != nil {
+		return err
+	}
+	if listed > 0 {
+		log.Printf("bskynotif: listed %d grants", listed)
+	}
+	return g.rdb.Set(ctx, indexedKey, "1", 0).Err()
+}
+
 // RunSweeps sweeps the users dids returns shortly after startup, then every
 // SweepEvery, until ctx is done.
 func (f *Fetcher) RunSweeps(ctx context.Context, dids func() []string) {
 	if f == nil {
 		return
+	}
+	if err := f.grants.IndexGrants(ctx); err != nil {
+		log.Printf("bskynotif: listing grants: %v", err)
 	}
 	select {
 	case <-ctx.Done():

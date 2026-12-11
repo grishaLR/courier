@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -320,9 +319,82 @@ func TestSweepSkipsUsersJustFetched(t *testing.T) {
 	}
 }
 
-func TestSweepKeyIsCleanedUpOnRevoke(t *testing.T) {
-	if !slices.Contains(Keys("did:plc:x"), sweepKey("did:plc:x")) {
-		t.Fatal("Keys misses the sweep key")
+func TestRevokeTakesTheUserOffTheSweepList(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 600)
+	ctx := context.Background()
+	if g.rdb.ZScore(ctx, grantsKey, "did:plc:me").Err() != nil {
+		t.Fatal("a new grant isn't on the sweep list")
+	}
+	g.Revoke(ctx, "did:plc:me")
+	if g.rdb.ZScore(ctx, grantsKey, "did:plc:me").Err() != redis.Nil {
+		t.Fatal("a revoked grant is still on the sweep list")
+	}
+}
+
+// A grant that ends at refresh leaves the sweep list, and a fetch running
+// meanwhile doesn't bring it back.
+func TestDeadGrantLeavesTheSweepList(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 1)
+	f.refreshToken = "something else"
+	fe, _ := collect(g)
+	ctx := context.Background()
+	if err := fe.Fetch(ctx, "did:plc:me"); err != ErrNoGrant {
+		t.Fatalf("err = %v, want ErrNoGrant", err)
+	}
+	fe.markFetched(ctx, "did:plc:me")
+	if g.rdb.ZScore(ctx, grantsKey, "did:plc:me").Err() != redis.Nil {
+		t.Fatal("a dead grant is still on the sweep list")
+	}
+}
+
+// Grants saved before the sweep list are listed once, and the mark stops
+// later starts from scanning again.
+func TestIndexGrantsListsOlderGrants(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 600)
+	ctx := context.Background()
+	g.rdb.Del(ctx, grantsKey) // as before the list existed
+	if err := g.IndexGrants(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if g.rdb.ZScore(ctx, grantsKey, "did:plc:me").Err() != nil {
+		t.Fatal("an older grant wasn't listed")
+	}
+	g.rdb.Del(ctx, grantsKey)
+	if err := g.IndexGrants(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if g.rdb.Exists(ctx, grantsKey).Val() != 0 {
+		t.Fatal("listed again after the mark was set")
+	}
+}
+
+// The sweep costs a few commands a round, whatever the number of users:
+// only the users due are touched.
+func TestSweepSkipsUsersNotDue(t *testing.T) {
+	g := testGrants(t)
+	f := newFakeServer(t)
+	signIn(t, g, f, fullScope, 600)
+	fe, _ := collect(g)
+	ctx := context.Background()
+	fe.markFetched(ctx, "did:plc:me") // fetched just now
+	g.rdb.Del(ctx, roundKey)
+	before := requests(f)
+	fe.Sweep(ctx, []string{"did:plc:me"})
+	if requests(f) != before {
+		t.Fatal("swept a user who isn't due")
+	}
+	// Due again once a round has passed.
+	g.rdb.ZAdd(ctx, grantsKey, redis.Z{Score: float64(time.Now().Add(-time.Hour).Unix()), Member: "did:plc:me"})
+	g.rdb.Del(ctx, roundKey)
+	fe.Sweep(ctx, []string{"did:plc:me"})
+	if requests(f) == before {
+		t.Fatal("a due user wasn't swept")
 	}
 }
 

@@ -76,7 +76,7 @@ func lockKey(did string) string  { return "bsky_grant_lock:" + did }
 
 // Keys returns every key holding a user's grant data.
 func Keys(did string) []string {
-	return []string{grantKey(did), lockKey(did), seenKey(did), fetchKey(did), expectKey(did), retryKey(did), sweepKey(did), upToKey(did)}
+	return []string{grantKey(did), lockKey(did), seenKey(did), fetchKey(did), expectKey(did), retryKey(did), upToKey(did)}
 }
 
 func (g *Grants) Has(ctx context.Context, did string) bool {
@@ -119,7 +119,11 @@ func (g *Grants) Save(ctx context.Context, gr *Grant) error {
 		return err
 	}
 	sealed := g.aead.Seal(nonce, nonce, plain, []byte(gr.DID))
-	return g.rdb.Set(ctx, grantKey(gr.DID), sealed, 0).Err()
+	if err := g.rdb.Set(ctx, grantKey(gr.DID), sealed, 0).Err(); err != nil {
+		return err
+	}
+	// Listed for sweeps; NX keeps when it was last fetched.
+	return g.rdb.ZAddNX(ctx, grantsKey, redis.Z{Score: 0, Member: gr.DID}).Err()
 }
 
 // SaveFromSignIn stores the grant from a sign-in token response, if it
@@ -149,7 +153,13 @@ func (g *Grants) Revoke(ctx context.Context, did string) {
 			}
 		}
 	}
-	g.rdb.Del(ctx, Keys(did)...)
+	g.drop(ctx, did, Keys(did)...)
+}
+
+// drop deletes keys and takes did off the sweep list.
+func (g *Grants) drop(ctx context.Context, did string, keys ...string) {
+	g.rdb.Del(ctx, keys...)
+	g.rdb.ZRem(ctx, grantsKey, did)
 }
 
 // token returns a usable grant, refreshing it first when its access token
@@ -207,13 +217,13 @@ func (g *Grants) token(ctx context.Context, did string, force bool) (*Grant, err
 			// Revoked, expired or replaced: the user has to sign in again
 			// to give it back. Until then, the firehose path takes over.
 			log.Printf("bskynotif: grant for %s ended: %s", did, te.Body)
-			g.rdb.Del(ctx, grantKey(did))
+			g.drop(ctx, did, grantKey(did))
 			return nil, ErrNoGrant
 		}
 		return nil, err
 	}
 	if tok.Sub != "" && tok.Sub != did {
-		g.rdb.Del(ctx, grantKey(did))
+		g.drop(ctx, did, grantKey(did))
 		return nil, fmt.Errorf("refresh for %s returned %s", did, tok.Sub)
 	}
 	gr.AccessToken, gr.ExpiresAt = tok.AccessToken, expiry(tok)
