@@ -55,7 +55,8 @@ func isHandle(s string) bool {
 // one already stored, else its profile's. Only with none of those is it the DID, so a register that
 // doesn't say (Android apps before 1.1.5) can't replace a real handle.
 func (h *Handlers) handleFor(r *http.Request, did, sent string) string {
-	if sent = strings.TrimPrefix(strings.TrimSpace(sent), "@"); isHandle(sent) {
+	// Handles aren't case-sensitive; store them as shown elsewhere.
+	if sent = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(sent), "@")); isHandle(sent) {
 		return sent
 	}
 	if u, err := h.reg.GetUser(r.Context(), did); err == nil && isHandle(u.Handle) {

@@ -26,11 +26,12 @@ func TestRegisterWithoutHandleKeepsTheStoredOne(t *testing.T) {
 	}
 }
 
-// A DID or a leading "@" from the app is never stored as the handle.
+// A DID or a leading "@" from the app is never stored as the handle, and
+// it is stored in lower case.
 func TestRegisterCleansTheAppsHandle(t *testing.T) {
 	h, _, s := deviceSetup(t)
 	s["a"] = false
-	call(h.Register, "POST", "/register", `{"handle":"@new.test","deviceToken":"fcm-1","platform":"android"}`, me, "a", "android")
+	call(h.Register, "POST", "/register", `{"handle":"@New.Test","deviceToken":"fcm-1","platform":"android"}`, me, "a", "android")
 	if got := storedHandle(t, h); got != "new.test" {
 		t.Fatalf("handle: %q", got)
 	}
