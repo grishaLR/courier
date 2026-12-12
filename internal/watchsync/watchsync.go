@@ -57,7 +57,11 @@ func (s *Syncer) Run(ctx context.Context) {
 		log.Printf("watchsync: subscribe: %v", err)
 	}
 	s.Reconcile(ctx)
-	msgs := sub.Channel()
+	// go-redis PINGs a quiet subscription every 3 seconds by default: about
+	// 29,000 commands a day per machine on a channel that rarely speaks.
+	// A minute still notices a dead connection, and the periodic Reconcile
+	// below covers anything missed meanwhile.
+	msgs := sub.Channel(redis.WithChannelHealthCheckInterval(time.Minute))
 
 	interval := s.Interval
 	if interval <= 0 {
