@@ -367,7 +367,9 @@ class PreferencesActivity : ComponentActivity() {
                                 finish()
                             }.onFailure { e ->
                                 deleteError = if ((e as? retrofit2.HttpException)?.code() == 401) {
-                                    "Your session has expired. Sign out, sign in again, then delete your data."
+                                    // Also what a retry gets when the delete went through but
+                                    // its answer was lost: the delete ends the session.
+                                    "Your session has ended, so Courier can't confirm the delete. Sign out and sign in again: if your inbox and settings are still there, delete your data again."
                                 } else {
                                     "Your data is still there. Check your connection and try again."
                                 }

@@ -724,7 +724,11 @@ func (m *Manager) resolvePDS(ctx context.Context, did string) string {
 // deleting the account): its subscriptions, which blogs it muted, and its
 // place among each author's watchers.
 func (m *Manager) Forget(ctx context.Context, did string) error {
-	subs, _ := m.GetUserSubs(ctx, did)
+	subs, err := m.GetUserSubs(ctx, did)
+	if err != nil {
+		// Its own keys still go; it may stay listed among authors' watchers.
+		log.Printf("subscriptions: forget %s: reading subscriptions: %v", did, err)
+	}
 	m.mu.Lock()
 	for _, s := range subs {
 		if w, ok := m.watchers[s.AuthorDID]; ok {

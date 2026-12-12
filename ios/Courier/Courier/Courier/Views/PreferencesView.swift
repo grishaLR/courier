@@ -425,8 +425,6 @@ struct PreferencesView: View {
         .listRowBackground(card)
     }
 
-    /// The tappable first row of a section. Opening one section closes the
-    /// one that was open.
     /// Deleting everything Courier keeps, from every device: the App Store
     /// and Google Play ask for this in the app itself.
     private var deleteDataSection: some View {
@@ -453,12 +451,17 @@ struct PreferencesView: View {
         do {
             try await authManager.deleteAccountData()
         } catch APIError.httpError(401) {
-            deleteError = "Your session has expired. Sign out, sign in again, then delete your data."
+            // Also what a retry gets when the delete went through but its
+            // answer was lost: the delete ends the session. Either way,
+            // signing in again shows which it was.
+            deleteError = "Your session has ended, so Courier can't confirm the delete. Sign out and sign in again: if your inbox and settings are still there, delete your data again."
         } catch {
             deleteError = "Your data is still there. Check your connection and try again."
         }
     }
 
+    /// The tappable first row of a section. Opening one section closes the
+    /// one that was open.
     private func sectionHeader(_ section: PrefSection, title: String, icon: String, tint: Color, count: Int = 0) -> some View {
         let isOpen = openSection == section
         return Button {
