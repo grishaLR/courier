@@ -15,6 +15,7 @@ import (
 	"github.com/grishalr/courier-social/internal/inbound"
 	"github.com/grishalr/courier-social/internal/oauth"
 	"github.com/grishalr/courier-social/internal/registry"
+	"github.com/grishalr/courier-social/internal/tanglednotif"
 )
 
 // Connecting an app that pushes to Courier (see internal/inbound):
@@ -35,7 +36,7 @@ func ConnectScope(pc *registry.PushConnector) string {
 
 // ClientScopes is every scope Courier's OAuth client may request.
 func ClientScopes() string {
-	scopes := []string{"atproto", bskynotif.Scope}
+	scopes := []string{"atproto", bskynotif.Scope, tanglednotif.Scope}
 	for _, app := range registry.CatalogAll() {
 		if app.PushConnector != nil {
 			scopes = append(scopes, ConnectScope(app.PushConnector))

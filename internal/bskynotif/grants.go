@@ -42,6 +42,23 @@ type Grant struct {
 	AccessToken  string                   `json:"accessToken"`
 	RefreshToken string                   `json:"refreshToken"`
 	ExpiresAt    time.Time                `json:"expiresAt"`
+	// Scope is what the user granted (space-separated). Empty in grants
+	// saved before it was kept: those allow Bluesky's listNotifications only.
+	Scope string `json:"scope,omitempty"`
+}
+
+// Allows reports whether the grant covers calling method (an "rpc:" scope
+// for it). Grants saved before scopes were kept allow only Bluesky's.
+func (gr *Grant) Allows(method string) bool {
+	if gr.Scope == "" {
+		return method == "app.bsky.notification.listNotifications"
+	}
+	for _, s := range strings.Fields(gr.Scope) {
+		if s == "rpc:"+method || strings.HasPrefix(s, "rpc:"+method+"?") {
+			return true
+		}
+	}
+	return false
 }
 
 // ErrNoGrant means the user hasn't given (or no longer has) a grant.
@@ -132,6 +149,7 @@ func (g *Grants) SaveFromSignIn(ctx context.Context, st *oauth.OAuthState, tok *
 	gr := &Grant{
 		DID: tok.Sub, PDS: st.PDS, ClientID: st.ClientMetaURL, AuthServer: st.AuthServer, DPoP: st.DPoP,
 		AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, ExpiresAt: expiry(tok),
+		Scope: tok.Scope,
 	}
 	if err := g.Save(ctx, gr); err != nil {
 		return err
@@ -150,6 +168,12 @@ func (g *Grants) Revoke(ctx context.Context, did string) {
 		}
 	}
 	g.rdb.Del(ctx, Keys(did)...)
+}
+
+// Token returns a usable grant for did, refreshed if needed (force: after
+// the grant's token was refused). Other services' fetchers share the grant.
+func (g *Grants) Token(ctx context.Context, did string, force bool) (*Grant, error) {
+	return g.token(ctx, did, force)
 }
 
 // token returns a usable grant, refreshing it first when its access token
@@ -219,6 +243,9 @@ func (g *Grants) token(ctx context.Context, did string, force bool) (*Grant, err
 	gr.AccessToken, gr.ExpiresAt = tok.AccessToken, expiry(tok)
 	if tok.RefreshToken != "" {
 		gr.RefreshToken = tok.RefreshToken
+	}
+	if tok.Scope != "" {
+		gr.Scope = tok.Scope
 	}
 	if err := g.Save(ctx, gr); err != nil {
 		return nil, err

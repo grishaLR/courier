@@ -54,6 +54,7 @@ import (
 	"github.com/grishalr/courier-social/internal/status"
 	"github.com/grishalr/courier-social/internal/subscriptions"
 	"github.com/grishalr/courier-social/internal/svc"
+	"github.com/grishalr/courier-social/internal/tanglednotif"
 	"github.com/grishalr/courier-social/internal/threads"
 	"github.com/grishalr/courier-social/internal/watchsync"
 )
@@ -1172,6 +1173,48 @@ func main() {
 	// by stream events count, so a busy user isn't fetched twice.
 	go bskyFetcher.RunSweeps(ctx, syncer.Local)
 
+	// Tangled's own notifications, for users who granted them at sign-in
+	// (internal/tanglednotif): issues opened in their repos, comments,
+	// mentions, invites. The streams still deliver stars and follows as
+	// they happen; whichever arrives second is dropped by the same dedup.
+	if bskyGrants != nil {
+		tangledFetcher := tanglednotif.NewFetcher(bskyGrants, rdb, netguard.NewClient(15*time.Second), func(ctx context.Context, it *tanglednotif.Item) {
+			notif := it.Notif
+			did := notif.ForDID
+			if raw, _ := reg.FindNotification(ctx, did, notif.URI); raw != nil {
+				return
+			}
+			if !rdb.SetNX(ctx, fmt.Sprintf("dedup:%s:%s", did, notif.URI), "1", dedupTTL).Val() {
+				log.Printf("🔍 dedup: skipping %s for %s (tangled)", notif.URI, did)
+				return
+			}
+			user, ok := wanted(notif)
+			if !ok {
+				return
+			}
+			ectx, cancel := context.WithTimeout(ctx, enrichBudget)
+			enriched := enrichNotification(ectx, notif, nil, hyd, linkResolver, reg, actionCounts)
+			cancel()
+			storeNotification(reg, did, enriched)
+			log.Printf("📬 tangled %s (%s) %s from %s → %s", notif.Type, it.Kind, notif.URI, notif.FromDID, did)
+			notifHub.Broadcast(did, enriched)
+			if time.Since(it.CreatedAt) > staleAfter {
+				return
+			}
+			sendPush(user, enriched)
+		})
+		tangledFetcher.RepoRecord = func(repoDID string) string {
+			if a, ok := aliasStore.Owner(repoDID); ok {
+				return a.Record
+			}
+			return ""
+		}
+		if d, err := time.ParseDuration(env("TANGLED_SWEEP_EVERY", "3m")); err == nil && d > 0 {
+			tangledFetcher.SweepEvery = d
+		}
+		go tangledFetcher.RunSweeps(ctx, syncer.Local)
+	}
+
 	// Apps that push to Courier (see internal/inbound). Pushes are relayed
 	// through the same preferences, moderation, inbox and device push as
 	// firehose notifications.
@@ -1234,6 +1277,7 @@ func main() {
 		}
 		if bskyGrants != nil {
 			bskyGrants.Revoke(context.Background(), did)
+			rdb.Del(context.Background(), tanglednotif.Keys(did)...)
 		}
 		if err := inboundStore.DeleteAllForUser(context.Background(), did); err != nil {
 			log.Printf("inbound: cleanup for %s: %v", did, err)
@@ -1614,7 +1658,7 @@ func main() {
 	iconH := handlers.NewIconHandler(appicons.New(rdb, netguard.NewClient(10*time.Second)))
 	oh := handlers.NewOAuthHandlers(oauthSessions, oauthBaseURL)
 	if bskyGrants != nil && oauth.Confidential() {
-		oh.WithSignInGrant(bskynotif.Scope, bskyGrants.SaveFromSignIn)
+		oh.WithSignInGrant(bskynotif.Scope+" "+tanglednotif.Scope, bskyGrants.SaveFromSignIn)
 	}
 	connectH := handlers.NewConnectHandlers(oh, inboundStore, inboundH).
 		WithAppEnabler(func(ctx context.Context, did, app string) error {
