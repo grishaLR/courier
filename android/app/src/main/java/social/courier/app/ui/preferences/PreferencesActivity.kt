@@ -69,6 +69,9 @@ class PreferencesActivity : ComponentActivity() {
         var expandedCategories by remember { mutableStateOf(mutableSetOf<String>()) }
 
         val scope = rememberCoroutineScope()
+        var confirmingDelete by remember { mutableStateOf(false) }
+        var deletingData by remember { mutableStateOf(false) }
+        var deleteError by remember { mutableStateOf<String?>(null) }
 
         LaunchedEffect(Unit) {
             val did = authManager.did ?: return@LaunchedEffect
@@ -313,8 +316,79 @@ class PreferencesActivity : ComponentActivity() {
                     }
                 }
 
+                // Deleting everything Courier keeps, from every device: the
+                // App Store and Google Play ask for this in the app itself.
+                item {
+                    Spacer(Modifier.height(24.dp))
+                    OutlinedButton(
+                        onClick = { confirmingDelete = true },
+                        enabled = !deletingData,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (deletingData) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text("Delete my Courier data")
+                    }
+                    Text(
+                        "Deletes your inbox, settings and devices from Courier's servers and signs you out everywhere. Your ATProto account isn't affected.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp),
+                    )
+                }
+
                 item { Spacer(Modifier.height(16.dp)) }
             }
+        }
+
+        if (confirmingDelete) {
+            val who = authManager.handle?.let { "@$it" } ?: "this account"
+            AlertDialog(
+                onDismissRequest = { confirmingDelete = false },
+                title = { Text("Delete your Courier data?") },
+                text = {
+                    Text("Your inbox, settings, apps, followed threads and devices are deleted from Courier's servers, and $who is signed out on every device. Your ATProto account and posts aren't touched. You can sign in again any time to start fresh.")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmingDelete = false
+                        deletingData = true
+                        scope.launch {
+                            val result = runCatching { authManager.deleteAccountData() }
+                            deletingData = false
+                            result.onSuccess { stillSignedIn ->
+                                val next = if (stillSignedIn) social.courier.app.ui.inbox.MainActivity::class.java
+                                    else social.courier.app.ui.onboarding.OnboardingActivity::class.java
+                                startActivity(Intent(this@PreferencesActivity, next)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                                finish()
+                            }.onFailure { e ->
+                                deleteError = if ((e as? retrofit2.HttpException)?.code() == 401) {
+                                    // Also what a retry gets when the delete went through but
+                                    // its answer was lost: the delete ends the session.
+                                    "Your session has ended, so Courier can't confirm the delete. Sign out and sign in again: if your inbox and settings are still there, delete your data again."
+                                } else {
+                                    "Your data is still there. Check your connection and try again."
+                                }
+                            }
+                        }
+                    }) { Text("Delete my data", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmingDelete = false }) { Text("Cancel") }
+                },
+            )
+        }
+        deleteError?.let { message ->
+            AlertDialog(
+                onDismissRequest = { deleteError = null },
+                title = { Text("Couldn't delete your data") },
+                text = { Text(message) },
+                confirmButton = { TextButton(onClick = { deleteError = null }) { Text("OK") } },
+            )
         }
     }
 

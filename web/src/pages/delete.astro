@@ -1,0 +1,84 @@
+---
+// Linked from the Google Play Data safety form (account deletion and
+// "delete some of your data", #some-data). Google checks this page in review.
+import Base from '../layouts/Base.astro';
+const h2 = 'font-size: 1.25rem; margin-bottom: 0.5rem;';
+const list = 'margin: 0.5rem 0 0.5rem 1.5rem;';
+const link = 'color: #0066cc; text-decoration: underline;';
+---
+
+<Base title="Delete your Courier data - Courier Social">
+  <main style="max-width: 720px; margin: 0 auto; padding: 2rem 1rem;">
+    <a href="/" style="color: #666; font-size: 0.875rem;">&larr; Back to Courier</a>
+
+    <h1 style="margin-top: 1.5rem; font-size: 2rem;">Delete your Courier data</h1>
+    <p style="margin-bottom: 2rem;">
+      Courier is a notifications app for Bluesky and other AT Protocol apps. You sign in with your own
+      AT Protocol account, and Courier keeps only what it needs to send you notifications. This page explains
+      how to delete that data. Deleting it never touches your AT Protocol account or anything you've posted.
+    </p>
+
+    <section style="margin-bottom: 2rem;">
+      <h2 style={h2}>Delete everything, in the app</h2>
+      <ol style={list}>
+        <li>Open Courier and go to <strong>Preferences</strong>.</li>
+        <li>Scroll to the bottom and tap <strong>Delete my Courier data</strong>.</li>
+        <li>Confirm. Your data is deleted from Courier's servers right away, and you're signed out on every phone and browser.</li>
+      </ol>
+      <p>Signing out also deletes everything, once you've signed out on your last device and aren't signed in on courier.social.</p>
+    </section>
+
+    <section style="margin-bottom: 2rem;">
+      <h2 style={h2}>Delete everything, without the app</h2>
+      <p>
+        If you can't use the app anymore, send a direct message on Bluesky to{' '}
+        <a href="https://bsky.app/profile/courier.selfhosted.social" style={link}>@courier.selfhosted.social</a>{' '}
+        <strong>from the account you want deleted</strong>, asking to delete your Courier data. Sending it from that
+        account is how we know the request is yours. We delete everything listed below, usually within a few days,
+        and reply to confirm.
+      </p>
+    </section>
+
+    <section style="margin-bottom: 2rem;">
+      <h2 style={h2}>What is deleted</h2>
+      <ul style={list}>
+        <li>Your DID and handle, as Courier stored them</li>
+        <li>Your devices and their push addresses</li>
+        <li>Your notification history (the inbox)</li>
+        <li>Your settings: notification types, apps, muted blogs and pinned apps</li>
+        <li>Threads you follow, and blog subscriptions</li>
+        <li>Connected apps, and the permission to read your Bluesky notifications (which is also revoked)</li>
+        <li>The copy of your Bluesky blocks that Courier uses to filter notifications</li>
+        <li>All of your Courier sign-ins</li>
+      </ul>
+    </section>
+
+    <section style="margin-bottom: 2rem;">
+      <h2 style={h2}>What is kept, and for how long</h2>
+      <p>
+        Nothing is kept after deletion, apart from server logs, which can include your account's DID. Those roll over
+        on their own within a few days. Your AT Protocol account, posts and other records are yours, live on your own
+        server, and aren't affected. If you sign in to Courier again later, it starts fresh.
+      </p>
+    </section>
+
+    <section id="some-data" style="margin-bottom: 2rem;">
+      <h2 style={h2}>Delete some of your data</h2>
+      <p>You can delete parts of your data at any time, without deleting the rest:</p>
+      <ul style={list}>
+        <li><strong>Notification history:</strong> tap the bin icon at the top of the Inbox. It's deleted from Courier's servers too. Notifications are also deleted automatically after 30 days.</li>
+        <li><strong>A device:</strong> Preferences &rarr; Your Devices &rarr; remove it. Its push address is deleted and it's signed out.</li>
+        <li><strong>A connected app:</strong> Preferences &rarr; Connected Apps &rarr; disconnect it. Its push subscription is deleted.</li>
+        <li><strong>A followed thread:</strong> Preferences &rarr; Threads You Follow &rarr; <strong>Silence thread</strong>.</li>
+      </ul>
+    </section>
+
+    <section style="margin-bottom: 2rem;">
+      <h2 style={h2}>Questions</h2>
+      <p>
+        See the <a href="/privacy" style={link}>privacy policy</a>, or message{' '}
+        <a href="https://bsky.app/profile/courier.selfhosted.social" style={link}>@courier.selfhosted.social</a> on Bluesky.
+      </p>
+    </section>
+  </main>
+</Base>

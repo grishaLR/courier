@@ -219,6 +219,21 @@ final class AuthManager: ObservableObject {
         if !unregistered, let token = PushManager.shared.deviceToken {
             await PushManager.shared.releaseToken(token, did: did)
         }
+        await forgetLocally(did)
+    }
+
+    /// Deletes everything Courier keeps for the active account, on every
+    /// device, then signs out of it here. Throws, leaving the account signed
+    /// in, when the server couldn't delete it: nothing is pretended gone.
+    func deleteAccountData() async throws {
+        guard let did else { return }
+        try await APIClient.shared.deleteAccount(did: did)
+        await forgetLocally(did)
+    }
+
+    /// Drops the account from this phone: its session, cached inbox and
+    /// place in the account list. Another signed-in account becomes active.
+    private func forgetLocally(_ did: String) async {
         KeychainHelper.delete(forKey: tokenKey(did))
         await NotificationCache.shared.clear(did: did)
         accounts.removeAll { $0.did == did }

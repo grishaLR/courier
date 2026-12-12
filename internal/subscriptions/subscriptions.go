@@ -719,3 +719,30 @@ func (m *Manager) resolvePDS(ctx context.Context, did string) string {
 	}
 	return ""
 }
+
+// Forget removes everything kept for did as a subscriber (signing out or
+// deleting the account): its subscriptions, which blogs it muted, and its
+// place among each author's watchers.
+func (m *Manager) Forget(ctx context.Context, did string) error {
+	subs, err := m.GetUserSubs(ctx, did)
+	if err != nil {
+		// Its own keys still go; it may stay listed among authors' watchers.
+		log.Printf("subscriptions: forget %s: reading subscriptions: %v", did, err)
+	}
+	m.mu.Lock()
+	for _, s := range subs {
+		if w, ok := m.watchers[s.AuthorDID]; ok {
+			delete(w, did)
+			if len(w) == 0 {
+				delete(m.watchers, s.AuthorDID)
+			}
+		}
+	}
+	m.mu.Unlock()
+	for _, s := range subs {
+		if err := m.rdb.SRem(ctx, authorWatchKey(s.AuthorDID), did).Err(); err != nil {
+			return err
+		}
+	}
+	return m.rdb.Del(ctx, userSubsKey(did), blogPrefsKey(did)).Err()
+}

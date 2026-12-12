@@ -173,6 +173,10 @@ interface CourierApi {
     @DELETE("unregister")
     suspend fun unregister(@Header("Authorization") bearer: String): StatusResponse
 
+    /** Deletes everything Courier keeps for the account, on every device, and ends all its sign-ins. */
+    @DELETE("account")
+    suspend fun deleteAccount(@Header("Authorization") bearer: String): StatusResponse
+
     /** Stops pushes to a device token without a session (sign-out fallback). */
     @POST("device-token/release")
     suspend fun releaseDeviceToken(@Body body: ReleaseTokenRequest): StatusResponse
