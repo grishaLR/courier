@@ -124,6 +124,21 @@ class AuthManager(context: Context) {
         return remaining.isNotEmpty()
     }
 
+    /**
+     * Deletes everything Courier keeps for the active account, on every
+     * device, then drops it from this phone. Throws, keeping the account
+     * signed in, when the server couldn't delete it. Returns whether another
+     * account is still signed in.
+     */
+    suspend fun deleteAccountData(): Boolean {
+        val all = accounts
+        val current = all.firstOrNull { it.did == did } ?: return all.isNotEmpty()
+        ApiClient.api.deleteAccount("Bearer ${current.sessionToken}")
+        val remaining = all.filter { it.did != current.did }
+        saveAccounts(remaining, active = remaining.firstOrNull())
+        return remaining.isNotEmpty()
+    }
+
     private fun saveAccounts(list: List<Account>, active: Account?) {
         // Another account's followed threads mustn't show for this one.
         ThreadFollows.clear()

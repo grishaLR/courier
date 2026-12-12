@@ -84,6 +84,9 @@ struct PreferencesView: View {
     @State private var connectable: [APIClient.ConnectableApp] = []
     @State private var connectingApp: String?
     @State private var connectError: String?
+    @State private var confirmingDelete = false
+    @State private var deletingData = false
+    @State private var deleteError: String?
 
     private let card = Color("CardColor")
 
@@ -250,6 +253,8 @@ struct PreferencesView: View {
                             }
                             .listRowBackground(card)
                         }
+
+                        deleteDataSection
                     }
                     .listStyle(.insetGrouped)
                     .listSectionSpacing(14)
@@ -282,6 +287,25 @@ struct PreferencesView: View {
                 }
             } message: { _ in
                 Text("It stops getting notifications and is signed out of this account.")
+            }
+            .confirmationDialog(
+                "Delete your Courier data?",
+                isPresented: $confirmingDelete,
+                titleVisibility: .visible
+            ) {
+                Button("Delete My Data", role: .destructive) {
+                    Task { await deleteData() }
+                }
+            } message: {
+                Text("Your inbox, settings, apps, followed threads and devices are deleted from Courier's servers, and \(authManager.handle.map { "@" + $0 } ?? "this account") is signed out on every device. Your ATProto account and posts aren't touched. You can sign in again any time to start fresh.")
+            }
+            .alert("Couldn't delete your data", isPresented: Binding(
+                get: { deleteError != nil },
+                set: { if !$0 { deleteError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(deleteError ?? "")
             }
             .alert("Threads", isPresented: Binding(
                 get: { threadMessage != nil },
@@ -403,6 +427,38 @@ struct PreferencesView: View {
 
     /// The tappable first row of a section. Opening one section closes the
     /// one that was open.
+    /// Deleting everything Courier keeps, from every device: the App Store
+    /// and Google Play ask for this in the app itself.
+    private var deleteDataSection: some View {
+        Section {
+            Button(role: .destructive) {
+                confirmingDelete = true
+            } label: {
+                HStack {
+                    Label("Delete My Courier Data", systemImage: "trash")
+                    Spacer()
+                    if deletingData { ProgressView() }
+                }
+            }
+            .disabled(deletingData)
+        } footer: {
+            Text("Deletes your inbox, settings and devices from Courier's servers and signs you out everywhere. Your ATProto account isn't affected.")
+        }
+        .listRowBackground(card)
+    }
+
+    private func deleteData() async {
+        deletingData = true
+        defer { deletingData = false }
+        do {
+            try await authManager.deleteAccountData()
+        } catch APIError.httpError(401) {
+            deleteError = "Your session has expired. Sign out, sign in again, then delete your data."
+        } catch {
+            deleteError = "Your data is still there. Check your connection and try again."
+        }
+    }
+
     private func sectionHeader(_ section: PrefSection, title: String, icon: String, tint: Color, count: Int = 0) -> some View {
         let isOpen = openSection == section
         return Button {

@@ -7,7 +7,7 @@ import Base from '../layouts/Base.astro';
     <a href="/" style="color: #666; font-size: 0.875rem;">&larr; Back to Courier</a>
 
     <h1 style="margin-top: 1.5rem; font-size: 2rem;">Privacy Policy</h1>
-    <p style="color: #666; margin-bottom: 2rem;">Last updated: December 6, 2026</p>
+    <p style="color: #666; margin-bottom: 2rem;">Last updated: December 11, 2026</p>
 
     <section style="margin-bottom: 2rem;">
       <h2 style="font-size: 1.25rem; margin-bottom: 0.5rem;">What Courier Does</h2>
@@ -53,7 +53,7 @@ import Base from '../layouts/Base.astro';
 
     <section style="margin-bottom: 2rem;">
       <h2 style="font-size: 1.25rem; margin-bottom: 0.5rem;">Data Retention</h2>
-      <p>Your registration data (DID, handle, push address, preferences) is stored while you're signed in. Notification history is capped at 50 entries, is deleted automatically after 30 days, and can be cleared at any time from the app. When you sign out, everything we store for your account is deleted from our servers right away: your registration data, notification history, preferences, connected apps and the permission to read your Bluesky notifications (which is also revoked). You can also disconnect a single app at any time in Preferences, which deletes its push subscription.</p>
+      <p>Your registration data (DID, handle, push address, preferences) is stored while you're signed in. Notification history is capped at 50 entries, is deleted automatically after 30 days, and can be cleared at any time from the app. When you sign out on your last device (and aren't signed in on courier.social), everything we store for your account is deleted from our servers right away: your registration data, notification history, preferences, connected apps, followed threads, blog subscriptions and the permission to read your Bluesky notifications (which is also revoked). To delete it all at once from every device, use <strong>Delete my Courier data</strong> in Preferences, which also signs you out everywhere. Neither touches your ATProto account or anything you've posted. You can also disconnect a single app at any time in Preferences, which deletes its push subscription.</p>
     </section>
 
     <section style="margin-bottom: 2rem;">
@@ -77,7 +77,8 @@ import Base from '../layouts/Base.astro';
         <li>Clear your notification history</li>
         <li>Unregister your device to stop receiving notifications</li>
         <li>Disconnect any connected app</li>
-        <li>Sign out, which deletes all of your data from our servers</li>
+        <li>Sign out, which deletes all of your data from our servers once no other device is signed in</li>
+        <li>Delete my Courier data (in Preferences), which deletes all of it at once and signs you out everywhere</li>
       </ul>
     </section>
 

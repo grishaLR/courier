@@ -1237,6 +1237,9 @@ func main() {
 		if err := inboundStore.DeleteAllForUser(context.Background(), did); err != nil {
 			log.Printf("inbound: cleanup for %s: %v", did, err)
 		}
+		if err := subMgr.Forget(context.Background(), did); err != nil {
+			log.Printf("blog subscriptions: cleanup for %s: %v", did, err)
+		}
 	}
 
 	// Every machine shares its view of the streams through Redis: any of
@@ -1708,6 +1711,7 @@ func main() {
 		r.Put("/preferences", h.UpdatePreferences)
 		r.Put("/device-token", h.UpdateDeviceToken)
 		r.Delete("/unregister", h.Unregister)
+		r.Delete("/account", h.DeleteAccount)
 		// Where the account's pushes go: list, remove, test one.
 		r.Get("/devices", h.ListDevices)
 		r.Put("/devices/current", h.SetCurrentNotifications)

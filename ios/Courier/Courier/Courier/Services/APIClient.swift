@@ -130,6 +130,15 @@ actor APIClient {
         try checkResponse(response)
     }
 
+    /// Deletes everything Courier keeps for the account, from every device,
+    /// and ends all of its sign-ins (DELETE /account).
+    func deleteAccount(did: String) async throws {
+        var req = try makeRequest("/account", method: "DELETE")
+        req.addValue(did, forHTTPHeaderField: "X-DID")
+        let (_, response) = try await session.data(for: req)
+        try checkResponse(response)
+    }
+
     /// Stops pushes to a device token without a session: the sign-out
     /// fallback for when DELETE /unregister fails. With `did`, only that
     /// account's pushes stop; the phone's other accounts keep theirs.
