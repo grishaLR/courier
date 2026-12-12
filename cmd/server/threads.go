@@ -154,13 +154,18 @@ func syncThreadRoots(ctx context.Context, rdb *redis.Client, store *threads.Stor
 		client.SetSubjects(roots)
 	}
 	apply()
+	// go-redis PINGs a quiet subscription every 3 seconds by default: about
+	// 29,000 commands a day per machine on a channel that rarely speaks.
+	// A minute still notices a dead connection, and the tick below covers
+	// anything missed meanwhile.
+	msgs := sub.Channel(redis.WithChannelHealthCheckInterval(time.Minute))
 	tick := time.NewTicker(threadSyncEvery)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-sub.Channel():
+		case <-msgs:
 			apply()
 		case <-tick.C:
 			apply()
