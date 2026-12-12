@@ -2,13 +2,19 @@ name: Release Android
 
 # Push a tag like android/v1.2.0, or run by hand from the Actions tab.
 # Always attaches a signed APK to a GitHub Release (sideloading, Obtainium,
-# de-Googled phones using UnifiedPush). Also uploads the AAB to the Play
-# internal track when PLAY_SERVICE_ACCOUNT_JSON is set.
+# de-Googled phones using UnifiedPush). Also uploads the AAB to Play when
+# PLAY_SERVICE_ACCOUNT_JSON is set: to the closed testing track ("alpha")
+# by default, the one Play counts for its 12-testers-for-14-days rule.
 on:
   push:
     tags: ['android/v*']
   workflow_dispatch:
     inputs:
+      play_track:
+        description: Play track to upload to
+        type: choice
+        options: [alpha, internal]
+        default: alpha
       play_status:
         description: Play release status (draft until the app's first release is published)
         type: choice
@@ -112,14 +118,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION_NAME: ${{ steps.version.outputs.name }}
 
-      - name: Upload to Play (internal track)
+      - name: Upload to Play
         if: env.HAS_PLAY == 'true'
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: social.courier.app
           releaseFiles: ${{ runner.temp }}/out/*.aab
-          track: internal
+          # alpha is Play's id for the closed testing track.
+          track: ${{ inputs.play_track || 'alpha' }}
           # Play accepts only drafts until the app's first release is
           # published (and the very first AAB must be uploaded by hand in
           # Play Console). Tag releases stay drafts until this is changed.
