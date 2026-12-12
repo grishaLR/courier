@@ -330,6 +330,14 @@ redis.call('SREM', 'watched_dids', ARGV[1])
 return 0
 `)
 
+// SetHandle updates the handle of an account that exists.
+func (r *Registry) SetHandle(ctx context.Context, did, handle string) error {
+	if n, err := r.rdb.Exists(ctx, userKey(did)).Result(); err != nil || n == 0 {
+		return err
+	}
+	return r.rdb.HSet(ctx, userKey(did), "handle", handle).Err()
+}
+
 func (r *Registry) GetUser(ctx context.Context, did string) (*User, error) {
 	vals, err := r.rdb.HGetAll(ctx, userKey(did)).Result()
 	if err != nil {

@@ -67,7 +67,10 @@ class AuthManager(context: Context) {
         val sessionToken = uri.getQueryParameter("session") ?: error("No session in redirect")
         val did = uri.getQueryParameter("did") ?: error("No did in redirect")
 
+        // The handle signed in with, so the server can say which account a
+        // push is for (it ignores a DID and drops a leading "@").
         val request = RegisterRequest(
+            handle = prefs.getString(KEY_PENDING_HANDLE, null),
             did = did,
             deviceToken = pushTarget?.deviceToken.orEmpty(),
             platform = pushTarget?.platform ?: PushTransport.PLATFORM_FCM,
