@@ -109,11 +109,15 @@ jobs:
       - name: GitHub Release
         if: startsWith(github.ref, 'refs/tags/android/v')
         working-directory: .
-        run: >-
-          gh release create "$GITHUB_REF_NAME"
-          "$RUNNER_TEMP/courier.apk"
-          --title "Android $VERSION_NAME"
-          --generate-notes
+        # A re-run (say, after Play refused the upload) finds the release
+        # made the first time: replace its APK instead of failing.
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/courier.apk" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/courier.apk" \
+              --title "Android $VERSION_NAME" --generate-notes
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION_NAME: ${{ steps.version.outputs.name }}
