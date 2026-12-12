@@ -70,6 +70,7 @@ class PreferencesActivity : ComponentActivity() {
 
         val scope = rememberCoroutineScope()
         var confirmingDelete by remember { mutableStateOf(false) }
+        var reporting by remember { mutableStateOf(false) }
         var deletingData by remember { mutableStateOf(false) }
         var deleteError by remember { mutableStateOf<String?>(null) }
 
@@ -316,6 +317,21 @@ class PreferencesActivity : ComponentActivity() {
                     }
                 }
 
+                // Reporting a concern without leaving the app: Google Play's
+                // child safety standards ask for this.
+                item {
+                    Spacer(Modifier.height(24.dp))
+                    OutlinedButton(onClick = { reporting = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Report a concern")
+                    }
+                    Text(
+                        "Tell the people who run Courier about abuse, a child safety concern or a problem with the app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp),
+                    )
+                }
+
                 // Deleting everything Courier keeps, from every device: the
                 // App Store and Google Play ask for this in the app itself.
                 item {
@@ -344,6 +360,17 @@ class PreferencesActivity : ComponentActivity() {
             }
         }
 
+        if (reporting) {
+            ReportConcernDialog(
+                send = { category, subject, text ->
+                    ApiClient.api.sendReport(
+                        "Bearer ${authManager.sessionToken}",
+                        mapOf("category" to category, "subject" to subject, "text" to text),
+                    )
+                },
+                onDismiss = { reporting = false },
+            )
+        }
         if (confirmingDelete) {
             val who = authManager.handle?.let { "@$it" } ?: "this account"
             AlertDialog(
