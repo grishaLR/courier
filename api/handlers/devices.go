@@ -382,5 +382,21 @@ func (h *Handlers) MarkCurrentActive(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "unknown device")
 		return
 	}
+	h.repairHandle(r, did)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// repairHandle replaces a DID stored as the account's handle (left by
+// Android sign-ins before 1.1.5) with its real handle, when one is known.
+// Called as an app opens, so such accounts heal on their own.
+func (h *Handlers) repairHandle(r *http.Request, did string) {
+	u, err := h.reg.GetUser(r.Context(), did)
+	if err != nil || isHandle(u.Handle) {
+		return
+	}
+	if handle := h.handleFor(r, did, ""); isHandle(handle) {
+		if err := h.reg.SetHandle(r.Context(), did, handle); err != nil {
+			log.Printf("repair handle of %s: %v", did, err)
+		}
+	}
 }

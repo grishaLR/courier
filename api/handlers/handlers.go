@@ -33,6 +33,40 @@ type Handlers struct {
 	// devicesSince: when devices went live. Only a session older than it
 	// may claim the account's device from before devices. Zero: none may.
 	devicesSince time.Time
+	// lookupHandle finds an account's handle from its DID (its profile), for
+	// when neither the app nor the session says. Optional.
+	lookupHandle func(ctx context.Context, did string) string
+}
+
+// WithHandleLookup sets how to find a handle from a DID when the app and
+// the session don't say (see handleFor).
+func (h *Handlers) WithHandleLookup(f func(ctx context.Context, did string) string) *Handlers {
+	h.lookupHandle = f
+	return h
+}
+
+// isHandle says whether s can be shown as a handle: not empty, not a DID,
+// not the placeholder for one that doesn't verify.
+func isHandle(s string) bool {
+	return s != "" && !strings.HasPrefix(s, "did:") && s != "handle.invalid"
+}
+
+// handleFor is the handle to store for did: the one the app sent, else the
+// one already stored, else its profile's. Only with none of those is it the DID, so a register that
+// doesn't say (Android apps before 1.1.5) can't replace a real handle.
+func (h *Handlers) handleFor(r *http.Request, did, sent string) string {
+	if sent = strings.TrimPrefix(strings.TrimSpace(sent), "@"); isHandle(sent) {
+		return sent
+	}
+	if u, err := h.reg.GetUser(r.Context(), did); err == nil && isHandle(u.Handle) {
+		return u.Handle
+	}
+	if h.lookupHandle != nil {
+		if found := h.lookupHandle(r.Context(), did); isHandle(found) {
+			return found
+		}
+	}
+	return did
 }
 
 // WithDevicesSince sets when devices went live (registry.DevicesSince).
@@ -172,10 +206,7 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "did does not match session")
 		return
 	}
-	handle := req.Handle
-	if handle == "" {
-		handle = did // we'll hydrate the handle later
-	}
+	handle := h.handleFor(r, did, req.Handle)
 
 	// Without preferences in the request (the apps send none at sign-in),
 	// the account keeps its own; a new account starts with the defaults.

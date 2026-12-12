@@ -424,8 +424,9 @@ func main() {
 				pushNotif.Data[push.DataGroup] = threadGroup(user.DID, enriched.ThreadRoot)
 				pushNotif.Data["threadRoot"] = enriched.ThreadRoot
 			}
-			// With several accounts on the device, say which one this is for.
-			if user.Handle != "" && several(d) {
+			// With several accounts on the device, say which one this is for
+			// (by handle: not a DID left by an older Android sign-in).
+			if user.Handle != "" && !strings.HasPrefix(user.Handle, "did:") && several(d) {
 				pushNotif.Data["forHandle"] = user.Handle
 			}
 			if quietPush(enriched.Type) {
@@ -1498,6 +1499,12 @@ func main() {
 
 	oauthSessions := oauth.NewSessionStore(rdb)
 	h := handlers.New(reg, handlers.ResolveDID(bskyAPIURL), addDID, onUnregister).
+		WithHandleLookup(func(ctx context.Context, did string) string {
+			if p, err := hyd.GetProfile(ctx, did); err == nil {
+				return p.Handle
+			}
+			return ""
+		}).
 		WithUnifiedPush(dispatcher.VAPIDPublicKey()).
 		WithSessionEnd(oauthSessions.DeleteSession).
 		WithSessionList(oauthSessions.Live, oauthSessions.EndSessionHash)
