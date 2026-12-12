@@ -130,6 +130,10 @@ func (r *Resolver) ResolveDeepLink(ctx context.Context, atURI string) string {
 	case strings.HasPrefix(parsed.Collection, "sh.tangled.repo.pull"):
 		return r.resolveTangledPR(ctx, parsed, handle)
 
+	// An issue in the newer model: written into the repo's own DID.
+	case parsed.Collection == "org.tangled.track.ticket":
+		return r.resolveTangledTicket(ctx, parsed)
+
 	case strings.HasPrefix(parsed.Collection, "sh.tangled"),
 		strings.HasPrefix(parsed.Collection, "org.tangled"):
 		return fmt.Sprintf("https://tangled.org/%s", handle)
@@ -331,6 +335,46 @@ func (r *Resolver) resolveTangledIssue(ctx context.Context, parsed *ATURI, owner
 	return fmt.Sprintf("https://tangled.org/%s/%s/issues", repoOwnerHandle, repoName)
 }
 
+// tangledRepo reads a repo's manifest (in the repo's own DID): its owner's
+// handle (or DID) and its name.
+func (r *Resolver) tangledRepo(ctx context.Context, repoDID string) (owner, name string) {
+	m := r.fetchRecord(ctx, &ATURI{DID: repoDID, Collection: "org.tangled.repo.manifest", RKey: "self"})
+	if m == nil {
+		return "", ""
+	}
+	ownerDID := extractJSONString(m, "declaration", "owner")
+	name = extractJSONString(m, "declaration", "name")
+	if ownerDID == "" {
+		return "", name
+	}
+	if owner = r.resolveHandle(ctx, ownerDID); owner == "" {
+		owner = ownerDID
+	}
+	return owner, name
+}
+
+// resolveTangledTicket opens an issue of the newer model, whose record key
+// is its number in the repo.
+func (r *Resolver) resolveTangledTicket(ctx context.Context, parsed *ATURI) string {
+	owner, name := r.tangledRepo(ctx, parsed.DID)
+	switch {
+	case owner == "":
+		return "https://tangled.org"
+	case name == "":
+		return fmt.Sprintf("https://tangled.org/%s", owner)
+	}
+	return fmt.Sprintf("https://tangled.org/%s/%s/issues/%s", owner, name, url.PathEscape(parsed.RKey))
+}
+
+// markupText is a text field that is either a string or, in Tangled's newer
+// records, an object holding it ({"$type": "org.tangled.markup...", "text"}).
+func markupText(record map[string]interface{}, key string) string {
+	if s := extractJSONString(record, key); s != "" {
+		return s
+	}
+	return extractJSONString(record, key, "text")
+}
+
 func (r *Resolver) resolveTangledComment(ctx context.Context, parsed *ATURI, handle string) string {
 	// Comments reference their issue or pull request: open that.
 	record := r.fetchRecord(ctx, parsed)
@@ -525,7 +569,11 @@ func (r *Resolver) richPreview(ctx context.Context, collection string, record ma
 		collection == "sh.tangled.repo.comment", // older name
 		collection == "sh.tangled.feed.comment", // newer: one kind for issues and pulls
 		collection == "org.tangled.feed.comment":
-		return extractJSONString(record, "body")
+		return markupText(record, "body")
+
+	// An issue in the newer model: its title.
+	case collection == "org.tangled.track.ticket":
+		return markupText(record, "title")
 
 	case collection == "fyi.unravel.frontpage.comment":
 		return extractJSONString(record, "content")
