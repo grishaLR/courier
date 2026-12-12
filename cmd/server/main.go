@@ -152,6 +152,17 @@ func main() {
 		}
 	}()
 
+	// Load app catalog from JSON file (fallback to built-in). First: what
+	// follows reads it (alias sources, the resolver's app map), and the
+	// built-in catalog lacks most of it.
+	catalogPath := env("CATALOG_PATH", "web/public/app_catalog.json")
+	if apps, err := registry.LoadCatalogFromFile(catalogPath); err == nil {
+		registry.SetCatalog(apps)
+		log.Printf("loaded %d apps from %s", len(apps), catalogPath)
+	} else {
+		log.Printf("catalog file not found (%s), using built-in catalog", catalogPath)
+	}
+
 	// Accounts each user blocked on Bluesky: their notifications are dropped
 	// on every app.
 	blockStore := blocks.New(rdb, linkResolver.PDS, netguard.NewClient(15*time.Second))
@@ -159,6 +170,7 @@ func main() {
 	// one notify its owner. Which records declare them comes from the
 	// catalog's aliasSources.
 	aliasStore := aliases.New(rdb, linkResolver.PDS, netguard.NewClient(15*time.Second), registry.AliasSources())
+	log.Printf("aliases: declared by %v", aliasStore.Collections())
 	// Until a user's list has loaded (their PDS unreachable), Constellation
 	// says whether they've blocked an account.
 	if u := env("CONSTELLATION_URL", "https://constellation.microcosm.blue"); u != "off" {
@@ -189,14 +201,6 @@ func main() {
 	}
 	log.Printf("loaded %d watched DIDs", len(watchedDIDs))
 
-	// Load app catalog from JSON file (fallback to built-in)
-	catalogPath := env("CATALOG_PATH", "web/public/app_catalog.json")
-	if apps, err := registry.LoadCatalogFromFile(catalogPath); err == nil {
-		registry.SetCatalog(apps)
-		log.Printf("loaded %d apps from %s", len(apps), catalogPath)
-	} else {
-		log.Printf("catalog file not found (%s), using built-in catalog", catalogPath)
-	}
 	// Which fields of other apps' records point at the person they're for.
 	classifier.SetSources(registry.NotificationSources())
 	classifier.SetKinds(registry.SourceKinds())
