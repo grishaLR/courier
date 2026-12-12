@@ -1,0 +1,50 @@
+# Mirrors this repository to Tangled (tangled.org/grishas.space/courier):
+# every branch and tag, on each push, branch or tag delete, and by hand.
+# GitHub stays the main repo; Tangled gets a read-only copy.
+#
+# TANGLED_SSH_KEY is a key made only for this; its public half is on the
+# grishas.space Tangled account (named "github-mirror"). Tangled keys work
+# for the whole account, so revoke it there if it ever leaks.
+name: Mirror to Tangled
+
+on:
+  push:
+    branches: ['**']
+    tags: ['**']
+  delete:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One mirror push at a time; a newer one makes an older one pointless.
+concurrency:
+  group: mirror-tangled
+  cancel-in-progress: true
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Push to Tangled
+        env:
+          TANGLED_SSH_KEY: ${{ secrets.TANGLED_SSH_KEY }}
+          # The address Tangled gives for the repo (its DID, not its name).
+          TANGLED_REMOTE: grishas.space@tangled.org:did:plc:m7eanbsiur7nrlbljqjy7ifn
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$TANGLED_SSH_KEY" > ~/.ssh/tangled_key
+          chmod 600 ~/.ssh/tangled_key
+          ssh-keyscan -t ed25519 tangled.org >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/tangled_key -o IdentitiesOnly=yes"
+
+          mirror="$RUNNER_TEMP/mirror.git"
+          git clone --quiet --mirror "https://github.com/${GITHUB_REPOSITORY}.git" "$mirror"
+          # GitHub's read-only refs/pull/* aren't part of the repo.
+          git -C "$mirror" for-each-ref --format='delete %(refname)' refs/pull | git -C "$mirror" update-ref --stdin
+          git -C "$mirror" push --mirror "$TANGLED_REMOTE"
+
+      - name: Clean up
+        if: always()
+        run: rm -f ~/.ssh/tangled_key
