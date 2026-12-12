@@ -130,6 +130,15 @@ actor APIClient {
         try checkResponse(response)
     }
 
+    /// Sends a concern from "Report a concern" (POST /report). 429: too
+    /// many reports in the last hour.
+    func sendReport(category: String, subject: String, text: String) async throws {
+        var req = try makeRequest("/report", method: "POST")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["category": category, "subject": subject, "text": text])
+        let (_, response) = try await session.data(for: req)
+        try checkResponse(response)
+    }
+
     /// Deletes everything Courier keeps for the account, from every device,
     /// and ends all of its sign-ins (DELETE /account).
     func deleteAccount(did: String) async throws {

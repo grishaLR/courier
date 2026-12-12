@@ -85,6 +85,7 @@ struct PreferencesView: View {
     @State private var connectingApp: String?
     @State private var connectError: String?
     @State private var confirmingDelete = false
+    @State private var reporting = false
     @State private var deletingData = false
     @State private var deleteError: String?
 
@@ -254,6 +255,7 @@ struct PreferencesView: View {
                             .listRowBackground(card)
                         }
 
+                        reportSection
                         deleteDataSection
                     }
                     .listStyle(.insetGrouped)
@@ -262,6 +264,9 @@ struct PreferencesView: View {
             }
             .scrollContentBackground(.hidden)
             .background(Color("BackgroundColor"))
+            .sheet(isPresented: $reporting) {
+                ReportConcernView()
+            }
             .sheet(isPresented: $showStatus) {
                 StatusView()
             }
@@ -421,6 +426,22 @@ struct PreferencesView: View {
             .padding(.vertical, 2)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Editing preferences for @\(authManager.handle ?? "")")
+        }
+        .listRowBackground(card)
+    }
+
+    /// Reporting a concern without leaving the app: Google Play's child
+    /// safety standards ask for this.
+    private var reportSection: some View {
+        Section {
+            Button {
+                reporting = true
+            } label: {
+                Label("Report a Concern", systemImage: "exclamationmark.bubble")
+            }
+            .foregroundStyle(.primary)
+        } footer: {
+            Text("Tell the people who run Courier about abuse, a child safety concern or a problem with the app.")
         }
         .listRowBackground(card)
     }

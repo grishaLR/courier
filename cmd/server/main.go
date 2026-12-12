@@ -47,6 +47,7 @@ import (
 	"github.com/grishalr/courier-social/internal/pushlimit"
 	"github.com/grishalr/courier-social/internal/redisstats"
 	"github.com/grishalr/courier-social/internal/registry"
+	"github.com/grishalr/courier-social/internal/reports"
 	"github.com/grishalr/courier-social/internal/resolver"
 	"github.com/grishalr/courier-social/internal/spacedust"
 	stalesweep "github.com/grishalr/courier-social/internal/stale"
@@ -1572,6 +1573,28 @@ func main() {
 		Approve: sweepMode == "approve",
 	}
 	go sweeper.RunDaily(ctx)
+	// "Report a concern" in the apps: kept 90 days, and the admins get a push
+	// with it at once (child safety reports must reach a person quickly).
+	reportH := handlers.NewReportHandlers(reports.New(rdb), func(rep reports.Report) {
+		if len(adminDIDs) == 0 {
+			log.Printf("⚠️ report %s: no ADMIN_DIDS to tell", rep.ID)
+			return
+		}
+		body := reportPushBody(rep, func(did string) string {
+			if u, err := reg.GetUser(context.Background(), did); err == nil && u.Handle != "" {
+				return "@" + u.Handle
+			}
+			return did
+		})
+		for _, admin := range adminDIDs {
+			toDevices(admin, func(registry.Device) *push.Notification {
+				return &push.Notification{
+					Title: "Courier report: " + reports.Categories[rep.Category], Body: body, Category: "report",
+					Data: map[string]string{"type": "report", "forDid": admin, "reportId": rep.ID},
+				}
+			})
+		}
+	})
 	blogH := handlers.NewBlogHandlers(subMgr)
 	notifHub = handlers.NewNotifHub(oauthSessions)
 	authService := auth.NewService(rdb)
@@ -1712,6 +1735,7 @@ func main() {
 		r.Put("/device-token", h.UpdateDeviceToken)
 		r.Delete("/unregister", h.Unregister)
 		r.Delete("/account", h.DeleteAccount)
+		r.Post("/report", reportH.Submit)
 		// Where the account's pushes go: list, remove, test one.
 		r.Get("/devices", h.ListDevices)
 		r.Put("/devices/current", h.SetCurrentNotifications)

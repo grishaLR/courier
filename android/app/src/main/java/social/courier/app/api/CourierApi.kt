@@ -173,6 +173,10 @@ interface CourierApi {
     @DELETE("unregister")
     suspend fun unregister(@Header("Authorization") bearer: String): StatusResponse
 
+    /** Sends a concern from "Report a concern". 429: too many in the last hour. */
+    @POST("report")
+    suspend fun sendReport(@Header("Authorization") bearer: String, @Body body: Map<String, String>): StatusResponse
+
     /** Deletes everything Courier keeps for the account, on every device, and ends all its sign-ins. */
     @DELETE("account")
     suspend fun deleteAccount(@Header("Authorization") bearer: String): StatusResponse
