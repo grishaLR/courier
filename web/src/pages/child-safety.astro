@@ -1,0 +1,68 @@
+---
+// Courier's published child safety standards. Linked from Google Play's child
+// safety standards declaration, which every app in the Social category needs.
+import Base from '../layouts/Base.astro';
+const h2 = 'font-size: 1.25rem; margin-bottom: 0.5rem;';
+const list = 'margin: 0.5rem 0 0.5rem 1.5rem;';
+const link = 'color: #0066cc; text-decoration: underline;';
+---
+
+<Base title="Child safety standards - Courier Social">
+  <main style="max-width: 720px; margin: 0 auto; padding: 2rem 1rem;">
+    <a href="/" style="color: #666; font-size: 0.875rem;">&larr; Back to Courier</a>
+
+    <h1 style="margin-top: 1.5rem; font-size: 2rem;">Child safety standards</h1>
+    <p style="color: #666; margin-bottom: 2rem;">Last updated: December 11, 2026</p>
+
+    <section style="margin-bottom: 2rem;">
+      <h2 style={h2}>Our standard</h2>
+      <p>
+        Courier has zero tolerance for child sexual abuse and exploitation (CSAE), including child sexual abuse
+        material (CSAM). Courier must never be used to share, request, or point anyone to such material, or to
+        groom, sexualize or exploit children in any way.
+      </p>
+    </section>
+
+    <section style="margin-bottom: 2rem;">
+      <h2 style={h2}>What Courier is</h2>
+      <p>
+        Courier is a notifications app for Bluesky and other AT Protocol apps. It doesn't host posts, images or
+        messages, and people can't publish anything through it. It tells you when someone interacts with you in
+        another app, and can show a preview of that content, fetched from the service where it was posted.
+        Courier is for adults: you must be 18 or older to use it.
+      </p>
+    </section>
+
+    <section style="margin-bottom: 2rem;">
+      <h2 style={h2}>How we act on it</h2>
+      <ul style={list}>
+        <li>Content that a service's moderation has labeled as sensitive stays covered in Courier until you choose to show it.</li>
+        <li>When we learn of CSAE involving content Courier shows, we stop showing it in Courier and stop delivering notifications from the accounts involved.</li>
+        <li>We report child sexual abuse material to the National Center for Missing &amp; Exploited Children (NCMEC) and to other authorities as the law requires, and pass the report to the service that hosts the content, so it can be removed at its source.</li>
+        <li>We cooperate with law enforcement on reports of child sexual abuse and exploitation.</li>
+      </ul>
+    </section>
+
+    <section style="margin-bottom: 2rem;">
+      <h2 style={h2}>How to report a concern</h2>
+      <ul style={list}>
+        <li>
+          Message{' '}
+          <a href="https://bsky.app/profile/courier.selfhosted.social" style={link}>@courier.selfhosted.social</a>{' '}
+          on Bluesky with a link to the content or account. Please don't send the material itself.
+        </li>
+        <li>Report it in the app where it was posted, too (for Bluesky, use Report post or Report account), so that service can remove it.</li>
+        <li>If a child is in immediate danger, contact your local emergency services. In the US, you can also report to NCMEC at <a href="https://report.cybertip.org" style={link}>report.cybertip.org</a>.</li>
+      </ul>
+      <p>We review every report and act on it as quickly as we can.</p>
+    </section>
+
+    <section style="margin-bottom: 2rem;">
+      <h2 style={h2}>More</h2>
+      <p>
+        See the <a href="/privacy" style={link}>privacy policy</a> and{' '}
+        <a href="/delete" style={link}>how to delete your Courier data</a>.
+      </p>
+    </section>
+  </main>
+</Base>
