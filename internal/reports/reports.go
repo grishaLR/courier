@@ -84,14 +84,16 @@ func (s *Store) Save(ctx context.Context, r *Report) error {
 	if err := Validate(r); err != nil {
 		return err
 	}
-	n, err := s.rdb.Incr(ctx, rateKey(r.DID)).Result()
-	if err != nil {
+	// The count and its expiry in one round trip: an expiry lost between two
+	// calls would leave the account over the limit for good. ExpireNX sets
+	// it only when the key has none, so the hour starts at the first report.
+	pipe := s.rdb.TxPipeline()
+	incr := pipe.Incr(ctx, rateKey(r.DID))
+	pipe.ExpireNX(ctx, rateKey(r.DID), time.Hour)
+	if _, err := pipe.Exec(ctx); err != nil {
 		return err
 	}
-	if n == 1 {
-		s.rdb.Expire(ctx, rateKey(r.DID), time.Hour)
-	}
-	if n > PerHour {
+	if incr.Val() > PerHour {
 		return ErrLimit
 	}
 	var b [8]byte
@@ -100,7 +102,7 @@ func (s *Store) Save(ctx context.Context, r *Report) error {
 	}
 	r.ID = hex.EncodeToString(b[:])
 	r.At = time.Now().UTC()
-	pipe := s.rdb.TxPipeline()
+	pipe = s.rdb.TxPipeline()
 	pipe.HSet(ctx, reportKey(r.ID), map[string]any{
 		"id": r.ID, "did": r.DID, "category": r.Category,
 		"subject": r.Subject, "text": r.Text, "at": r.At.Format(time.RFC3339),
@@ -109,7 +111,7 @@ func (s *Store) Save(ctx context.Context, r *Report) error {
 	pipe.ZAdd(ctx, indexKey, redis.Z{Score: float64(r.At.Unix()), Member: r.ID})
 	// The index forgets reports past their time.
 	pipe.ZRemRangeByScore(ctx, indexKey, "-inf", formatScore(r.At.Add(-Keep)))
-	_, err = pipe.Exec(ctx)
+	_, err := pipe.Exec(ctx)
 	return err
 }
 

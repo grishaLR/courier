@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -65,5 +66,23 @@ func TestSaveLimitsReportsPerHour(t *testing.T) {
 	}
 	if err := s.Save(ctx, &Report{DID: "did:plc:other", Category: "bug", Text: "x"}); err != nil {
 		t.Fatalf("another account: %v", err)
+	}
+}
+
+// The hourly count always expires, an hour after the first report.
+func TestRateCountExpires(t *testing.T) {
+	s, mr := newStore(t)
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		if err := s.Save(ctx, &Report{DID: "did:plc:me", Category: "bug", Text: "x"}); err != nil {
+			t.Fatal(err)
+		}
+		if ttl := mr.TTL(rateKey("did:plc:me")); ttl != time.Hour {
+			t.Fatalf("report %d: count expires in %v", i, ttl)
+		}
+	}
+	mr.FastForward(time.Hour)
+	if mr.Exists(rateKey("did:plc:me")) {
+		t.Fatal("count kept past the hour")
 	}
 }

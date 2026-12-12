@@ -5,7 +5,9 @@ import SwiftUI
 /// the people who run Courier at once.
 struct ReportConcernView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var category = "child_safety"
+    /// Empty until chosen: a missed default would send a bug report as a
+    /// child safety one, the reports that most need to be right.
+    @State private var category = ""
     @State private var subject = ""
     @State private var text = ""
     @State private var sending = false
@@ -21,7 +23,7 @@ struct ReportConcernView: View {
     ]
 
     private var canSend: Bool {
-        !sending && !(subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !sending && !category.isEmpty && !(subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
@@ -64,6 +66,7 @@ struct ReportConcernView: View {
         Form {
             Section {
                 Picker("About", selection: $category) {
+                    Text("Choose…").tag("")
                     ForEach(Self.categories, id: \.id) { Text($0.label).tag($0.id) }
                 }
             }

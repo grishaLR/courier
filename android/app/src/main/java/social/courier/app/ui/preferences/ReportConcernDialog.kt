@@ -48,7 +48,9 @@ fun ReportConcernDialog(
     send: suspend (category: String, subject: String, text: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var category by remember { mutableStateOf("child_safety") }
+    // Empty until chosen: a missed default would send a bug report as a
+    // child safety one, the reports that most need to be right.
+    var category by remember { mutableStateOf("") }
     var subject by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
@@ -66,12 +68,13 @@ fun ReportConcernDialog(
         return
     }
 
-    val canSend = !sending && (subject.isNotBlank() || text.isNotBlank())
+    val canSend = !sending && category.isNotEmpty() && (subject.isNotBlank() || text.isNotBlank())
     AlertDialog(
         onDismissRequest = { if (!sending) onDismiss() },
         title = { Text("Report a concern") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("What is it about?", style = MaterialTheme.typography.labelLarge)
                 categories.forEach { (id, label) ->
                     Row(
                         Modifier
