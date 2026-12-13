@@ -1,6 +1,10 @@
 ---
 // One page to send people to: how to install Courier on each platform.
 const testflightURL = 'https://testflight.apple.com/join/HDfrhzBq';
+// Google Play's closed test: testers join the group (the tester list on
+// Play Console), then opt in.
+const playGroupURL = 'https://groups.google.com/g/courier-testers';
+const playOptInURL = 'https://play.google.com/apps/testing/social.courier.app';
 const title = 'Get Courier';
 const description =
   'Push notifications for the Atmosphere. Install Courier on iPhone or Android, with or without Google Play services.';
@@ -62,6 +66,7 @@ const description =
     }
     .platform h3 { font-size: 17px; margin-bottom: 2px; }
     .platform p { font-size: 14px; color: var(--text-muted); max-width: 420px; }
+    .steps { display: flex; gap: 8px; flex-wrap: wrap; }
     .btn {
       display: inline-block; padding: 10px 18px; border-radius: 8px; font-weight: 600;
       border: 1px solid var(--accent); background: var(--accent); color: var(--bg); white-space: nowrap;
@@ -110,7 +115,21 @@ const description =
 
       <div class="platform">
         <div>
-          <h3>Android</h3>
+          <h3>Android, from Google Play</h3>
+          <p>
+            Courier is in beta on Google Play. Join the testers group with the Google account your phone uses,
+            then opt in and install from the Play Store.
+          </p>
+        </div>
+        <div class="steps">
+          <a class="btn btn-secondary" href={playGroupURL}>1. Join the group</a>
+          <a class="btn" href={playOptInURL}>2. Join the beta</a>
+        </div>
+      </div>
+
+      <div class="platform">
+        <div>
+          <h3>Android, without Google Play</h3>
           <p>
             Install the app directly. It works with or without Google Play services, including on GrapheneOS,
             with notifications through UnifiedPush.
