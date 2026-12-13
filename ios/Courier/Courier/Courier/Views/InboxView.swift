@@ -37,6 +37,43 @@ struct InboxView: View {
         return notifications.filter { $0.appName == filter }
     }
 
+    /// The rows: likes and the like on one post, or follows in one app,
+    /// grouped (see InboxGrouping).
+    private var entries: [InboxEntry] { InboxGrouping.group(filteredNotifications) }
+
+    @ViewBuilder
+    private func row(_ entry: InboxEntry) -> some View {
+        if entry.isGroup {
+            GroupedNotificationRow(
+                entry: entry,
+                expanded: expandedRows.contains(entry.id),
+                onToggleMore: {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        if expandedRows.contains(entry.id) { expandedRows.remove(entry.id) } else { expandedRows.insert(entry.id) }
+                    }
+                },
+                onOpenPerson: openPerson
+            )
+        } else {
+            let notif = entry.newest
+            NotificationRow(
+                notification: notif,
+                loadingDetails: loadingDetails.contains(notif.uri),
+                detailsUnavailable: detailsUnavailable.contains(notif.uri),
+                detailsBusy: detailsBusy.contains(notif.uri),
+                onLoadDetails: { Task { await loadDetails(notif) } },
+                expanded: expandedRows.contains(notif.id),
+                details: rowDetails[notif.uri],
+                loadingMore: loadingMore.contains(notif.uri),
+                onToggleMore: { Task { await toggleMore(notif) } },
+                onOpenMedia: { open(notif) },
+                threadFollowed: threadFollows.isFollowed(notif),
+                threadBusy: threadFollows.isBusy(notif),
+                onToggleThread: { Task { threadMessage = await threadFollows.toggle(notif) } }
+            )
+        }
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -80,36 +117,23 @@ struct InboxView: View {
                         )
                     } else {
                         List {
-                            ForEach(filteredNotifications) { notif in
-                                NotificationRow(
-                                    notification: notif,
-                                    loadingDetails: loadingDetails.contains(notif.uri),
-                                    detailsUnavailable: detailsUnavailable.contains(notif.uri),
-                                    detailsBusy: detailsBusy.contains(notif.uri),
-                                    onLoadDetails: { Task { await loadDetails(notif) } },
-                                    expanded: expandedRows.contains(notif.id),
-                                    details: rowDetails[notif.uri],
-                                    loadingMore: loadingMore.contains(notif.uri),
-                                    onToggleMore: { Task { await toggleMore(notif) } },
-                                    onOpenMedia: { open(notif) },
-                                    threadFollowed: threadFollows.isFollowed(notif),
-                                    threadBusy: threadFollows.isBusy(notif),
-                                    onToggleThread: { Task { threadMessage = await threadFollows.toggle(notif) } }
-                                )
-                                    .onTapGesture { open(notif) }
+                            ForEach(entries) { entry in
+                                row(entry)
+                                    .onTapGesture { open(entry.newest) }
                                     .listRowBackground(Color("BackgroundColor"))
                                     .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                        threadAction(notif)
+                                        threadAction(entry.newest)
                                     }
                                     .contextMenu {
-                                        threadAction(notif)
+                                        threadAction(entry.newest)
                                     }
                             }
                             .onDelete { indexSet in
-                                // Map filtered indices back to main array
-                                let filtered = filteredNotifications
-                                let toDelete = indexSet.map { filtered[$0] }
-                                notifications.removeAll { notif in toDelete.contains(where: { $0.id == notif.id }) }
+                                // A grouped row goes with everything in it.
+                                let all = entries
+                                let toDelete = indexSet.flatMap { all[$0].members }
+                                let ids = Set(toDelete.map(\.id))
+                                notifications.removeAll { ids.contains($0.id) }
                                 Task {
                                     for notif in toDelete {
                                         try? await APIClient.shared.deleteNotification(uri: notif.uri)
@@ -216,6 +240,20 @@ struct InboxView: View {
         }
         if notif.type == .generic && notif.appName == nil {
             suggestionCollection = notif.collection
+        }
+    }
+
+    /// Opens someone in a grouped row: their profile. A follow's own link
+    /// is already the follower; Bluesky people open on Bluesky; elsewhere,
+    /// what they did, in its app.
+    private func openPerson(_ notif: CourierNotification) {
+        if notif.type == .follow || notif.type == .subscription || !notif.collection.hasPrefix("app.bsky.") {
+            open(notif)
+            return
+        }
+        let who = notif.fromHandle.flatMap { $0.isEmpty ? nil : $0 } ?? notif.fromDid
+        if let url = URL(string: "https://bsky.app/profile/\(who)") {
+            UIApplication.shared.open(url)
         }
     }
 
@@ -538,34 +576,11 @@ struct NotificationRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            // App favicon
-            if let favicon = notification.appFavicon,
-               !favicon.isEmpty,
-               let url = URL(string: favicon) {
-                AsyncImage(url: url) { image in
-                    image.resizable().scaledToFit()
-                } placeholder: {
-                    Image(systemName: "app.fill")
-                        .resizable()
-                        .foregroundStyle(.secondary)
-                }
-                .frame(width: 40, height: 40)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-            } else {
-                // Colored monogram fallback
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(monogramColor)
-                    Text(appInitial)
-                        .font(.headline.bold())
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 40, height: 40)
-            }
+            AppIcon(notification: notification)
 
             VStack(alignment: .leading, spacing: 3) {
                 (
-                    Text(Image(systemName: notification.type.iconName)).foregroundColor(iconColor).font(.caption) +
+                    Text(Image(systemName: notification.type.iconName)).foregroundColor(notification.type.color).font(.caption) +
                     Text(" ") +
                     Text(notification.displayName).bold() +
                     Text(" " + notification.actionText).foregroundColor(.secondary)
@@ -714,6 +729,38 @@ struct NotificationRow: View {
         .frame(minHeight: thumbURL == nil ? 0 : 48, alignment: .top)
         .padding(.vertical, 2)
     }
+}
+
+// MARK: - Shared row parts
+
+/// The app a notification came from: its icon, or a colored letter.
+struct AppIcon: View {
+    let notification: CourierNotification
+
+    var body: some View {
+        if let favicon = notification.appFavicon,
+           !favicon.isEmpty,
+           let url = URL(string: favicon) {
+            AsyncImage(url: url) { image in
+                image.resizable().scaledToFit()
+            } placeholder: {
+                Image(systemName: "app.fill")
+                    .resizable()
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 40, height: 40)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(monogramColor)
+                Text(appInitial)
+                    .font(.headline.bold())
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 40, height: 40)
+        }
+    }
 
     private var appInitial: String {
         String((notification.appName ?? notification.collectionShortName).prefix(1)).uppercased()
@@ -725,9 +772,11 @@ struct NotificationRow: View {
         let hash = name.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
         return colors[abs(hash) % colors.count]
     }
+}
 
-    private var iconColor: Color {
-        switch notification.type {
+extension NotificationType {
+    var color: Color {
+        switch self {
         case .like: return .pink
         case .favorite: return .yellow
         case .reply: return .blue
