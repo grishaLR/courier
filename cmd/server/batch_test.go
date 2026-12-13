@@ -50,3 +50,19 @@ func TestBatchUpdateText(t *testing.T) {
 		t.Errorf("long name: %q", body)
 	}
 }
+
+func TestShortenNameKeepsEmojiWhole(t *testing.T) {
+	pad := "abcdefghijklmnopqrstu" // 21
+	for name, want := range map[string]string{
+		pad + "xy":                          pad + "xy",  // fits
+		pad + "xyz and more":                pad + "xy…", // plain cut
+		pad + "🇺🇸🇫🇷 tail":                   pad + "🇺🇸…", // a flag isn't split
+		pad + "x👨‍👩‍👧 tail":                 pad + "x…",  // nor a family
+		pad + "x👋🏽 tail":                    pad + "x…",  // nor a skin tone
+		"Courier - Universal Notifications": "Courier - Universal Not…",
+	} {
+		if got := shortenName(name, 24); got != want {
+			t.Errorf("shortenName(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

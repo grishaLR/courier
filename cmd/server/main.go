@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	firebase "firebase.google.com/go/v4"
 	"firebase.google.com/go/v4/messaging"
@@ -2301,7 +2302,7 @@ func pushAppName(n *EnrichedNotification) string {
 // <did what>", which iOS shows as a one-line title (two in the long-press
 // view), so a long name is cut to leave room for what they did.
 func formatPush(n *EnrichedNotification) (title, body string) {
-	return pushText(n, shorten(pushName(n), maxPushName))
+	return pushText(n, shortenName(pushName(n), maxPushName))
 }
 
 // maxPushName is the most of a name a push's first line keeps.
@@ -2671,6 +2672,36 @@ func shorten(s string, max int) string {
 	}
 	return strings.TrimSpace(string(r[:max-1])) + "…"
 }
+
+// shortenName is shorten for a display name: the cut steps back rather
+// than split an emoji made of several (a flag, a family, a skin tone).
+func shortenName(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	k := max - 1
+	for k > 0 && (joins(r[k]) || r[k-1] == '\u200d') {
+		k--
+	}
+	// Flags are pairs of regional indicators: an odd run ends mid-flag.
+	run := 0
+	for i := k - 1; i >= 0 && regional(r[i]); i-- {
+		run++
+	}
+	if run%2 == 1 {
+		k--
+	}
+	return strings.TrimSpace(string(r[:k])) + "…"
+}
+
+// joins reports whether r belongs to the character before it.
+func joins(r rune) bool {
+	return r == '\u200d' || (r >= 0xFE00 && r <= 0xFE0F) || (r >= 0x1F3FB && r <= 0x1F3FF) ||
+		(r >= 0xE0020 && r <= 0xE007F) || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r)
+}
+
+func regional(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF }
 
 // theirWords reports whether the push shows what someone wrote to you, with
 // what it answered as context: a reply in any app (a comment on your photo,
