@@ -271,3 +271,18 @@ func TestTextLeafletComment(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+// Tangled's newer records hold their words in objects; an issue's expanded
+// view is its title over its body.
+func TestTextReadsTangledTextObjects(t *testing.T) {
+	ticket := map[string]interface{}{
+		"title": map[string]interface{}{"$type": "org.tangled.markup.markdown#inline", "text": "another new issue"},
+		"body":  map[string]interface{}{"$type": "org.tangled.markup.markdown", "text": "testing notification on tangled"},
+	}
+	if got := Text(ticket); got != "another new issue\n\ntesting notification on tangled" {
+		t.Fatalf("ticket: %q", got)
+	}
+	if got := Text(map[string]interface{}{"body": map[string]interface{}{"text": "looks good"}}); got != "looks good" {
+		t.Fatalf("comment: %q", got)
+	}
+}
