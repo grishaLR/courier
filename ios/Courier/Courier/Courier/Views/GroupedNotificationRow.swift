@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Several notifications that say the same kind of thing, as one row:
 /// "Alice and 2 others liked your post · 1 repost", their avatars, and the
-/// post. "see more" lists everyone in it.
+/// post. "see all" lists everyone in it.
 struct GroupedNotificationRow: View {
     let entry: InboxEntry
     var expanded = false
@@ -39,7 +39,7 @@ struct GroupedNotificationRow: View {
 
                 if expanded {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(entry.members) { member in
+                        ForEach(entry.lines) { member in
                             PersonLine(notification: member) { onOpenPerson(member) }
                         }
                     }
@@ -50,7 +50,7 @@ struct GroupedNotificationRow: View {
                 // Its own wide, tall target: expanding never opens the post.
                 Button(action: onToggleMore) {
                     HStack(spacing: 4) {
-                        Text(expanded ? "show less" : "see all \(entry.members.count)")
+                        Text(expanded ? "show less" : "see all \(entry.lines.count)")
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
                             .font(.caption2.weight(.semibold))
                     }
@@ -61,7 +61,7 @@ struct GroupedNotificationRow: View {
                 }
                 .buttonStyle(.borderless)
                 .padding(.vertical, -9)
-                .accessibilityLabel(expanded ? "Show less" : "See all \(entry.members.count)")
+                .accessibilityLabel(expanded ? "Show less" : "See all \(entry.lines.count)")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

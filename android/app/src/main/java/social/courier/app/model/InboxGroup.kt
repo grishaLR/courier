@@ -52,6 +52,13 @@ data class InboxEntry(
             return parts.joinToString(" · ")
         }
 
+    /**
+     * The list "see all" opens: each person once per kind, newest first (a
+     * like undone and done again is one line).
+     */
+    val lines: List<CourierNotification>
+        get() = members.distinctBy { it.fromDid to it.type }
+
     /** Avatars to stack on the row: one per person, newest first. */
     val avatars: List<String>
         get() = members.distinctBy { it.fromDid }.mapNotNull { it.fromAvatar?.takeIf(String::isNotEmpty) }

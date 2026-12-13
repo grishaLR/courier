@@ -74,6 +74,7 @@ class InboxGroupTest {
             notif(NotificationType.LIKE, "did:plc:alice", "12:01:00", post),
         ))
         assertEquals("alice", rows[0].who)
+        assertEquals(1, rows[0].lines.size)
     }
 
     @Test fun keepsItsKeyAsItGrows() {

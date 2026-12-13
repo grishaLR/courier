@@ -47,6 +47,13 @@ struct InboxEntry: Identifiable, Equatable {
         return parts.joined(separator: " · ")
     }
 
+    /// The list "see all" opens: each person once per kind, newest first
+    /// (a like undone and done again is one line).
+    var lines: [CourierNotification] {
+        var seen = Set<String>()
+        return members.filter { seen.insert($0.fromDid + "|" + $0.type.rawValue).inserted }
+    }
+
     /// Avatars to stack on the row: one per person, newest first.
     var avatars: [URL] {
         var seen = Set<String>()

@@ -72,6 +72,7 @@ struct InboxGroupTests {
             try notif("like", from: "did:plc:alice", at: "12:01:00", subject: post),
         ])
         #expect(rows[0].who == "alice")
+        #expect(rows[0].lines.count == 1)
     }
 
     @Test func keepsItsIdAsItGrows() throws {

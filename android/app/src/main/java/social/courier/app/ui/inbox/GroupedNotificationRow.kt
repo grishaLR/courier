@@ -97,7 +97,7 @@ fun GroupedNotificationRow(
             }
             if (expanded) {
                 Column(Modifier.padding(top = 4.dp)) {
-                    entry.members.forEach { member -> PersonLine(member) { onOpenPerson(member) } }
+                    entry.lines.forEach { member -> PersonLine(member) { onOpenPerson(member) } }
                 }
             }
             // Its own wide target: expanding never opens the post.
@@ -106,13 +106,13 @@ fun GroupedNotificationRow(
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .clickable(
-                        onClickLabel = if (expanded) "Show less" else "See all ${entry.members.size}",
+                        onClickLabel = if (expanded) "Show less" else "See all ${entry.lines.size}",
                         onClick = onToggleMore,
                     ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    if (expanded) "show less" else "see all ${entry.members.size}",
+                    if (expanded) "show less" else "see all ${entry.lines.size}",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary,
