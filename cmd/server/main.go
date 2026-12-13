@@ -444,8 +444,19 @@ func main() {
 			log.Printf("⚠️ push: batch for %s: %v", did, err)
 			return
 		}
-		user, err := reg.GetUser(context.Background(), did)
+		ctx := context.Background()
+		user, err := reg.GetUser(ctx, did)
 		if err != nil {
+			return
+		}
+		// Settings may have changed while it waited.
+		if !wantsNotification(user.Preferences, enriched.Type) || !reg.IsAppEnabled(ctx, did, enriched.Collection) ||
+			blockStore.Blocked(ctx, did, enriched.FromDID) {
+			log.Printf("🔍 push: dropping batch update of %s for %s (settings changed)", enriched.Type, did)
+			return
+		}
+		if !pushLimit.Allow(ctx, did) {
+			log.Printf("🔍 push: holding batch update for %s (burst)", did)
 			return
 		}
 		enriched.Count = max(enriched.Count, b.Totals[string(enriched.Type)])
@@ -1220,6 +1231,9 @@ func main() {
 	// so they're notified even if every stream is down. Fetches triggered
 	// by stream events count, so a busy user isn't fetched twice.
 	go bskyFetcher.RunSweeps(ctx, syncer.Local)
+
+	// Batched pushes' updates, from Redis, so a restart doesn't lose one.
+	go pushBatch.Run(ctx, 10*time.Second)
 
 	// Tangled's own notifications, for users who granted them at sign-in
 	// (internal/tanglednotif): issues opened in their repos, comments,

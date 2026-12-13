@@ -21,8 +21,7 @@ func TestGapDoublesToACap(t *testing.T) {
 type harness struct {
 	b       *Batcher
 	mr      *miniredis.Miniredis
-	waits   []time.Duration
-	pending []func()
+	rdb     *redis.Client
 	flushed []Batch
 }
 
@@ -30,44 +29,54 @@ func newHarness(t *testing.T) *harness {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { rdb.Close() })
-	h := &harness{mr: mr}
+	h := &harness{mr: mr, rdb: rdb}
 	h.b = New(rdb, func(did, key string, b Batch) { h.flushed = append(h.flushed, b) })
-	h.b.after = func(d time.Duration, f func()) {
-		h.waits = append(h.waits, d)
-		h.pending = append(h.pending, f)
-	}
 	return h
 }
 
-func (h *harness) fire() {
-	fs := h.pending
-	h.pending = nil
-	for _, f := range fs {
-		f()
+// dueIn is how long until the batch's update is due, or -1 if none is.
+func (h *harness) dueIn(t *testing.T, did, key string) time.Duration {
+	score, err := h.rdb.ZScore(context.Background(), dueKey, member(did, key)).Result()
+	if err != nil {
+		return -1
 	}
+	return time.Until(time.UnixMilli(int64(score)))
 }
+
+func near(got, want time.Duration) bool { return got <= want && got > want-5*time.Second }
 
 func TestFirstPushesThenOneUpdateCoversTheRest(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	post := "at://did:plc:me/app.bsky.feed.post/1"
+	me, post := "did:plc:me", "at://did:plc:me/app.bsky.feed.post/1"
 
-	if !h.b.Offer(ctx, "did:plc:me", post, "like", []byte("alice")) {
+	if !h.b.Offer(ctx, me, post, "like", []byte("alice")) {
 		t.Fatal("the first like should push now")
 	}
-	if h.b.Offer(ctx, "did:plc:me", post, "like", []byte("bob")) {
+	if h.dueIn(t, me, post) != -1 {
+		t.Fatal("nothing waits after the first push")
+	}
+	if h.b.Offer(ctx, me, post, "like", []byte("bob")) {
 		t.Fatal("the second like should wait for the update")
 	}
-	if h.b.Offer(ctx, "did:plc:me", post, "repost", []byte("carol")) {
+	if h.b.Offer(ctx, me, post, "repost", []byte("carol")) {
 		t.Fatal("a repost of the same post joins the batch")
 	}
-	if len(h.pending) != 1 {
-		t.Fatalf("%d updates scheduled, want 1", len(h.pending))
+	if d := h.dueIn(t, me, post); !near(d, FirstGap) {
+		t.Fatalf("first update due in %v, want about %v", d, FirstGap)
 	}
-	if w := h.waits[0]; w > FirstGap || w < FirstGap-5*time.Second {
-		t.Errorf("first update waits %v, want about %v", w, FirstGap)
+
+	// Not due yet: nothing goes out.
+	h.b.FlushDue(ctx)
+	if len(h.flushed) != 0 {
+		t.Fatal("an update went out before it was due")
 	}
-	h.fire()
+
+	// Due, from whichever machine looks first (the schedule is in Redis,
+	// so a restart in between loses nothing).
+	h.rdb.ZAdd(ctx, dueKey, redis.Z{Score: 0, Member: member(me, post)})
+	h.b.FlushDue(ctx)
+	h.b.FlushDue(ctx) // a second machine finds nothing left
 	if len(h.flushed) != 1 {
 		t.Fatalf("%d updates sent, want 1", len(h.flushed))
 	}
@@ -76,22 +85,31 @@ func TestFirstPushesThenOneUpdateCoversTheRest(t *testing.T) {
 		t.Errorf("update = %q %v", got.Latest, got.Totals)
 	}
 
-	// Nothing new: a second flush says nothing.
-	h.b.Flush("did:plc:me", post)
-	if len(h.flushed) != 1 {
-		t.Error("a flush with nothing pending sent an update")
-	}
-
 	// The next one waits the doubled gap.
-	if h.b.Offer(ctx, "did:plc:me", post, "like", []byte("dave")) {
+	if h.b.Offer(ctx, me, post, "like", []byte("dave")) {
 		t.Fatal("still batching")
 	}
-	if w := h.waits[1]; w > Gap(2) || w < Gap(2)-5*time.Second {
-		t.Errorf("second update waits %v, want about %v", w, Gap(2))
+	if d := h.dueIn(t, me, post); !near(d, Gap(2)) {
+		t.Errorf("second update due in %v, want about %v", d, Gap(2))
 	}
-	h.fire()
+	h.b.Flush(me, post)
 	if got := h.flushed[1]; got.Totals["like"] != 3 || string(got.Latest) != "dave" {
 		t.Errorf("second update = %q %v", got.Latest, got.Totals)
+	}
+}
+
+func TestGapInRedisMatchesGap(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	for step := 1; step <= 7; step++ {
+		h.b.Offer(ctx, "did:plc:me", "p", "like", nil) // first, or pending
+		if step == 1 {
+			h.b.Offer(ctx, "did:plc:me", "p", "like", nil)
+		}
+		if d := h.dueIn(t, "did:plc:me", "p"); !near(d, Gap(step)) {
+			t.Errorf("step %d due in %v, want about %v", step, d, Gap(step))
+		}
+		h.b.Flush("did:plc:me", "p")
 	}
 }
 
