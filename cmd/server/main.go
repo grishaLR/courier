@@ -461,7 +461,7 @@ func main() {
 		}
 		enriched.Count = max(enriched.Count, b.Totals[string(enriched.Type)])
 		title, body := formatPush(&enriched)
-		body = withBatchExtras(body, enriched.Type, b.Totals)
+		body = withBatchExtras(body, enriched.Type, enriched.Count, b.Totals)
 		group := pushbatch.Group(did, key)
 		sent := toDevices(did, func(d registry.Device) *push.Notification {
 			return buildPush(user, &enriched, title, body, group, d)
@@ -2189,7 +2189,7 @@ var batchNouns = map[string][2]string{
 
 // withBatchExtras adds to a batch update's first line the other kinds the
 // batch had: "Alice and 2 others liked your post · 1 repost".
-func withBatchExtras(body string, main classifier.NotificationType, totals map[string]int) string {
+func withBatchExtras(body string, main classifier.NotificationType, count int, totals map[string]int) string {
 	var extras []string
 	for _, kind := range []string{"like", "favorite", "repost", "star", "reaction"} {
 		n, noun := totals[kind], batchNouns[kind]
@@ -2205,11 +2205,20 @@ func withBatchExtras(body string, main classifier.NotificationType, totals map[s
 	if len(extras) == 0 {
 		return body
 	}
-	extra := " · " + strings.Join(extras, " · ")
-	if i := strings.Index(body, "\n"); i >= 0 {
-		return body[:i] + extra + body[i:]
+	// Beside what was done: the line after who, for several people (see
+	// formatPush), else a line of its own after the first, which iOS shows
+	// as a one-line title with no room to spare.
+	extra := strings.Join(extras, " · ")
+	lines := strings.SplitN(body, "\n", 3)
+	if count > 1 && len(lines) > 1 {
+		lines[1] += " · " + extra
+		return strings.Join(lines, "\n")
 	}
-	return body + extra
+	first, rest, _ := strings.Cut(body, "\n")
+	if rest == "" {
+		return first + "\n" + extra
+	}
+	return first + "\n" + extra + "\n" + rest
 }
 
 func pushThread(n *EnrichedNotification) string {
@@ -2294,7 +2303,29 @@ func pushAppName(n *EnrichedNotification) string {
 	return appNameFromCollection(n.Collection)
 }
 
+// formatPush writes a push's title and body. A body's first line is "<who>
+// <did what>", which iOS shows as a one-line title; for several people
+// ("Alice and 2 others") that line is only who, and what they did starts
+// the next line, so a long name can't push it out of sight.
 func formatPush(n *EnrichedNotification) (title, body string) {
+	name := pushName(n)
+	if n.Count > 1 {
+		name = shorten(name, maxGroupedName)
+	}
+	title, body = pushText(n, name)
+	if n.Count > 1 {
+		if w := who(name, n.Count); strings.HasPrefix(body, w+" ") {
+			body = w + "\n" + body[len(w)+1:]
+		}
+	}
+	return title, body
+}
+
+// maxGroupedName is the most of a name "Alice and 2 others" keeps, so the
+// line fits beside the time on a phone.
+const maxGroupedName = 20
+
+func pushName(n *EnrichedNotification) string {
 	name := n.FromHandle
 	if n.FromName != "" {
 		name = n.FromName
@@ -2302,6 +2333,10 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 	if name == "" {
 		name = "Someone" // their profile couldn't be fetched
 	}
+	return name
+}
+
+func pushText(n *EnrichedNotification, name string) (title, body string) {
 
 	appLabel := pushAppName(n)
 
