@@ -4,19 +4,28 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -120,6 +129,7 @@ class OnboardingActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     fun OnboardingScreen(oauthRedirect: StateFlow<String?>, onSignIn: () -> Unit) {
         var handleValue by remember { mutableStateOf(TextFieldValue("")) }
@@ -127,6 +137,19 @@ class OnboardingActivity : ComponentActivity() {
         var errorMessage by remember { mutableStateOf<String?>(null) }
         var suggestions by remember { mutableStateOf(listOf<ActorSearchResult>()) }
         var showSuggestions by remember { mutableStateOf(false) }
+        // Typing a handle: the logo and name step aside, the field goes to
+        // the top, and matches list under it, above the keyboard.
+        var typing by remember { mutableStateOf(false) }
+        val focusManager = LocalFocusManager.current
+        BackHandler(enabled = typing) { focusManager.clearFocus() }
+        // Back first closes the keyboard, without reaching BackHandler: let
+        // that end typing too, so one press brings the logo back.
+        val keyboardOpen = WindowInsets.isImeVisible
+        var keyboardWasOpen by remember { mutableStateOf(false) }
+        LaunchedEffect(keyboardOpen) {
+            if (keyboardWasOpen && !keyboardOpen) focusManager.clearFocus()
+            keyboardWasOpen = keyboardOpen
+        }
         val scope = rememberCoroutineScope()
         val redirectUri by oauthRedirect.collectAsState()
 
@@ -137,7 +160,9 @@ class OnboardingActivity : ComponentActivity() {
             if (handle.length >= 2) {
                 delay(250)
                 suggestions = searchActorsTypeahead(handle)
-                showSuggestions = suggestions.isNotEmpty()
+                // Not for the handle just picked: only it would match.
+                showSuggestions = suggestions.isNotEmpty() &&
+                    !(suggestions.size == 1 && suggestions[0].handle == handle.trim().removePrefix("@"))
             } else {
                 suggestions = emptyList()
                 showSuggestions = false
@@ -162,31 +187,35 @@ class OnboardingActivity : ComponentActivity() {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(32.dp),
+                .safeDrawingPadding()
+                .padding(horizontal = 32.dp, vertical = if (typing) 16.dp else 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+            verticalArrangement = if (typing) Arrangement.Top else Arrangement.Center,
         ) {
-            Spacer(Modifier.weight(1f))
+            if (!typing) {
+                Spacer(Modifier.weight(1f))
 
-            Image(
-                painter = painterResource(R.mipmap.ic_launcher),
-                contentDescription = null,
-                modifier = Modifier.size(96.dp),
-            )
-            Spacer(Modifier.height(16.dp))
-            Text("Courier", style = MaterialTheme.typography.headlineLarge)
-            Text(
-                "universal notifications connecting the atmosphere to you",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 32.dp),
-            )
+                Image(
+                    painter = painterResource(R.mipmap.ic_launcher),
+                    contentDescription = null,
+                    modifier = Modifier.size(96.dp),
+                )
+                Spacer(Modifier.height(16.dp))
+                Text("Courier", style = MaterialTheme.typography.headlineLarge)
+                Text(
+                    "universal notifications connecting the atmosphere to you",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 32.dp),
+                )
 
-            Spacer(Modifier.weight(1f))
+                Spacer(Modifier.weight(1f))
+            }
 
-            // Input + inline suggestions (avoids ExposedDropdownMenuBox jitter/two-tap issues)
-            Column(modifier = Modifier.fillMaxWidth()) {
+            // Input + inline suggestions (avoids ExposedDropdownMenuBox jitter/two-tap issues).
+            // The list takes what room is left and scrolls.
+            Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
                 OutlinedTextField(
                     value = handleValue,
                     onValueChange = {
@@ -194,7 +223,9 @@ class OnboardingActivity : ComponentActivity() {
                         showSuggestions = false
                     },
                     label = { Text("atmosphere account") },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { typing = it.isFocused },
                     singleLine = true,
                     enabled = !isLoading,
                     colors = OutlinedTextFieldDefaults.colors(
@@ -206,9 +237,10 @@ class OnboardingActivity : ComponentActivity() {
                     ),
                 )
 
-                if (showSuggestions && suggestions.isNotEmpty() && !isLoading) {
+                // Only while typing: otherwise the logo takes the room back.
+                if (typing && showSuggestions && suggestions.isNotEmpty() && !isLoading) {
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                         shape = RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp),
                         elevation = CardDefaults.cardElevation(4.dp),
                     ) {
@@ -281,13 +313,15 @@ class OnboardingActivity : ComponentActivity() {
                 }
             }
 
-            Spacer(Modifier.weight(1f))
+            if (!typing) {
+                Spacer(Modifier.weight(1f))
 
-            Text(
-                "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+                Text(
+                    "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
