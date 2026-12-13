@@ -21,9 +21,9 @@ func TestPushNamesHowManyOthers(t *testing.T) {
 	for count, want := range map[int]string{
 		0:    "Alice liked your post",
 		1:    "Alice liked your post",
-		2:    "Alice and 1 other\nliked your post",
-		15:   "Alice and 14 others\nliked your post",
-		3000: "Alice and 2,999 others\nliked your post",
+		2:    "Alice and 1 other liked your post",
+		15:   "Alice and 14 others liked your post",
+		3000: "Alice and 2,999 others liked your post",
 	} {
 		_, body := formatPush(&EnrichedNotification{
 			Type: classifier.Like, FromName: "Alice", Collection: "app.bsky.feed.like",

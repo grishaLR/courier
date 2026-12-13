@@ -31,25 +31,22 @@ func TestBatchKey(t *testing.T) {
 func TestBatchUpdateText(t *testing.T) {
 	e := &EnrichedNotification{Type: classifier.Like, FromName: "Alice", SubjectURI: "at://did:plc:me/app.bsky.feed.post/1", SubjectText: "hello", Count: 3}
 	_, body := formatPush(e)
-	got := withBatchExtras(body, e.Type, e.Count, map[string]int{"like": 3, "repost": 1})
-	if want := "Alice and 2 others\nliked your post · 1 repost\nhello"; got != want {
+	got := withBatchExtras(body, e.Type, map[string]int{"like": 3, "repost": 1})
+	if want := "Alice and 2 others liked your post\n1 repost\nhello"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	// One like and one repost: the like's line stays whole.
-	one := &EnrichedNotification{Type: classifier.Like, FromName: "Alice", SubjectURI: "at://did:plc:me/app.bsky.feed.post/1", SubjectText: "hello", Count: 1}
-	_, body = formatPush(one)
-	if got := withBatchExtras(body, one.Type, 1, map[string]int{"like": 1, "repost": 1}); got != "Alice liked your post\n1 repost\nhello" {
-		t.Errorf("one like: %q", got)
+	if got := withBatchExtras("Alice and 1 other liked your post", classifier.Like, map[string]int{"like": 2, "repost": 2}); got != "Alice and 1 other liked your post\n2 reposts" {
+		t.Errorf("no preview: %q", got)
 	}
-	if got := withBatchExtras("x", classifier.Like, 2, map[string]int{"like": 2}); got != "x" {
+	if got := withBatchExtras("x", classifier.Like, map[string]int{"like": 2}); got != "x" {
 		t.Errorf("nothing else in the batch: %q", got)
 	}
 	f := &EnrichedNotification{Type: classifier.Follow, FromName: "Bob", Count: 4}
-	if _, body := formatPush(f); body != "Bob and 3 others\nfollowed you" {
+	if _, body := formatPush(f); body != "Bob and 3 others followed you" {
 		t.Errorf("follows update: %q", body)
 	}
-	long := &EnrichedNotification{Type: classifier.Like, FromName: "Courier - Universal Notifications for ATProto", SubjectURI: "at://did:plc:me/app.bsky.feed.post/1", Count: 2}
-	if _, body := formatPush(long); body != "Courier - Universal… and 1 other\nliked your post" {
+	long := &EnrichedNotification{Type: classifier.Like, FromName: "Courier - Universal Notifications for atproto", SubjectURI: "at://did:plc:me/app.bsky.feed.post/1", Count: 3}
+	if _, body := formatPush(long); body != "Courier - Universal Not… and 2 others liked your post" {
 		t.Errorf("long name: %q", body)
 	}
 }
