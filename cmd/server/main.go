@@ -44,6 +44,7 @@ import (
 	"github.com/grishalr/courier-social/internal/netguard"
 	"github.com/grishalr/courier-social/internal/oauth"
 	"github.com/grishalr/courier-social/internal/push"
+	"github.com/grishalr/courier-social/internal/pushbatch"
 	"github.com/grishalr/courier-social/internal/pushlimit"
 	"github.com/grishalr/courier-social/internal/redisstats"
 	"github.com/grishalr/courier-social/internal/registry"
@@ -388,10 +389,90 @@ func main() {
 		})
 	})
 
+	// buildPush makes the push for one of the account's devices.
+	buildPush := func(user *registry.User, enriched *EnrichedNotification, title, body, group string, d registry.Device) *push.Notification {
+		pushNotif := &push.Notification{
+			Title:    title,
+			Body:     body,
+			Category: string(enriched.Type),
+			Data: map[string]string{
+				"type":         string(enriched.Type),
+				"uri":          enriched.URI,
+				"fromDid":      enriched.FromDID,
+				"fromAvatar":   enriched.FromAvatar,
+				"appFavicon":   enriched.AppFavicon,
+				"appName":      pushAppName(enriched),
+				"fromName":     enriched.FromName,
+				"fromHandle":   enriched.FromHandle,
+				"deepLink":     enriched.DeepLink,
+				"subjectText":  enriched.SubjectText,
+				push.DataImage: enriched.Image,
+				// Per account: one phone can be signed in to several.
+				push.DataThread: user.DID + "|" + pushThread(enriched),
+				// Which account it's for, so tapping it can switch to that account.
+				"forDid": user.DID,
+				// What the expanded notification shows, fetched by the
+				// phone (see detailsLinkHandler).
+				push.DataDetails: links.Sign(user.DID, enriched.URI, d.ID),
+			},
+		}
+		if enriched.ThreadRoot != "" {
+			// The thread's summary replaces this push on the phone.
+			pushNotif.Data[push.DataGroup] = threadGroup(user.DID, enriched.ThreadRoot)
+			pushNotif.Data["threadRoot"] = enriched.ThreadRoot
+		}
+		// With several accounts on the device, say which one this is for
+		// (by handle: not a DID left by an older Android sign-in).
+		if user.Handle != "" && !strings.HasPrefix(user.Handle, "did:") && several(d) {
+			pushNotif.Data["forHandle"] = user.Handle
+		}
+		if group != "" && enriched.ThreadRoot == "" {
+			// The batch's next update replaces this push on the phone.
+			pushNotif.Data[push.DataGroup] = group
+		}
+		if quietPush(enriched.Type) {
+			pushNotif.Data[push.DataQuiet] = "1"
+		}
+		return pushNotif
+	}
+
+	// Likes, reposts and follows batch: the first pushes now, and later
+	// ones wait for one update push that replaces it (see pushbatch).
+	pushBatch := pushbatch.New(rdb, func(did, key string, b pushbatch.Batch) {
+		var enriched EnrichedNotification
+		if err := json.Unmarshal(b.Latest, &enriched); err != nil {
+			log.Printf("⚠️ push: batch for %s: %v", did, err)
+			return
+		}
+		user, err := reg.GetUser(context.Background(), did)
+		if err != nil {
+			return
+		}
+		enriched.Count = max(enriched.Count, b.Totals[string(enriched.Type)])
+		title, body := formatPush(&enriched)
+		body = withBatchExtras(body, enriched.Type, b.Totals)
+		group := pushbatch.Group(did, key)
+		sent := toDevices(did, func(d registry.Device) *push.Notification {
+			return buildPush(user, &enriched, title, body, group, d)
+		})
+		log.Printf("📲 push: batch update of %d for %s (%d device(s))", b.Total(), did, sent)
+	})
+
 	sendPush := func(user *registry.User, enriched *EnrichedNotification) {
 		if dispatcher == nil {
 			log.Printf("⚠️ push: no dispatcher configured")
 			return
+		}
+		group := ""
+		if key := batchKey(enriched); key != "" {
+			latest, err := json.Marshal(enriched)
+			if err == nil {
+				if !pushBatch.Offer(context.Background(), user.DID, key, string(enriched.Type), latest) {
+					log.Printf("🔍 push: batching %s for %s", enriched.Type, user.DID)
+					return
+				}
+				group = pushbatch.Group(user.DID, key)
+			}
 		}
 		if !pushLimit.Allow(context.Background(), user.DID) {
 			log.Printf("🔍 push: holding %s for %s (burst)", enriched.Type, user.DID)
@@ -399,45 +480,7 @@ func main() {
 		}
 		title, body := formatPush(enriched)
 		sent := toDevices(user.DID, func(d registry.Device) *push.Notification {
-			pushNotif := &push.Notification{
-				Title:    title,
-				Body:     body,
-				Category: string(enriched.Type),
-				Data: map[string]string{
-					"type":         string(enriched.Type),
-					"uri":          enriched.URI,
-					"fromDid":      enriched.FromDID,
-					"fromAvatar":   enriched.FromAvatar,
-					"appFavicon":   enriched.AppFavicon,
-					"appName":      pushAppName(enriched),
-					"fromName":     enriched.FromName,
-					"fromHandle":   enriched.FromHandle,
-					"deepLink":     enriched.DeepLink,
-					"subjectText":  enriched.SubjectText,
-					push.DataImage: enriched.Image,
-					// Per account: one phone can be signed in to several.
-					push.DataThread: user.DID + "|" + pushThread(enriched),
-					// Which account it's for, so tapping it can switch to that account.
-					"forDid": user.DID,
-					// What the expanded notification shows, fetched by the
-					// phone (see detailsLinkHandler).
-					push.DataDetails: links.Sign(user.DID, enriched.URI, d.ID),
-				},
-			}
-			if enriched.ThreadRoot != "" {
-				// The thread's summary replaces this push on the phone.
-				pushNotif.Data[push.DataGroup] = threadGroup(user.DID, enriched.ThreadRoot)
-				pushNotif.Data["threadRoot"] = enriched.ThreadRoot
-			}
-			// With several accounts on the device, say which one this is for
-			// (by handle: not a DID left by an older Android sign-in).
-			if user.Handle != "" && !strings.HasPrefix(user.Handle, "did:") && several(d) {
-				pushNotif.Data["forHandle"] = user.Handle
-			}
-			if quietPush(enriched.Type) {
-				pushNotif.Data[push.DataQuiet] = "1"
-			}
-			return pushNotif
+			return buildPush(user, enriched, title, body, group, d)
 		})
 		if sent == 0 {
 			log.Printf("⚠️ push: no device can take pushes for %s", user.DID)
@@ -2106,6 +2149,55 @@ func quietPush(t classifier.NotificationType) bool {
 // pushThread groups notifications into one stack on the phone: everything
 // about the same post together, and otherwise one stack per kind per app
 // (all new followers, all of a publication's new posts).
+// batchKey is what a push batches under (see pushbatch): likes, reposts
+// and the like on one post together, follows to one account per app.
+// Empty for a notification that always pushes on its own.
+func batchKey(n *EnrichedNotification) string {
+	switch n.Type {
+	case classifier.Like, classifier.Favorite, classifier.Repost, classifier.Star, classifier.Reaction:
+		if n.SubjectURI != "" && n.ThreadRoot == "" {
+			return "subject|" + n.SubjectURI
+		}
+	case classifier.Follow, classifier.Subscription:
+		return string(n.Type) + "|" + n.Collection
+	}
+	return ""
+}
+
+// batchNouns names each kind a batch update counts besides its own.
+var batchNouns = map[string][2]string{
+	string(classifier.Like):     {"like", "likes"},
+	string(classifier.Favorite): {"favorite", "favorites"},
+	string(classifier.Repost):   {"repost", "reposts"},
+	string(classifier.Star):     {"star", "stars"},
+	string(classifier.Reaction): {"reaction", "reactions"},
+}
+
+// withBatchExtras adds to a batch update's first line the other kinds the
+// batch had: "Alice and 2 others liked your post · 1 repost".
+func withBatchExtras(body string, main classifier.NotificationType, totals map[string]int) string {
+	var extras []string
+	for _, kind := range []string{"like", "favorite", "repost", "star", "reaction"} {
+		n, noun := totals[kind], batchNouns[kind]
+		if kind == string(main) || n == 0 {
+			continue
+		}
+		if n == 1 {
+			extras = append(extras, "1 "+noun[0])
+		} else {
+			extras = append(extras, thousands(n)+" "+noun[1])
+		}
+	}
+	if len(extras) == 0 {
+		return body
+	}
+	extra := " · " + strings.Join(extras, " · ")
+	if i := strings.Index(body, "\n"); i >= 0 {
+		return body[:i] + extra + body[i:]
+	}
+	return body + extra
+}
+
 func pushThread(n *EnrichedNotification) string {
 	if n.ThreadRoot != "" {
 		return n.ThreadRoot
@@ -2239,7 +2331,7 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 	case classifier.Repost:
 		return "Reposted" + titleSuffix, fmt.Sprintf("%s reposted your %s%s", who(name, n.Count), noun, preview)
 	case classifier.Follow:
-		return "New Follower" + titleSuffix, fmt.Sprintf("%s followed you", name)
+		return "New Follower" + titleSuffix, fmt.Sprintf("%s followed you", who(name, n.Count))
 	case classifier.Mention:
 		return "Mentioned" + titleSuffix, fmt.Sprintf("%s mentioned you%s", name, preview)
 	case classifier.Quote:
@@ -2265,7 +2357,7 @@ func formatPush(n *EnrichedNotification) (title, body string) {
 		}
 		return "New RSVP" + titleSuffix, fmt.Sprintf("%s RSVPed to your event%s", name, preview)
 	case classifier.Subscription:
-		return "New Subscriber" + titleSuffix, fmt.Sprintf("%s subscribed to your publication", name)
+		return "New Subscriber" + titleSuffix, fmt.Sprintf("%s subscribed to your publication", who(name, n.Count))
 	case classifier.Play:
 		return "New Play" + titleSuffix, fmt.Sprintf("%s played your track%s", name, preview)
 	case classifier.Recommend:
