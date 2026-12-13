@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -136,6 +137,7 @@ func NewClient(urls []string, dids []string, onEvent func(*Event), opts ...Optio
 		BuildURL:  c.buildURL,
 		OnMessage: c.handle,
 		OnGap:     c.onGap,
+		OnConnect: c.sendOptions,
 	})
 	return c
 }
@@ -161,11 +163,10 @@ func (c *Client) buildURL(base string) string {
 		q.Add("wantedSources", string(src))
 	}
 
-	c.mu.RLock()
-	for did := range c.dids {
-		q.Add("wantedSubjectDids", did)
-	}
-	c.mu.RUnlock()
+	// One DID in the URL; the rest come in sendOptions once connected (a
+	// URL with every DID, users and Tangled repos, is too long: HTTP 414).
+	// Never none: no DIDs would mean everyone's events until the update.
+	q.Add("wantedSubjectDids", c.firstDID())
 
 	if c.instant {
 		q.Set("instant", "true")
@@ -173,6 +174,62 @@ func (c *Client) buildURL(base string) string {
 
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+// placeholderDID stands in for "no one" when no DID is watched yet.
+const placeholderDID = "did:web:courier.invalid"
+
+// firstDID is one watched DID (the smallest, so it's stable), or the
+// placeholder.
+func (c *Client) firstDID() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	first := ""
+	for did := range c.dids {
+		if first == "" || did < first {
+			first = did
+		}
+	}
+	if first == "" {
+		return placeholderDID
+	}
+	return first
+}
+
+// optionsMessage is the full filter: Spacedust replaces the whole filter
+// with it (sources included), for up to 10,000 DIDs.
+func (c *Client) optionsMessage() []byte {
+	sources := make([]string, len(c.sources))
+	for i, src := range c.sources {
+		sources[i] = string(src)
+	}
+	c.mu.RLock()
+	dids := make([]string, 0, len(c.dids))
+	for did := range c.dids {
+		dids = append(dids, did)
+	}
+	c.mu.RUnlock()
+	if len(dids) == 0 {
+		dids = append(dids, placeholderDID)
+	}
+	sort.Strings(dids)
+	msg, _ := json.Marshal(map[string]any{
+		"type": "options_update",
+		"payload": map[string]any{
+			"wantedSources":     sources,
+			"wantedSubjectDids": dids,
+		},
+	})
+	return msg
+}
+
+// sendOptions sends the full filter on a new connection. If it can't, the
+// connection only covers the URL's one DID: start over.
+func (c *Client) sendOptions() {
+	if err := c.loop.Send(c.optionsMessage()); err != nil {
+		log.Printf("spacedust: sending filters: %v; reconnecting", err)
+		c.loop.Reconnect()
+	}
 }
 
 // Run keeps the subscription alive until ctx is done.
