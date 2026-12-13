@@ -168,9 +168,17 @@ const MaxText = 2000
 // fields, with a title's description after it. A document (Leaflet, pckt,
 // standard.site) reads as its title and body.
 func Text(record map[string]interface{}) string {
+	// A field is a string or, in Tangled's newer records, an object
+	// holding one ({"$type": "org.tangled.markup...", "text": …}).
 	get := func(k string) string {
-		s, _ := record[k].(string)
-		return strings.TrimSpace(s)
+		switch v := record[k].(type) {
+		case string:
+			return strings.TrimSpace(v)
+		case map[string]interface{}:
+			s, _ := v["text"].(string)
+			return strings.TrimSpace(s)
+		}
+		return ""
 	}
 	text := ""
 	if body := DocumentText(record); body != "" {
@@ -188,6 +196,10 @@ func Text(record map[string]interface{}) string {
 	}
 	if title, desc := get("title"), get("description"); title != "" && desc != "" && text == desc {
 		text = title + "\n\n" + desc
+	}
+	// An issue: its title over what it says.
+	if title, body := get("title"), get("body"); title != "" && body != "" && text == body {
+		text = title + "\n\n" + body
 	}
 	if r := []rune(text); len(r) > MaxText {
 		text = string(r[:MaxText]) + "…"

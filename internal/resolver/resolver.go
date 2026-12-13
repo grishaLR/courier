@@ -134,6 +134,14 @@ func (r *Resolver) ResolveDeepLink(ctx context.Context, atURI string) string {
 	case parsed.Collection == "org.tangled.track.ticket":
 		return r.resolveTangledTicket(ctx, parsed)
 
+	// A star opens the repo starred, not the person who starred it.
+	case parsed.Collection == "sh.tangled.feed.star",
+		parsed.Collection == "org.tangled.feed.star":
+		if link := r.resolveTangledStar(ctx, parsed); link != "" {
+			return link
+		}
+		return fmt.Sprintf("https://tangled.org/%s", handle)
+
 	case strings.HasPrefix(parsed.Collection, "sh.tangled"),
 		strings.HasPrefix(parsed.Collection, "org.tangled"):
 		return fmt.Sprintf("https://tangled.org/%s", handle)
@@ -351,6 +359,42 @@ func (r *Resolver) tangledRepo(ctx context.Context, repoDID string) (owner, name
 		owner = ownerDID
 	}
 	return owner, name
+}
+
+// resolveTangledStar is the starred repo's page: named by its own DID
+// (subject.identity, subject.did) or, in older stars, its record's at-uri.
+func (r *Resolver) resolveTangledStar(ctx context.Context, parsed *ATURI) string {
+	rec := r.fetchRecord(ctx, parsed)
+	if rec == nil {
+		return ""
+	}
+	repo := extractJSONString(rec, "subject", "identity")
+	if repo == "" {
+		repo = extractJSONString(rec, "subject", "did")
+	}
+	if repo == "" {
+		repo = extractJSONString(rec, "subject")
+	}
+	switch {
+	case strings.HasPrefix(repo, "did:"):
+		owner, name := r.tangledRepo(ctx, repo)
+		if owner == "" || name == "" {
+			return ""
+		}
+		return fmt.Sprintf("https://tangled.org/%s/%s", owner, name)
+	case strings.HasPrefix(repo, "at://"):
+		rp, err := ParseATURI(repo)
+		if err != nil {
+			return ""
+		}
+		name := r.resolveTangledRepoName(ctx, repo)
+		owner := r.resolveHandle(ctx, rp.DID)
+		if owner == "" || name == "" {
+			return ""
+		}
+		return fmt.Sprintf("https://tangled.org/%s/%s", owner, name)
+	}
+	return ""
 }
 
 // resolveTangledTicket opens an issue of the newer model, whose record key
@@ -571,9 +615,14 @@ func (r *Resolver) richPreview(ctx context.Context, collection string, record ma
 		collection == "org.tangled.feed.comment":
 		return markupText(record, "body")
 
-	// An issue in the newer model: its title.
+	// An issue in the newer model: its title, then the start of what it
+	// says.
 	case collection == "org.tangled.track.ticket":
-		return markupText(record, "title")
+		title, body := markupText(record, "title"), markupText(record, "body")
+		if title != "" && body != "" {
+			return title + " — " + body
+		}
+		return title + body
 
 	case collection == "fyi.unravel.frontpage.comment":
 		return extractJSONString(record, "content")
