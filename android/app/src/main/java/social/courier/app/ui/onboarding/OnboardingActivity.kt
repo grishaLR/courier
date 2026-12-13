@@ -1,29 +1,31 @@
 package social.courier.app.ui.onboarding
 
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.animation.animateContentSize
-import androidx.activity.compose.BackHandler
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -127,6 +129,7 @@ class OnboardingActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     fun OnboardingScreen(oauthRedirect: StateFlow<String?>, onSignIn: () -> Unit) {
         var handleValue by remember { mutableStateOf(TextFieldValue("")) }
@@ -139,6 +142,14 @@ class OnboardingActivity : ComponentActivity() {
         var typing by remember { mutableStateOf(false) }
         val focusManager = LocalFocusManager.current
         BackHandler(enabled = typing) { focusManager.clearFocus() }
+        // Back first closes the keyboard, without reaching BackHandler: let
+        // that end typing too, so one press brings the logo back.
+        val keyboardOpen = WindowInsets.isImeVisible
+        var keyboardWasOpen by remember { mutableStateOf(false) }
+        LaunchedEffect(keyboardOpen) {
+            if (keyboardWasOpen && !keyboardOpen) focusManager.clearFocus()
+            keyboardWasOpen = keyboardOpen
+        }
         val scope = rememberCoroutineScope()
         val redirectUri by oauthRedirect.collectAsState()
 
@@ -151,7 +162,7 @@ class OnboardingActivity : ComponentActivity() {
                 suggestions = searchActorsTypeahead(handle)
                 // Not for the handle just picked: only it would match.
                 showSuggestions = suggestions.isNotEmpty() &&
-                    !(suggestions.size == 1 && suggestions[0].handle == handle)
+                    !(suggestions.size == 1 && suggestions[0].handle == handle.trim().removePrefix("@"))
             } else {
                 suggestions = emptyList()
                 showSuggestions = false
@@ -177,8 +188,7 @@ class OnboardingActivity : ComponentActivity() {
             modifier = Modifier
                 .fillMaxSize()
                 .safeDrawingPadding()
-                .padding(horizontal = 32.dp, vertical = if (typing) 16.dp else 32.dp)
-                .animateContentSize(),
+                .padding(horizontal = 32.dp, vertical = if (typing) 16.dp else 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = if (typing) Arrangement.Top else Arrangement.Center,
         ) {
@@ -227,7 +237,8 @@ class OnboardingActivity : ComponentActivity() {
                     ),
                 )
 
-                if (showSuggestions && suggestions.isNotEmpty() && !isLoading) {
+                // Only while typing: otherwise the logo takes the room back.
+                if (typing && showSuggestions && suggestions.isNotEmpty() && !isLoading) {
                     Card(
                         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                         shape = RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp),

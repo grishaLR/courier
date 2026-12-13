@@ -82,7 +82,8 @@ struct OnboardingView: View {
                         }
 
                     // Suggestions dropdown
-                    if !suggestions.isEmpty {
+                    // Only while typing: otherwise the logo takes the room back.
+                    if typing && !suggestions.isEmpty {
                         VStack(spacing: 0) {
                             ForEach(suggestions) { actor in
                                 Button {
@@ -165,6 +166,11 @@ struct OnboardingView: View {
         }
     }
 
+    /// A typed handle as a match's would read: no leading "@".
+    private func picked(_ query: String) -> String {
+        query.hasPrefix("@") ? String(query.dropFirst()) : query
+    }
+
     private func searchActors(query: String) async {
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
         guard let url = URL(string: "https://typeahead.waow.tech/xrpc/app.bsky.actor.searchActorsTypeahead?q=\(encoded)&limit=6") else { return }
@@ -176,7 +182,7 @@ struct OnboardingView: View {
             let result = try JSONDecoder().decode(TypeaheadResponse.self, from: data)
             if !Task.isCancelled {
                 // Not for the handle just picked: only it would match.
-                suggestions = result.actors.count == 1 && result.actors[0].handle == query ? [] : result.actors
+                suggestions = result.actors.count == 1 && result.actors[0].handle == picked(query) ? [] : result.actors
             }
         } catch {
             if !Task.isCancelled {
