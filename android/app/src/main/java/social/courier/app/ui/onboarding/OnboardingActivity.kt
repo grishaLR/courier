@@ -1,15 +1,12 @@
 package social.courier.app.ui.onboarding
 
-import androidx.compose.foundation.layout.width
-import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.IntRect
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.animation.animateContentSize
+import androidx.activity.compose.BackHandler
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -137,6 +134,11 @@ class OnboardingActivity : ComponentActivity() {
         var errorMessage by remember { mutableStateOf<String?>(null) }
         var suggestions by remember { mutableStateOf(listOf<ActorSearchResult>()) }
         var showSuggestions by remember { mutableStateOf(false) }
+        // Typing a handle: the logo and name step aside, the field goes to
+        // the top, and matches list under it, above the keyboard.
+        var typing by remember { mutableStateOf(false) }
+        val focusManager = LocalFocusManager.current
+        BackHandler(enabled = typing) { focusManager.clearFocus() }
         val scope = rememberCoroutineScope()
         val redirectUri by oauthRedirect.collectAsState()
 
@@ -147,7 +149,9 @@ class OnboardingActivity : ComponentActivity() {
             if (handle.length >= 2) {
                 delay(250)
                 suggestions = searchActorsTypeahead(handle)
-                showSuggestions = suggestions.isNotEmpty()
+                // Not for the handle just picked: only it would match.
+                showSuggestions = suggestions.isNotEmpty() &&
+                    !(suggestions.size == 1 && suggestions[0].handle == handle)
             } else {
                 suggestions = emptyList()
                 showSuggestions = false
@@ -172,33 +176,36 @@ class OnboardingActivity : ComponentActivity() {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(32.dp),
+                .safeDrawingPadding()
+                .padding(horizontal = 32.dp, vertical = if (typing) 16.dp else 32.dp)
+                .animateContentSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+            verticalArrangement = if (typing) Arrangement.Top else Arrangement.Center,
         ) {
-            Spacer(Modifier.weight(1f))
+            if (!typing) {
+                Spacer(Modifier.weight(1f))
 
-            Image(
-                painter = painterResource(R.mipmap.ic_launcher),
-                contentDescription = null,
-                modifier = Modifier.size(96.dp),
-            )
-            Spacer(Modifier.height(16.dp))
-            Text("Courier", style = MaterialTheme.typography.headlineLarge)
-            Text(
-                "universal notifications connecting the atmosphere to you",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 32.dp),
-            )
+                Image(
+                    painter = painterResource(R.mipmap.ic_launcher),
+                    contentDescription = null,
+                    modifier = Modifier.size(96.dp),
+                )
+                Spacer(Modifier.height(16.dp))
+                Text("Courier", style = MaterialTheme.typography.headlineLarge)
+                Text(
+                    "universal notifications connecting the atmosphere to you",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 32.dp),
+                )
 
-            Spacer(Modifier.weight(1f))
+                Spacer(Modifier.weight(1f))
+            }
 
-            // Input + suggestions (avoids ExposedDropdownMenuBox jitter/two-tap issues)
-            var fieldWidthPx by remember { mutableStateOf(0) }
-            val fieldWidth = with(LocalDensity.current) { fieldWidthPx.toDp() }
-            Column(modifier = Modifier.fillMaxWidth()) {
+            // Input + inline suggestions (avoids ExposedDropdownMenuBox jitter/two-tap issues).
+            // The list takes what room is left and scrolls.
+            Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
                 OutlinedTextField(
                     value = handleValue,
                     onValueChange = {
@@ -208,7 +215,7 @@ class OnboardingActivity : ComponentActivity() {
                     label = { Text("atmosphere account") },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .onSizeChanged { fieldWidthPx = it.width },
+                        .onFocusChanged { typing = it.isFocused },
                     singleLine = true,
                     enabled = !isLoading,
                     colors = OutlinedTextFieldDefaults.colors(
@@ -220,50 +227,40 @@ class OnboardingActivity : ComponentActivity() {
                     ),
                 )
 
-                // Above the field, growing upward: below it, the keyboard
-                // would cover the list. Not focusable, so typing goes on.
                 if (showSuggestions && suggestions.isNotEmpty() && !isLoading) {
-                    val gap = with(LocalDensity.current) { 4.dp.roundToPx() }
-                    Popup(
-                        popupPositionProvider = remember(gap) { AboveAnchor(gap) },
-                        onDismissRequest = { showSuggestions = false },
-                        properties = PopupProperties(focusable = false),
+                    Card(
+                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        shape = RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp),
+                        elevation = CardDefaults.cardElevation(4.dp),
                     ) {
-                        Card(
-                            modifier = Modifier.width(fieldWidth),
-                            shape = RoundedCornerShape(8.dp),
-                            elevation = CardDefaults.cardElevation(6.dp),
-                        ) {
-                            // Best match last, nearest the field.
-                            suggestions.asReversed().forEach { actor ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            val h = actor.handle
-                                            handleValue = TextFieldValue(h, selection = TextRange(h.length))
-                                            showSuggestions = false
-                                        }
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    AsyncImage(
-                                        model = actor.avatar,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(32.dp).clip(CircleShape),
-                                        contentScale = ContentScale.Crop,
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column {
-                                        actor.displayName?.let {
-                                            Text(it, style = MaterialTheme.typography.bodyMedium)
-                                        }
-                                        Text(
-                                            "@${actor.handle}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                        suggestions.forEach { actor ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val h = actor.handle
+                                        handleValue = TextFieldValue(h, selection = TextRange(h.length))
+                                        showSuggestions = false
                                     }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AsyncImage(
+                                    model = actor.avatar,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(32.dp).clip(CircleShape),
+                                    contentScale = ContentScale.Crop,
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    actor.displayName?.let {
+                                        Text(it, style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                    Text(
+                                        "@${actor.handle}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                             }
                         }
@@ -305,26 +302,15 @@ class OnboardingActivity : ComponentActivity() {
                 }
             }
 
-            Spacer(Modifier.weight(1f))
+            if (!typing) {
+                Spacer(Modifier.weight(1f))
 
-            Text(
-                "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+                Text(
+                    "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
-}
-
-/** Places a popup just above what it's anchored to, left edges aligned. */
-private class AboveAnchor(private val gap: Int) : PopupPositionProvider {
-    override fun calculatePosition(
-        anchorBounds: IntRect,
-        windowSize: IntSize,
-        layoutDirection: LayoutDirection,
-        popupContentSize: IntSize,
-    ): IntOffset = IntOffset(
-        anchorBounds.left,
-        (anchorBounds.top - popupContentSize.height - gap).coerceAtLeast(0),
-    )
 }

@@ -24,30 +24,37 @@ struct OnboardingView: View {
     @State private var isSearching = false
     @State private var errorMessage: String?
     @State private var searchTask: Task<Void, Never>?
+    /// Typing a handle: the logo and name step aside, so the field and its
+    /// matches sit at the top, above the keyboard.
+    @FocusState private var typing: Bool
 
     var body: some View {
         NavigationStack {
             ScrollView {
             VStack(spacing: 24) {
-                Color.clear.frame(height: 40)
+                if !typing {
+                    Color.clear.frame(height: 40)
 
-                // Logo
-                VStack(spacing: 12) {
-                    // The app icon, shaped like one.
-                    Image("Logo")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 168, height: 168)
-                        .clipShape(RoundedRectangle(cornerRadius: 38, style: .continuous))
-                        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
-                        .accessibilityHidden(true)
+                    // Logo
+                    VStack(spacing: 12) {
+                        // The app icon, shaped like one.
+                        Image("Logo")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 168, height: 168)
+                            .clipShape(RoundedRectangle(cornerRadius: 38, style: .continuous))
+                            .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+                            .accessibilityHidden(true)
 
-                    Text("Courier")
-                        .font(.largeTitle.bold())
+                        Text("Courier")
+                            .font(.largeTitle.bold())
 
-                    Text("Push notifications for Open Social")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        Text("Push notifications for Open Social")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Color.clear.frame(height: 8)
                 }
 
                 // Handle input with typeahead
@@ -57,6 +64,7 @@ struct OnboardingView: View {
                         .textContentType(.username)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
+                        .focused($typing)
                         .padding(.horizontal)
                         .onChange(of: handleInput) { _, query in
                             searchTask?.cancel()
@@ -72,15 +80,51 @@ struct OnboardingView: View {
                                 }
                             }
                         }
-                        // Above the field, growing upward: below it, the
-                        // keyboard would cover the list.
-                        .overlay(alignment: .top) {
-                            if !suggestions.isEmpty {
-                                suggestionList
-                                    .alignmentGuide(.top) { $0[.bottom] + 4 }
+
+                    // Suggestions dropdown
+                    if !suggestions.isEmpty {
+                        VStack(spacing: 0) {
+                            ForEach(suggestions) { actor in
+                                Button {
+                                    handleInput = actor.handle
+                                    suggestions = []
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        AsyncImage(url: actor.avatar.flatMap { URL(string: $0) }) { image in
+                                            image.resizable().scaledToFill()
+                                        } placeholder: {
+                                            Circle().fill(.quaternary)
+                                        }
+                                        .frame(width: 32, height: 32)
+                                        .clipShape(Circle())
+
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            if let displayName = actor.displayName, !displayName.isEmpty {
+                                                Text(displayName)
+                                                    .font(.subheadline.bold())
+                                                    .foregroundStyle(.primary)
+                                            }
+                                            Text("@\(actor.handle)")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                if actor.id != suggestions.last?.id {
+                                    Divider().padding(.leading, 54)
+                                }
                             }
                         }
-                        .zIndex(1)
+                        .background(.ultraThinMaterial)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .padding(.horizontal)
+                        .padding(.top, 4)
+                    }
 
                     if let errorMessage {
                         Text(errorMessage)
@@ -108,6 +152,8 @@ struct OnboardingView: View {
                 }
             }
             }
+            .animation(.easeInOut(duration: 0.25), value: typing)
+            .scrollDismissesKeyboard(.interactively)
             .background(Color("BackgroundColor").ignoresSafeArea())
             .toolbar {
                 if addingAccount {
@@ -117,51 +163,6 @@ struct OnboardingView: View {
                 }
             }
         }
-    }
-
-    /// Matching accounts, as a card that sits above the field.
-    private var suggestionList: some View {
-        VStack(spacing: 0) {
-            // Best match last, nearest the field.
-            ForEach(suggestions.reversed()) { actor in
-                Button {
-                    handleInput = actor.handle
-                    suggestions = []
-                } label: {
-                    HStack(spacing: 10) {
-                        AsyncImage(url: actor.avatar.flatMap { URL(string: $0) }) { image in
-                            image.resizable().scaledToFill()
-                        } placeholder: {
-                            Circle().fill(.quaternary)
-                        }
-                        .frame(width: 32, height: 32)
-                        .clipShape(Circle())
-
-                        VStack(alignment: .leading, spacing: 1) {
-                            if let displayName = actor.displayName, !displayName.isEmpty {
-                                Text(displayName)
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(.primary)
-                            }
-                            Text("@\(actor.handle)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                }
-                if actor.id != suggestions.first?.id {
-                    Divider().padding(.leading, 54)
-                }
-            }
-        }
-        // Solid enough to read over the logo it covers.
-        .background(.regularMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
-        .padding(.horizontal)
     }
 
     private func searchActors(query: String) async {
@@ -174,7 +175,8 @@ struct OnboardingView: View {
             let (data, _) = try await URLSession.shared.data(for: req)
             let result = try JSONDecoder().decode(TypeaheadResponse.self, from: data)
             if !Task.isCancelled {
-                suggestions = result.actors
+                // Not for the handle just picked: only it would match.
+                suggestions = result.actors.count == 1 && result.actors[0].handle == query ? [] : result.actors
             }
         } catch {
             if !Task.isCancelled {
