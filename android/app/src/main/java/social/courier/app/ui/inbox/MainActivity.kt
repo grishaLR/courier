@@ -70,6 +70,7 @@ import social.courier.app.ui.status.NoticeArea
 import social.courier.app.model.AppGroup
 import social.courier.app.model.AppInfo
 import social.courier.app.model.CourierNotification
+import social.courier.app.model.InboxGrouping
 import social.courier.app.model.NotificationType
 import social.courier.app.service.NotificationStream
 import social.courier.app.service.PushTransport
@@ -657,6 +658,9 @@ class MainActivity : ComponentActivity() {
             if (selectedFilter == null) notifications
             else notifications.filter { it.resolvedAppName == selectedFilter }
         }
+        // Likes and the like on one post, or follows in one app, as one row
+        // (see InboxGrouping).
+        val entries = remember(filtered) { InboxGrouping.group(filtered) }
 
         Column(modifier = Modifier.padding(padding)) {
             // Most important first: an outage, then missed activity, then
@@ -727,12 +731,21 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 } else LazyColumn(Modifier.fillMaxSize()) {
-                    items(filtered, key = { it.uri + it.createdAt }) { notif ->
+                    items(entries, key = { it.key }) { entry ->
+                        val notif = entry.newest
                         val openPost = {
                             notif.deepLink?.let { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
                             Unit
                         }
-                        NotificationRow(
+                        if (entry.isGroup) GroupedNotificationRow(
+                            entry,
+                            expanded = entry.key in expandedRows,
+                            onToggleMore = {
+                                expandedRows = if (entry.key in expandedRows) expandedRows - entry.key else expandedRows + entry.key
+                            },
+                            onOpenPerson = ::openPerson,
+                            onClick = openPost,
+                        ) else NotificationRow(
                             notif,
                             loadingDetails = notif.uri in loadingDetails,
                             detailsUnavailable = notif.uri in detailsUnavailable,
@@ -753,6 +766,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * Opens someone in a grouped row: their profile. A follow's own link is
+     * already the follower; Bluesky people open on Bluesky; elsewhere, what
+     * they did, in its app.
+     */
+    private fun openPerson(notif: CourierNotification) {
+        val link = if (notif.type == NotificationType.FOLLOW || notif.type == NotificationType.SUBSCRIPTION ||
+            !notif.collection.startsWith("app.bsky.")
+        ) notif.deepLink
+        else "https://bsky.app/profile/" + (notif.fromHandle?.takeIf { it.isNotEmpty() } ?: notif.fromDid)
+        link?.let { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
     }
 
     @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -802,32 +828,7 @@ class MainActivity : ComponentActivity() {
                 .padding(horizontal = RowPaddingH, vertical = RowPaddingV),
             verticalAlignment = Alignment.Top,
         ) {
-            // App favicon or colored monogram (matches iOS layout)
-            val favicon = notification.appFavicon
-            if (!favicon.isNullOrEmpty()) {
-                AsyncImage(
-                    model = favicon,
-                    contentDescription = null,
-                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),
-                    contentScale = ContentScale.Crop,
-                )
-            } else {
-                val appLabel = notification.resolvedAppName ?: notification.collectionShortName
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(monogramColor(appLabel)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        appLabel.take(1).uppercase(),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
+            AppIcon(notification)
 
             Spacer(Modifier.width(12.dp))
 
@@ -1011,66 +1012,6 @@ class MainActivity : ComponentActivity() {
             }
         }
         }
-    }
-
-    private fun monogramColor(name: String): Color {
-        val colors = listOf(
-            Color(0xFF9C27B0), Color(0xFF4CAF50), Color(0xFF2196F3), Color(0xFFFF9800),
-            Color(0xFFE91E63), Color(0xFF009688), Color(0xFF3F51B5), Color(0xFF4DB6AC),
-            Color(0xFF00BCD4), Color(0xFF795548),
-        )
-        val hash = name.fold(0) { acc, c -> acc + c.code }
-        return colors[Math.abs(hash) % colors.size]
-    }
-
-    private fun iconForType(type: NotificationType?): ImageVector = when (type) {
-        NotificationType.LIKE -> Icons.Default.Favorite
-        NotificationType.FAVORITE -> Icons.Default.Star
-        NotificationType.REPLY -> Icons.Default.Reply
-        NotificationType.COMMENT -> Icons.Default.Comment
-        NotificationType.REPOST -> Icons.Default.Repeat
-        NotificationType.FOLLOW -> Icons.Default.PersonAdd
-        NotificationType.MENTION -> Icons.Default.AlternateEmail
-        NotificationType.QUOTE -> Icons.Default.FormatQuote
-        NotificationType.STAR -> Icons.Default.Star
-        NotificationType.ISSUE -> Icons.Default.Warning
-        NotificationType.PULL_REQUEST -> Icons.Default.CallMerge
-        NotificationType.RSVP -> Icons.Default.DateRange
-        NotificationType.SUBSCRIPTION -> Icons.Default.Email
-        NotificationType.REACTION -> Icons.Default.Mood
-        NotificationType.PLAY -> Icons.Default.PlayArrow
-        NotificationType.RECOMMEND -> Icons.Default.ThumbUp
-        NotificationType.VOTE -> Icons.Default.BarChart
-        NotificationType.INVITE -> Icons.Default.Email
-        NotificationType.BLOG_POST -> Icons.Default.Description
-        NotificationType.THREAD -> Icons.Default.Forum
-        NotificationType.STATUS -> Icons.Default.Mood
-        NotificationType.GENERIC, NotificationType.UNKNOWN, null -> Icons.Default.Notifications
-    }
-
-    private fun colorForType(type: NotificationType?): Color = when (type) {
-        NotificationType.LIKE -> Color(0xFFE91E63)
-        NotificationType.FAVORITE -> Color(0xFFFFC107)
-        NotificationType.REPLY -> Color(0xFF2196F3)
-        NotificationType.COMMENT -> Color(0xFF2196F3)
-        NotificationType.REPOST -> Color(0xFF4CAF50)
-        NotificationType.FOLLOW -> Color(0xFF9C27B0)
-        NotificationType.MENTION -> Color(0xFFFF9800)
-        NotificationType.QUOTE -> Color(0xFF3F51B5)
-        NotificationType.STAR -> Color(0xFFFFC107)
-        NotificationType.ISSUE -> Color(0xFF4CAF50)
-        NotificationType.PULL_REQUEST -> Color(0xFF9C27B0)
-        NotificationType.RSVP -> Color(0xFF009688)
-        NotificationType.SUBSCRIPTION -> Color(0xFF4DB6AC)
-        NotificationType.REACTION -> Color(0xFFFF9800)
-        NotificationType.PLAY -> Color(0xFF00BCD4)
-        NotificationType.RECOMMEND -> Color(0xFF4CAF50)
-        NotificationType.VOTE -> Color(0xFF3F51B5)
-        NotificationType.INVITE -> Color(0xFFE91E63)
-        NotificationType.BLOG_POST -> Color(0xFF2196F3)
-        NotificationType.THREAD -> Color(0xFF30B0C7)
-        NotificationType.STATUS -> Color(0xFFFF9800)
-        NotificationType.GENERIC, NotificationType.UNKNOWN, null -> Color.Gray
     }
 
     // ── Preferences ───────────────────────────────────────────────────────────
@@ -1996,3 +1937,65 @@ class MainActivity : ComponentActivity() {
 /** An inbox row's padding; its thumbnail sits at the same insets. */
 private val RowPaddingH = 16.dp
 private val RowPaddingV = 10.dp
+
+// Shared by the inbox's rows.
+
+internal fun monogramColor(name: String): Color {
+    val colors = listOf(
+        Color(0xFF9C27B0), Color(0xFF4CAF50), Color(0xFF2196F3), Color(0xFFFF9800),
+        Color(0xFFE91E63), Color(0xFF009688), Color(0xFF3F51B5), Color(0xFF4DB6AC),
+        Color(0xFF00BCD4), Color(0xFF795548),
+    )
+    val hash = name.fold(0) { acc, c -> acc + c.code }
+    return colors[Math.abs(hash) % colors.size]
+}
+
+internal fun iconForType(type: NotificationType?): ImageVector = when (type) {
+    NotificationType.LIKE -> Icons.Default.Favorite
+    NotificationType.FAVORITE -> Icons.Default.Star
+    NotificationType.REPLY -> Icons.Default.Reply
+    NotificationType.COMMENT -> Icons.Default.Comment
+    NotificationType.REPOST -> Icons.Default.Repeat
+    NotificationType.FOLLOW -> Icons.Default.PersonAdd
+    NotificationType.MENTION -> Icons.Default.AlternateEmail
+    NotificationType.QUOTE -> Icons.Default.FormatQuote
+    NotificationType.STAR -> Icons.Default.Star
+    NotificationType.ISSUE -> Icons.Default.Warning
+    NotificationType.PULL_REQUEST -> Icons.Default.CallMerge
+    NotificationType.RSVP -> Icons.Default.DateRange
+    NotificationType.SUBSCRIPTION -> Icons.Default.Email
+    NotificationType.REACTION -> Icons.Default.Mood
+    NotificationType.PLAY -> Icons.Default.PlayArrow
+    NotificationType.RECOMMEND -> Icons.Default.ThumbUp
+    NotificationType.VOTE -> Icons.Default.BarChart
+    NotificationType.INVITE -> Icons.Default.Email
+    NotificationType.BLOG_POST -> Icons.Default.Description
+    NotificationType.THREAD -> Icons.Default.Forum
+    NotificationType.STATUS -> Icons.Default.Mood
+    NotificationType.GENERIC, NotificationType.UNKNOWN, null -> Icons.Default.Notifications
+}
+
+internal fun colorForType(type: NotificationType?): Color = when (type) {
+    NotificationType.LIKE -> Color(0xFFE91E63)
+    NotificationType.FAVORITE -> Color(0xFFFFC107)
+    NotificationType.REPLY -> Color(0xFF2196F3)
+    NotificationType.COMMENT -> Color(0xFF2196F3)
+    NotificationType.REPOST -> Color(0xFF4CAF50)
+    NotificationType.FOLLOW -> Color(0xFF9C27B0)
+    NotificationType.MENTION -> Color(0xFFFF9800)
+    NotificationType.QUOTE -> Color(0xFF3F51B5)
+    NotificationType.STAR -> Color(0xFFFFC107)
+    NotificationType.ISSUE -> Color(0xFF4CAF50)
+    NotificationType.PULL_REQUEST -> Color(0xFF9C27B0)
+    NotificationType.RSVP -> Color(0xFF009688)
+    NotificationType.SUBSCRIPTION -> Color(0xFF4DB6AC)
+    NotificationType.REACTION -> Color(0xFFFF9800)
+    NotificationType.PLAY -> Color(0xFF00BCD4)
+    NotificationType.RECOMMEND -> Color(0xFF4CAF50)
+    NotificationType.VOTE -> Color(0xFF3F51B5)
+    NotificationType.INVITE -> Color(0xFFE91E63)
+    NotificationType.BLOG_POST -> Color(0xFF2196F3)
+    NotificationType.THREAD -> Color(0xFF30B0C7)
+    NotificationType.STATUS -> Color(0xFFFF9800)
+    NotificationType.GENERIC, NotificationType.UNKNOWN, null -> Color.Gray
+}

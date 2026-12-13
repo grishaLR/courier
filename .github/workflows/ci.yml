@@ -163,8 +163,8 @@ jobs:
         # name is enough for the Google Services plugin to compile.
         run: bash ../.github/scripts/placeholder-google-services.sh app/google-services.json
 
-      - name: Build and lint
-        run: ./gradlew assembleDebug lintRelease
+      - name: Build, test and lint
+        run: ./gradlew assembleDebug testDebugUnitTest lintRelease
 
       - name: Upload lint report
         if: failure()
