@@ -72,49 +72,15 @@ struct OnboardingView: View {
                                 }
                             }
                         }
-
-                    // Suggestions dropdown
-                    if !suggestions.isEmpty {
-                        VStack(spacing: 0) {
-                            ForEach(suggestions) { actor in
-                                Button {
-                                    handleInput = actor.handle
-                                    suggestions = []
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        AsyncImage(url: actor.avatar.flatMap { URL(string: $0) }) { image in
-                                            image.resizable().scaledToFill()
-                                        } placeholder: {
-                                            Circle().fill(.quaternary)
-                                        }
-                                        .frame(width: 32, height: 32)
-                                        .clipShape(Circle())
-
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            if let displayName = actor.displayName, !displayName.isEmpty {
-                                                Text(displayName)
-                                                    .font(.subheadline.bold())
-                                                    .foregroundStyle(.primary)
-                                            }
-                                            Text("@\(actor.handle)")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                }
-                                if actor.id != suggestions.last?.id {
-                                    Divider().padding(.leading, 54)
-                                }
+                        // Above the field, growing upward: below it, the
+                        // keyboard would cover the list.
+                        .overlay(alignment: .top) {
+                            if !suggestions.isEmpty {
+                                suggestionList
+                                    .alignmentGuide(.top) { $0[.bottom] + 4 }
                             }
                         }
-                        .background(.ultraThinMaterial)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .padding(.horizontal)
-                        .padding(.top, 4)
-                    }
+                        .zIndex(1)
 
                     if let errorMessage {
                         Text(errorMessage)
@@ -151,6 +117,51 @@ struct OnboardingView: View {
                 }
             }
         }
+    }
+
+    /// Matching accounts, as a card that sits above the field.
+    private var suggestionList: some View {
+        VStack(spacing: 0) {
+            // Best match last, nearest the field.
+            ForEach(suggestions.reversed()) { actor in
+                Button {
+                    handleInput = actor.handle
+                    suggestions = []
+                } label: {
+                    HStack(spacing: 10) {
+                        AsyncImage(url: actor.avatar.flatMap { URL(string: $0) }) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: {
+                            Circle().fill(.quaternary)
+                        }
+                        .frame(width: 32, height: 32)
+                        .clipShape(Circle())
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            if let displayName = actor.displayName, !displayName.isEmpty {
+                                Text(displayName)
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.primary)
+                            }
+                            Text("@\(actor.handle)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                }
+                if actor.id != suggestions.first?.id {
+                    Divider().padding(.leading, 54)
+                }
+            }
+        }
+        // Solid enough to read over the logo it covers.
+        .background(.regularMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
+        .padding(.horizontal)
     }
 
     private func searchActors(query: String) async {
