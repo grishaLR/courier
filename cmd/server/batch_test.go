@@ -60,6 +60,7 @@ func TestShortenNameKeepsEmojiWhole(t *testing.T) {
 		pad + "x👨‍👩‍👧 tail":                 pad + "x…",  // nor a family
 		pad + "x👋🏽 tail":                    pad + "x…",  // nor a skin tone
 		"Courier - Universal Notifications": "Courier - Universal Not…",
+		pad + "xकि tail":                    pad + "x…", // nor a Hindi vowel sign
 	} {
 		if got := shortenName(name, 24); got != want {
 			t.Errorf("shortenName(%q) = %q, want %q", name, got, want)

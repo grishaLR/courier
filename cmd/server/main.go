@@ -2674,7 +2674,8 @@ func shorten(s string, max int) string {
 }
 
 // shortenName is shorten for a display name: the cut steps back rather
-// than split an emoji made of several (a flag, a family, a skin tone).
+// than split an emoji made of several (a flag, a family, a skin tone),
+// or a letter from its accent or vowel sign.
 func shortenName(s string, max int) string {
 	r := []rune(s)
 	if len(r) <= max {
@@ -2698,7 +2699,7 @@ func shortenName(s string, max int) string {
 // joins reports whether r belongs to the character before it.
 func joins(r rune) bool {
 	return r == '\u200d' || (r >= 0xFE00 && r <= 0xFE0F) || (r >= 0x1F3FB && r <= 0x1F3FF) ||
-		(r >= 0xE0020 && r <= 0xE007F) || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r)
+		(r >= 0xE0020 && r <= 0xE007F) || unicode.In(r, unicode.Mn, unicode.Mc, unicode.Me)
 }
 
 func regional(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF }
