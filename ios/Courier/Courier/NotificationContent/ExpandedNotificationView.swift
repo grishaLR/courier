@@ -10,6 +10,10 @@ import SwiftUI
 struct ExpandedNotificationView: View {
     @ObservedObject var model: ExpandedModel
 
+    /// The most lines a post shows: past that, iOS has no room above the
+    /// long-press menu anyway.
+    static let mainLines = 14
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             // Who and where, as the banner had them: iOS hides the banner's
@@ -39,6 +43,7 @@ struct ExpandedNotificationView: View {
                     if !model.preview.isEmpty {
                         Text(model.preview)
                             .font(.subheadline)
+                            .lineLimit(ExpandedNotificationView.mainLines)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     // The picture needs no details: it came with the push.
@@ -118,6 +123,9 @@ struct SideView: View {
                 Text(text)
                     .font(quoted ? .footnote : .subheadline)
                     .foregroundStyle(quoted ? .secondary : .primary)
+                    // A long post ends in "…" rather than running past what
+                    // iOS shows; what it answered needs only a few lines.
+                    .lineLimit(quoted ? 4 : ExpandedNotificationView.mainLines)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let first = side.items.first {
@@ -153,16 +161,21 @@ struct LargeMedia: View {
 
     var body: some View {
         let ratio = item.aspectRatio?.value ?? 4.0 / 3.0
-        AsyncImage(url: URL(string: item.thumb ?? item.full ?? "")) { phase in
-            switch phase {
-            case .success(let image):
-                image.resizable().aspectRatio(contentMode: .fill)
-            default:
-                Rectangle().fill(.secondary.opacity(0.15))
+        // The box takes its shape from the post; the image fills it, cut
+        // to it. An image of another shape (or one with no ratio given)
+        // can't widen the view past the screen.
+        Color.clear
+        .aspectRatio(max(ratio, 0.75), contentMode: .fit)
+        .overlay {
+            AsyncImage(url: URL(string: item.thumb ?? item.full ?? "")) { phase in
+                switch phase {
+                case .success(let image):
+                    image.resizable().aspectRatio(contentMode: .fill)
+                default:
+                    Rectangle().fill(.secondary.opacity(0.15))
+                }
             }
         }
-        .aspectRatio(max(ratio, 0.75), contentMode: .fit)
-        .frame(maxWidth: .infinity, maxHeight: 360)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay {
             if item.isVideo {
@@ -182,6 +195,7 @@ struct LargeMedia: View {
                     .padding(8)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: 360)
         .accessibilityLabel(item.isVideo ? "Video" : (item.alt?.isEmpty == false ? item.alt! : "Image"))
     }
 }
