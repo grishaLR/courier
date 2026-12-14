@@ -243,6 +243,22 @@ func (h *Handlers) Register(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusCreated, map[string]string{"did": did, "status": "registered"})
 }
 
+// GET /preferences — the caller's saved notification types, so the apps
+// show (and save back) what's stored rather than the defaults.
+func (h *Handlers) GetPreferences(w http.ResponseWriter, r *http.Request) {
+	did := AuthedDID(r)
+	if did == "" {
+		httpError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	user, err := h.reg.GetUser(r.Context(), did)
+	if err != nil {
+		httpError(w, http.StatusNotFound, "not registered")
+		return
+	}
+	jsonResp(w, http.StatusOK, user.Preferences)
+}
+
 func (h *Handlers) UpdatePreferences(w http.ResponseWriter, r *http.Request) {
 	var prefs registry.Preferences
 	if err := decodeBody(r, &prefs); err != nil {

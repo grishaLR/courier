@@ -1731,15 +1731,7 @@ func main() {
 	}
 	connectH := handlers.NewConnectHandlers(oh, inboundStore, inboundH).
 		WithAppEnabler(func(ctx context.Context, did, app string) error {
-			prefs, err := reg.GetAppPreferences(ctx, did)
-			if err != nil {
-				return err
-			}
-			if prefs == nil {
-				prefs = map[string]bool{}
-			}
-			prefs[app] = true
-			return reg.SetAppPreferences(ctx, did, prefs)
+			return reg.SetAppPreferences(ctx, did, map[string]bool{app: true})
 		})
 
 	r := chi.NewRouter()
@@ -1844,6 +1836,7 @@ func main() {
 	r.Group(func(r chi.Router) {
 		r.Use(handlers.RequireAuth(oauthSessions))
 		r.Post("/register", h.Register)
+		r.Get("/preferences", h.GetPreferences)
 		r.Put("/preferences", h.UpdatePreferences)
 		r.Put("/device-token", h.UpdateDeviceToken)
 		r.Delete("/unregister", h.Unregister)

@@ -131,3 +131,36 @@ func TestRegisterWithoutPreferencesKeepsTheStoredOnes(t *testing.T) {
 		t.Fatalf("new account: %+v", u)
 	}
 }
+
+func TestSetAppPreferencesMerges(t *testing.T) {
+	r := testRegistry(t)
+	ctx := context.Background()
+	did := "did:plc:me"
+	if err := r.SetAppPreferences(ctx, did, map[string]bool{"app.bsky": true, "sh.tangled": false}); err != nil {
+		t.Fatal(err)
+	}
+	// A partial save (or an empty one, from an app that failed to load)
+	// keeps the rest.
+	if err := r.SetAppPreferences(ctx, did, map[string]bool{"social.grain": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetAppPreferences(ctx, did, map[string]bool{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.GetAppPreferences(ctx, did)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"app.bsky": true, "sh.tangled": false, "social.grain": true}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: got %v, want %v", k, got[k], v)
+		}
+	}
+	if ttl := r.rdb.TTL(ctx, appPrefsKey(did)).Val(); ttl <= 0 {
+		t.Errorf("no expiry kept: %v", ttl)
+	}
+}

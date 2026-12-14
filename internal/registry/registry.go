@@ -156,17 +156,42 @@ func (r *Registry) GetPreferredAppURL(ctx context.Context, did, collection strin
 	return ""
 }
 
+// mergeAppPrefsScript sets the given apps' switches in the stored map,
+// keeping the others, in one step (so two saves can't lose each other's).
+var mergeAppPrefsScript = redis.NewScript(`
+local cur = {}
+local raw = redis.call('GET', KEYS[1])
+if raw then cur = cjson.decode(raw) end
+for k, v in pairs(cjson.decode(ARGV[1])) do cur[k] = v end
+local out = cjson.encode(cur)
+redis.call('SET', KEYS[1], out, 'EX', ARGV[2])
+return out
+`)
+
 // SetAppPreferences stores which apps a user wants notifications from.
-// Keys are collection prefixes, values are booleans.
-func (r *Registry) SetAppPreferences(ctx context.Context, did string, prefs map[string]bool) error {
-	key := appPrefsKey(did)
-	data, _ := json.Marshal(prefs)
-	if err := r.rdb.Set(ctx, key, string(data), userPrefsTTL).Err(); err != nil {
+// Keys are collection prefixes, values are booleans. It merges: apps not
+// named keep their setting, so an app that sends a partial or empty map
+// (say, after failing to load the saved one) can't wipe the rest.
+func (r *Registry) SetAppPreferences(ctx context.Context, did string, changes map[string]bool) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	data, _ := json.Marshal(changes)
+	out, err := mergeAppPrefsScript.Run(ctx, r.rdb, []string{appPrefsKey(did)},
+		string(data), int(userPrefsTTL/time.Second)).Text()
+	if err != nil {
+		return err
+	}
+	var prefs map[string]bool
+	if err := json.Unmarshal([]byte(out), &prefs); err != nil {
 		return err
 	}
 	// Who switched on each app that's off until they do.
 	for _, app := range CatalogAll() {
 		if !app.DefaultOff {
+			continue
+		}
+		if _, named := changes[app.CollectionPrefix]; !named {
 			continue
 		}
 		var err error

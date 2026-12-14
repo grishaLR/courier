@@ -249,6 +249,13 @@ interface CourierApi {
         @Body prefs: Map<String, Boolean>
     ): StatusResponse
 
+    /** Adds an app to "Apps You're On" and switches it on. */
+    @POST("catalog/user/pin")
+    suspend fun pinApp(
+        @Header("Authorization") bearer: String,
+        @Body body: Map<String, String>
+    ): StatusResponse
+
     // App registry
     @POST("apps/suggest")
     suspend fun suggestApp(@Body request: SuggestAppRequest): StatusResponse
