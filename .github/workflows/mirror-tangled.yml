@@ -18,12 +18,17 @@ permissions:
   contents: read
 
 # One mirror push at a time; a newer one makes an older one pointless.
+# Dependabot's runs (skipped below) get a group of their own, so they
+# can't cancel a real one.
 concurrency:
-  group: mirror-tangled
+  group: ${{ github.actor == 'dependabot[bot]' && format('mirror-skipped-{0}', github.run_id) || 'mirror-tangled' }}
   cancel-in-progress: true
 
 jobs:
   mirror:
+    # Dependabot's runs get no secrets, so they can't push; its branches
+    # reach Tangled with the next run (each run mirrors everything).
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Push to Tangled
