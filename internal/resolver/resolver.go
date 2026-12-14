@@ -366,8 +366,6 @@ func (r *Resolver) tangledRepo(ctx context.Context, repoDID string) (owner, name
 	return owner, name
 }
 
-// resolveTangledStar is the starred repo's page: named by its own DID
-// (subject.identity, subject.did) or, in older stars, its record's at-uri.
 // resolveZeens opens a Zeens record: a post at its page, an event (or an
 // RSVP or comment on one) at the event's, a discussion in Groups. Likes on
 // Zeens posts are Bluesky likes; they open here through their subject.
@@ -396,6 +394,8 @@ func (r *Resolver) resolveZeens(ctx context.Context, parsed *ATURI, handle strin
 	return fmt.Sprintf("https://zeens.app/profile/%s", handle)
 }
 
+// resolveTangledStar is the starred repo's page: named by its own DID
+// (subject.identity, subject.did) or, in older stars, its record's at-uri.
 func (r *Resolver) resolveTangledStar(ctx context.Context, parsed *ATURI) string {
 	rec := r.fetchRecord(ctx, parsed)
 	if rec == nil {
