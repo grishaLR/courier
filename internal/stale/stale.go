@@ -143,9 +143,12 @@ func entryKey(did, device, action string) string { return did + "|" + device + "
 
 // Report is what one run found.
 type Report struct {
-	At      int64   `json:"at"`
-	DryRun  bool    `json:"dryRun"`
-	Checked int     `json:"checked"` // check pushes that reached a push service for a phone (not FCM dry runs)
+	At      int64 `json:"at"`
+	DryRun  bool  `json:"dryRun"`
+	Checked int   `json:"checked"` // check pushes that reached a push service for a phone (not FCM dry runs)
+	// Users is how many accounts there are after this run: those it
+	// deleted aren't counted.
+	Users   int     `json:"users"`
 	Entries []Entry `json:"entries"`
 }
 
@@ -286,6 +289,11 @@ func (s *Sweeper) run(ctx context.Context) (*Report, error) {
 		}
 	}
 	sort.SliceStable(rep.Entries, func(i, j int) bool { return rep.Entries[i].On < rep.Entries[j].On })
+	rep.Users = len(dids)
+	if s.Enabled {
+		_, deleted := rep.Due()
+		rep.Users -= deleted
+	}
 	s.store(ctx, rep)
 	return rep, nil
 }
@@ -470,9 +478,10 @@ func (s *Sweeper) store(ctx context.Context, rep *Report) {
 	summary := Summary(rep)
 	log.Printf("sweep: %s", summary)
 
-	// What it lists, not when it ran: the same list again says nothing new.
+	// What it lists (and how many users), not when it ran: the same again
+	// says nothing new.
 	var b strings.Builder
-	fmt.Fprintf(&b, "%v|", rep.DryRun)
+	fmt.Fprintf(&b, "%v|%d|", rep.DryRun, rep.Users)
 	for _, e := range rep.Entries {
 		fmt.Fprintf(&b, "%s/%s/%s/%v/%v;", e.DID, e.Device, e.Action, e.On <= rep.At, e.Pending)
 	}
@@ -480,7 +489,7 @@ func (s *Sweeper) store(ctx context.Context, rep *Report) {
 	sig := hex.EncodeToString(sum[:8])
 	old, _ := s.RDB.GetSet(ctx, sigKey, sig).Result()
 	acted := s.Enabled && devices+accounts > 0
-	if s.Notify != nil && (acted || (sig != old && len(rep.Entries) > 0)) {
+	if s.Notify != nil && (acted || sig != old) {
 		n := Notice{Summary: summary, Sig: sig, Pending: rep.Pending()}
 		for _, e := range rep.Entries {
 			if e.On <= rep.At {
@@ -529,6 +538,9 @@ func Summary(rep *Report) string {
 	}
 	if rep.Checked > 0 {
 		s += fmt.Sprintf("; %d check push(es)", rep.Checked)
+	}
+	if rep.Users > 0 {
+		s += fmt.Sprintf("; %d user(s) in all", rep.Users)
 	}
 	if rep.DryRun {
 		return "Dry run: " + s
