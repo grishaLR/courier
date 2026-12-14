@@ -195,7 +195,7 @@ struct LargeMedia: View {
                     .padding(8)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: 360)
+        .frame(maxWidth: .infinity, maxHeight: 360, alignment: .leading) // in line with the text
         .accessibilityLabel(item.isVideo ? "Video" : (item.alt?.isEmpty == false ? item.alt! : "Image"))
     }
 }
