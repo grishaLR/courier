@@ -125,7 +125,7 @@ func TestDryRunChangesNothing(t *testing.T) {
 	if len(f.devices("did:a")) != 1 || len(f.deleted) != 0 {
 		t.Fatal("a dry run changed something")
 	}
-	if len(f.notified) != 1 || f.notified[0] != "Dry run: would sign out 1 device(s), delete 1 account(s)" {
+	if len(f.notified) != 1 || f.notified[0] != "Dry run: would sign out 1 device(s), delete 1 account(s); 1 user(s) in all" {
 		t.Fatalf("notified: %q", f.notified)
 	}
 	// The same list again: no second push.
@@ -229,7 +229,7 @@ func TestEnabledActs(t *testing.T) {
 	if _, err := f.reg.GetUser(context.Background(), "did:c"); err != nil {
 		t.Fatal("did:c deleted while signed in on the web")
 	}
-	if len(f.notified) != 1 || f.notified[0] != "Signed out 4 device(s), deleted 1 account(s)" {
+	if len(f.notified) != 1 || f.notified[0] != "Signed out 4 device(s), deleted 1 account(s); 2 user(s) in all" {
 		t.Fatalf("notified: %q", f.notified)
 	}
 	ended := map[string]bool{}
@@ -252,7 +252,7 @@ func TestNotificationsOffIsScheduled(t *testing.T) {
 	if want := ago(3*day) + int64(NotifOffAfter/time.Second); rep.Entries[0].On != want {
 		t.Fatalf("on %d, want %d", rep.Entries[0].On, want)
 	}
-	if Summary(rep) != "Dry run: would sign out 0 device(s), delete 0 account(s); 2 more scheduled" {
+	if Summary(rep) != "Dry run: would sign out 0 device(s), delete 0 account(s); 2 more scheduled; 1 user(s) in all" {
 		t.Fatalf("summary: %q", Summary(rep))
 	}
 }
@@ -356,7 +356,7 @@ func TestApproveWaits(t *testing.T) {
 	if len(f.notices) != 1 || f.notices[0].Pending != 2 || f.notices[0].Sig == "" || len(f.notices[0].Lines) != 2 {
 		t.Fatalf("notices: %+v", f.notices)
 	}
-	if want := "Signed out 0 device(s), deleted 0 account(s); 2 waiting for your approval"; f.notified[0] != want {
+	if want := "Signed out 0 device(s), deleted 0 account(s); 2 waiting for your approval; 2 user(s) in all"; f.notified[0] != want {
 		t.Fatalf("summary %q", f.notified[0])
 	}
 	if f.notices[0].Lines[1] != "delete a.test: no device left, no one signed in" {
@@ -481,5 +481,25 @@ func TestLockIsOwned(t *testing.T) {
 	unlock()
 	if n, _ := f.rdb.Exists(ctx, lockKey).Result(); n != 0 {
 		t.Fatal("own lock kept")
+	}
+}
+
+// The report counts every account, and a new one is news: the admins hear
+// of it even when there's nothing to sign out.
+func TestUserCountIsReported(t *testing.T) {
+	f := setup(t)
+	f.account("did:a", "a.test", registry.Device{ID: "fine", Token: "f-tok", Platform: "ios", PushedAt: ago(time.Hour)})
+	if rep := f.run(); rep.Users != 1 {
+		t.Fatalf("users: %d", rep.Users)
+	}
+	f.account("did:b", "b.test", registry.Device{ID: "fine", Token: "g-tok", Platform: "ios", PushedAt: ago(time.Hour)})
+	f.run()
+	f.run() // the same again: nothing new to say
+	want := []string{
+		"Dry run: would sign out 0 device(s), delete 0 account(s); 1 user(s) in all",
+		"Dry run: would sign out 0 device(s), delete 0 account(s); 2 user(s) in all",
+	}
+	if strings.Join(f.notified, "|") != strings.Join(want, "|") {
+		t.Fatalf("notified: %q", f.notified)
 	}
 }
