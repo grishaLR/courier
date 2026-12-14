@@ -162,6 +162,8 @@ var mergeAppPrefsScript = redis.NewScript(`
 local cur = {}
 local raw = redis.call('GET', KEYS[1])
 if raw then cur = cjson.decode(raw) end
+-- An old save could store null (a nil map): start afresh.
+if type(cur) ~= 'table' then cur = {} end
 for k, v in pairs(cjson.decode(ARGV[1])) do cur[k] = v end
 local out = cjson.encode(cur)
 redis.call('SET', KEYS[1], out, 'EX', ARGV[2])

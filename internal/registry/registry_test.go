@@ -164,3 +164,17 @@ func TestSetAppPreferencesMerges(t *testing.T) {
 		t.Errorf("no expiry kept: %v", ttl)
 	}
 }
+
+func TestSetAppPreferencesOverStoredNull(t *testing.T) {
+	r := testRegistry(t)
+	ctx := context.Background()
+	did := "did:plc:me"
+	// What the old whole-map save stored for a null body.
+	r.rdb.Set(ctx, appPrefsKey(did), "null", 0)
+	if err := r.SetAppPreferences(ctx, did, map[string]bool{"app.bsky": false}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.GetAppPreferences(ctx, did); len(got) != 1 || got["app.bsky"] {
+		t.Errorf("got %v", got)
+	}
+}
