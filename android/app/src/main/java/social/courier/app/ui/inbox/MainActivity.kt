@@ -1301,6 +1301,9 @@ class MainActivity : ComponentActivity() {
         var open by remember { mutableStateOf<PrefSection?>(null) }
         // Bumped on every app change; saving waits for a pause.
         var appEdits by remember { mutableStateOf(0) }
+        // Only the apps changed here are sent (the server keeps the rest),
+        // so a list that failed to load can't overwrite what's saved.
+        var appChanges by remember { mutableStateOf(mapOf<String, Boolean>()) }
         val follows by ThreadFollows.follows.collectAsState()
         val maxFollows by ThreadFollows.max.collectAsState()
         var devices by remember { mutableStateOf(listOf<DeviceInfo>()) }
@@ -1318,6 +1321,9 @@ class MainActivity : ComponentActivity() {
                 yourApps = response.yourApps
                 discoverApps = response.discoverApps ?: emptyList()
                 val prefs = runCatching { ApiClient.api.getAppPrefs(bearer) }
+                    .onFailure {
+                        Toast.makeText(this@MainActivity, "Couldn't load your app settings.", Toast.LENGTH_SHORT).show()
+                    }
                     .getOrDefault(emptyMap()).toMutableMap()
                 for (group in discoverApps) {
                     for (app in group.apps) {
@@ -1346,7 +1352,12 @@ class MainActivity : ComponentActivity() {
             if (appEdits == 0) return@LaunchedEffect
             kotlinx.coroutines.delay(600)
             val token = authManager.sessionToken ?: return@LaunchedEffect
-            runCatching { ApiClient.api.setAppPrefs("Bearer $token", appPrefs) }.onFailure {
+            val sending = appChanges
+            if (sending.isEmpty()) return@LaunchedEffect
+            runCatching { ApiClient.api.setAppPrefs("Bearer $token", sending) }.onSuccess {
+                // Keep anything changed while this was on its way.
+                appChanges = appChanges.filter { (k, v) -> sending[k] != v }
+            }.onFailure {
                 Toast.makeText(this@MainActivity, "Couldn't save. Check your connection.", Toast.LENGTH_SHORT).show()
             }
         }
@@ -1602,6 +1613,7 @@ class MainActivity : ComponentActivity() {
                                         isEnabled = appPrefs[app.collectionPrefix] ?: true,
                                         onToggle = {
                                             appPrefs = appPrefs + (app.collectionPrefix to it)
+                                            appChanges = appChanges + (app.collectionPrefix to it)
                                             appEdits++
                                         },
                                         onTap = { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(app.appUrl))) },
@@ -1630,7 +1642,17 @@ class MainActivity : ComponentActivity() {
                                         app = app,
                                         onAdd = {
                                             appPrefs = appPrefs + (app.collectionPrefix to true)
-                                            appEdits++
+                                            // Pinned, it stays in "Apps You're On" (the server
+                                            // lists only apps you have records in, and pins);
+                                            // pinning also switches it on.
+                                            scope.launch {
+                                                val token = authManager.sessionToken ?: return@launch
+                                                runCatching {
+                                                    ApiClient.api.pinApp("Bearer $token", mapOf("collectionPrefix" to app.collectionPrefix))
+                                                }.onFailure {
+                                                    Toast.makeText(this@MainActivity, "Couldn't add ${app.appName}. Check your connection.", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
                                             val existingIdx = yourApps.indexOfFirst { it.category == app.category }
                                             yourApps = if (existingIdx >= 0) {
                                                 yourApps.toMutableList().apply {

@@ -62,6 +62,11 @@ struct PreferencesView: View {
     @State private var discoverApps: [AppGroup] = []
     @State private var appPrefs: [String: Bool] = [:]
     @State private var typePrefs = Preferences.default
+    /// What loaded from the server. Nothing is saved before its load
+    /// worked: saving the defaults shown meanwhile would overwrite what
+    /// the person chose.
+    @State private var typePrefsLoaded = false
+    @State private var appPrefsLoaded = false
     @State private var openSection: PrefSection?
     @State private var userAppPrefixes: Set<String> = []
     @State private var preferredApps: [String: String] = [:] // prefix → appURL
@@ -118,13 +123,22 @@ struct PreferencesView: View {
                         Section {
                             sectionHeader(.notificationTypes, title: "Notification Types", icon: "bell.badge.fill", tint: .pink)
                             if openSection == .notificationTypes {
-                                Toggle("Likes", isOn: $typePrefs.likes)
-                                Toggle("Replies", isOn: $typePrefs.replies)
-                                Toggle("Reposts", isOn: $typePrefs.reposts)
-                                Toggle("Follows", isOn: $typePrefs.follows)
-                                Toggle("Mentions", isOn: $typePrefs.mentions)
-                                Toggle("Quotes", isOn: $typePrefs.quotes)
-                                Toggle("Other", isOn: $typePrefs.generic)
+                                // Not until they've loaded: a change then couldn't be saved.
+                                Group {
+                                    Toggle("Likes", isOn: $typePrefs.likes)
+                                    Toggle("Replies", isOn: $typePrefs.replies)
+                                    Toggle("Reposts", isOn: $typePrefs.reposts)
+                                    Toggle("Follows", isOn: $typePrefs.follows)
+                                    Toggle("Mentions", isOn: $typePrefs.mentions)
+                                    Toggle("Quotes", isOn: $typePrefs.quotes)
+                                    Toggle("Other", isOn: $typePrefs.generic)
+                                }
+                                .disabled(!typePrefsLoaded)
+                                if !typePrefsLoaded {
+                                    Text("Couldn't load your settings. Close Preferences and try again.")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                         .tint(Color.accentColor)
@@ -918,6 +932,11 @@ struct PreferencesView: View {
     private func loadData() async {
         guard let did = authManager.did else { return }
         isLoading = true
+        // The notification types as saved (not the defaults).
+        if let saved: Preferences = try? await APIClient.shared.get("/preferences") {
+            typePrefs = saved
+            typePrefsLoaded = true
+        }
         do {
             let response: UserAppsResponse = try await APIClient.shared.get("/catalog/user?actor=\(did)")
             yourApps = response.yourApps
@@ -928,6 +947,7 @@ struct PreferencesView: View {
 
             let prefs: [String: Bool] = try await APIClient.shared.get("/catalog/user/prefs?did=\(did)")
             appPrefs = prefs
+            appPrefsLoaded = true
 
             preferredApps = try await APIClient.shared.getPreferredApps(did: did)
 
@@ -959,9 +979,12 @@ struct PreferencesView: View {
         saved = false
         do {
             // Save type preferences
-            try await APIClient.shared.updatePreferences(did: did, preferences: typePrefs)
+            if typePrefsLoaded {
+                try await APIClient.shared.updatePreferences(did: did, preferences: typePrefs)
+            }
 
             // Save app preferences
+            guard appPrefsLoaded else { isSaving = false; return }
             var req = try await APIClient.shared.makeRequest("/catalog/user/prefs", method: "PUT")
             req.addValue(did, forHTTPHeaderField: "X-DID")
             req.httpBody = try JSONEncoder().encode(appPrefs)

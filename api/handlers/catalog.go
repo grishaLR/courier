@@ -294,13 +294,7 @@ func (h *CatalogHandlers) PinApp(w http.ResponseWriter, r *http.Request) {
 	}
 	h.reg.InvalidateUserCatalog(r.Context(), did)
 	// also enable notifications for this app
-	if prefs, err := h.reg.GetAppPreferences(r.Context(), did); err == nil {
-		if prefs == nil {
-			prefs = make(map[string]bool)
-		}
-		prefs[body.CollectionPrefix] = true
-		h.reg.SetAppPreferences(r.Context(), did, prefs)
-	}
+	h.reg.SetAppPreferences(r.Context(), did, map[string]bool{body.CollectionPrefix: true})
 	jsonResp(w, http.StatusOK, map[string]string{"status": "pinned"})
 }
 
