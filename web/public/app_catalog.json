@@ -770,12 +770,30 @@
     }
   },
   {
-    "collectionPrefix": "at.photosky",
-    "appName": "PhotoSky \u2014 Photography Community",
-    "appUrl": "https://photosky.at",
-    "category": "Other",
-    "description": "A minimalist photo-sharing community built on ATProtocol.",
-    "faviconUrl": ""
+    "collectionPrefix": "app.zeens",
+    "extraPrefixes": [
+      "app.photosky"
+    ],
+    "appName": "Zeens",
+    "appUrl": "https://zeens.app",
+    "category": "Photos",
+    "description": "Ad-free photo sharing for photographers, on the AT Protocol.",
+    "faviconUrl": "https://zeens.app/zeens/apple-touch-icon.png",
+    "spacedustSources": [
+      "app.zeens.post:reply.parent.uri",
+      "app.zeens.post:facets.features.did",
+      "app.zeens.discussionReply:parent.uri",
+      "app.zeens.discussionLike:subject.uri",
+      "app.zeens.eventComment:event",
+      "app.zeens.rsvp:subject.uri"
+    ],
+    "kinds": {
+      "app.zeens.post:reply.parent.uri": "reply",
+      "app.zeens.post:facets.features.did": "mention",
+      "app.zeens.discussionReply:parent.uri": "reply",
+      "app.zeens.eventComment:event": "comment",
+      "app.zeens.rsvp:subject.uri": "rsvp"
+    }
   },
   {
     "collectionPrefix": "app.pinksky",

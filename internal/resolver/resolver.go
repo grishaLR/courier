@@ -293,6 +293,11 @@ func (r *Resolver) ResolveDeepLink(ctx context.Context, atURI string) string {
 	case strings.HasPrefix(parsed.Collection, "fm.teal"):
 		return fmt.Sprintf("https://teal.fm/%s", handle)
 
+	// Zeens (formerly PhotoSky, whose app.photosky records it still reads).
+	case strings.HasPrefix(parsed.Collection, "app.zeens."),
+		strings.HasPrefix(parsed.Collection, "app.photosky."):
+		return r.resolveZeens(ctx, parsed, handle)
+
 	case strings.HasPrefix(parsed.Collection, "social.grain.photo"):
 		return fmt.Sprintf("https://grain.social/profile/%s/photo/%s", parsed.DID, parsed.RKey)
 
@@ -359,6 +364,34 @@ func (r *Resolver) tangledRepo(ctx context.Context, repoDID string) (owner, name
 		owner = ownerDID
 	}
 	return owner, name
+}
+
+// resolveZeens opens a Zeens record: a post at its page, an event (or an
+// RSVP or comment on one) at the event's, a discussion in Groups. Likes on
+// Zeens posts are Bluesky likes; they open here through their subject.
+func (r *Resolver) resolveZeens(ctx context.Context, parsed *ATURI, handle string) string {
+	name := parsed.Collection[strings.LastIndex(parsed.Collection, ".")+1:]
+	switch name {
+	case "post":
+		return fmt.Sprintf("https://zeens.app/profile/%s/post/%s", handle, parsed.RKey)
+	case "event":
+		return fmt.Sprintf("https://zeens.app/events/%s/%s", handle, parsed.RKey)
+	case "rsvp", "eventComment":
+		if record := r.fetchRecord(ctx, parsed); record != nil {
+			event := extractJSONString(record, "subject", "uri")
+			if event == "" {
+				event = extractJSONString(record, "event")
+			}
+			if e, err := ParseATURI(event); err == nil && strings.HasSuffix(e.Collection, ".event") {
+				return r.ResolveDeepLink(ctx, event)
+			}
+		}
+		return "https://zeens.app/events"
+	}
+	if strings.HasPrefix(name, "discussion") {
+		return "https://zeens.app/groups"
+	}
+	return fmt.Sprintf("https://zeens.app/profile/%s", handle)
 }
 
 // resolveTangledStar is the starred repo's page: named by its own DID
