@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -9,29 +10,53 @@ import UserNotificationsUI
 final class NotificationViewController: UIViewController, UNNotificationContentExtension {
     private let model = ExpandedModel()
     private var host: UIHostingController<ExpandedNotificationView>?
+    private var hostHeight: NSLayoutConstraint?
+    private var changes: AnyCancellable?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         let host = UIHostingController(rootView: ExpandedNotificationView(model: model))
-        host.sizingOptions = .preferredContentSize
         host.view.backgroundColor = .clear
         host.view.translatesAutoresizingMaskIntoConstraints = false
         addChild(host)
         view.addSubview(host.view)
+        // Pinned to the top, at its own height: when iOS allows less room
+        // than it needs, the bottom is cut, never the header.
+        view.clipsToBounds = true
+        let height = host.view.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             host.view.topAnchor.constraint(equalTo: view.topAnchor),
-            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            height,
         ])
         host.didMove(toParent: self)
         self.host = host
+        hostHeight = height
+        // The view grows as the details arrive: measure once SwiftUI has
+        // the change (objectWillChange fires before it).
+        changes = model.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.resize() }
+        }
     }
 
-    // The view grows as the details arrive.
-    override func preferredContentSizeDidChange(forChildContentContainer container: UIContentContainer) {
-        super.preferredContentSizeDidChange(forChildContentContainer: container)
-        preferredContentSize = CGSize(width: view.bounds.width, height: container.preferredContentSize.height)
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        resize()
+    }
+
+    /// Measures the content at the view's real width. SwiftUI's own ideal
+    /// size assumes unlimited width (each paragraph one line), which came
+    /// out too short and cut wrapped text at both ends.
+    private func resize() {
+        guard let host, let hostHeight else { return }
+        let width = view.bounds.width
+        guard width > 0 else { return }
+        let fit = host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
+        let height = ceil(fit.height)
+        if hostHeight.constant != height { hostHeight.constant = height }
+        let size = CGSize(width: width, height: height)
+        if preferredContentSize != size { preferredContentSize = size }
     }
 
     func didReceive(_ notification: UNNotification) {
