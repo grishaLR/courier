@@ -248,25 +248,43 @@ func (r *Registry) IsAppEnabled(ctx context.Context, did, collection string) boo
 // enabledIn says whether the saved settings let collection's notifications
 // through.
 func enabledIn(prefs map[string]bool, collection string) bool {
-	// A setting saved for an app since taken out of the catalog still
-	// counts: the longest saved prefix the collection falls under, when
-	// it's longer than the catalog app's (a sub-app now listed under its
-	// parent keeps its own switch). A shorter one doesn't: switching off
-	// an app outside the catalog (community.lexicon) mustn't silence a
-	// catalog app under it (community.lexicon.calendar).
+	return enabledWith(prefs, collection, CatalogByCollection())
+}
+
+// enabledWith is enabledIn with the catalog's lookup given, for callers
+// asking about many collections at once.
+func enabledWith(prefs map[string]bool, collection string, catalog map[string]CatalogApp) bool {
+	// The longest saved prefix the collection falls under. One longer
+	// than the catalog app's wins: a setting saved for an app since taken
+	// out of the catalog, or a sub-app now listed under its parent. One
+	// shorter counts when it's a catalog app's own (switching Weaver,
+	// sh.weaver, off silences sh.weaver.alpha too), not when it's the
+	// switch of an app outside the catalog: switching off com.example
+	// mustn't silence a catalog app under it (com.example.app).
 	saved := ""
 	for prefix := range prefs {
 		if under(collection, prefix) && len(prefix) > len(saved) {
 			saved = prefix
 		}
 	}
-	app := MatchApp(collection, CatalogByCollection())
+	app := MatchApp(collection, catalog)
 	if app != nil {
 		if len(saved) > len(app.CollectionPrefix) {
 			return prefs[saved]
 		}
 		if enabled, ok := prefs[app.CollectionPrefix]; ok {
 			return enabled
+		}
+		// The closest shorter saved prefix that's a catalog app's.
+		parent := ""
+		for prefix := range prefs {
+			if _, listed := catalog[prefix]; listed && len(prefix) > len(parent) &&
+				len(prefix) < len(app.CollectionPrefix) && under(collection, prefix) {
+				parent = prefix
+			}
+		}
+		if parent != "" {
+			return prefs[parent]
 		}
 		return !app.DefaultOff
 	}

@@ -2,7 +2,9 @@ package registry
 
 import (
 	"context"
+	"fmt"
 	"testing"
+	"time"
 )
 
 func otherAppsCatalog(t *testing.T) {
@@ -10,6 +12,8 @@ func otherAppsCatalog(t *testing.T) {
 		{CollectionPrefix: "community.lexicon.calendar", AppName: "Atmo"},
 		{CollectionPrefix: "social.grain", AppName: "Grain"},
 		{CollectionPrefix: "app.status", AppName: "Status", DefaultOff: true},
+		{CollectionPrefix: "sh.weaver", AppName: "Weaver"},
+		{CollectionPrefix: "sh.weaver.alpha", AppName: "Weaver"},
 	})
 	t.Cleanup(func() { SetCatalog(nil) })
 }
@@ -49,6 +53,8 @@ func TestOtherAppsSwitch(t *testing.T) {
 		{"namespace off, catalog app under it", map[string]bool{"community.lexicon": false}, "community.lexicon.calendar.rsvp", true},
 		{"namespace off, the rest of it", map[string]bool{"community.lexicon": false}, "community.lexicon.other.like", false},
 		{"old setting longer than the catalog app", map[string]bool{"social.grain.photo": false}, "social.grain.photo.like", false},
+		{"catalog parent off, a catalog app under it", map[string]bool{"sh.weaver": false}, "sh.weaver.alpha.like", false},
+		{"catalog parent off, its own app back on", map[string]bool{"sh.weaver": false, "sh.weaver.alpha": true}, "sh.weaver.alpha.like", true},
 	}
 	for _, c := range cases {
 		if got := enabledIn(c.prefs, c.collection); got != c.want {
@@ -85,5 +91,39 @@ func TestOtherAppsAreListed(t *testing.T) {
 	}
 	if got["com.example"] || !got["org.other"] {
 		t.Fatalf("switches: %v", got)
+	}
+}
+
+// Newest first, at most maxOtherApps, and an app since added to the
+// catalog drops out (its switch is in the catalog's list).
+func TestOtherAppsOrderAndLimit(t *testing.T) {
+	otherAppsCatalog(t)
+	r := testRegistry(t)
+	ctx := context.Background()
+	did := "did:plc:me"
+	clock := time.Unix(1_700_000_000, 0)
+	otherAppsNow = func() time.Time { return clock }
+	t.Cleanup(func() { otherAppsNow = time.Now })
+	for i := 0; i < maxOtherApps+5; i++ {
+		clock = clock.Add(time.Minute)
+		r.NoteOtherApp(ctx, did, fmt.Sprintf("org.app%02d.like", i))
+	}
+	apps, _, err := r.OtherApps(ctx, did)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(apps) != maxOtherApps {
+		t.Fatalf("%d apps kept", len(apps))
+	}
+	if apps[0].Namespace != fmt.Sprintf("org.app%02d", maxOtherApps+4) || apps[len(apps)-1].Namespace != "org.app05" {
+		t.Fatalf("order: first %s, last %s", apps[0].Namespace, apps[len(apps)-1].Namespace)
+	}
+
+	SetCatalog(append(CatalogAll(), CatalogApp{CollectionPrefix: "org.app10", AppName: "Now listed"}))
+	apps, _, _ = r.OtherApps(ctx, did)
+	for _, a := range apps {
+		if a.Namespace == "org.app10" {
+			t.Fatal("an app added to the catalog is still listed")
+		}
 	}
 }
