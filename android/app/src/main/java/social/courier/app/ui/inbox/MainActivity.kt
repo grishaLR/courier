@@ -1456,17 +1456,24 @@ class MainActivity : ComponentActivity() {
                             toggle(PrefSection.Bluesky)
                         }
                         if (open == PrefSection.Bluesky) {
-                            BLUESKY_KINDS.forEach { (key, title) ->
+                            // The kinds the server gives: likes and reposts of
+                            // your reposts only once Bluesky is connected.
+                            BLUESKY_KINDS.filter { it.first in prefs }.forEach { (key, title) ->
                                 BlueskyKindRow(title, prefs[key] ?: "all") { level ->
-                                    val before = prefs[key]
-                                    blueskyPrefs = prefs + (key to level)
+                                    val before = blueskyPrefs?.get(key)
+                                    blueskyPrefs = blueskyPrefs.orEmpty() + (key to level)
                                     scope.launch {
                                         val token = authManager.sessionToken ?: return@launch
                                         runCatching { ApiClient.api.setBlueskyPrefs("Bearer $token", mapOf(key to level)) }
                                             .onFailure {
-                                                // Not saved: show what is.
+                                                // Not saved: show what is, unless a
+                                                // later change replaced it.
                                                 blueskyPrefs = blueskyPrefs?.let { cur ->
-                                                    if (before == null) cur - key else cur + (key to before)
+                                                    when {
+                                                        cur[key] != level -> cur
+                                                        before == null -> cur - key
+                                                        else -> cur + (key to before)
+                                                    }
                                                 }
                                                 Toast.makeText(this@MainActivity, "Couldn't save. Check your connection.", Toast.LENGTH_SHORT).show()
                                             }

@@ -2,6 +2,8 @@ package registry
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 )
 
@@ -42,8 +44,34 @@ func TestBlueskyPrefs(t *testing.T) {
 	}
 
 	for _, bad := range []map[string]string{{"like": "sometimes"}, {"dm": BlueskyOff}} {
-		if err := r.SetBlueskyPrefs(ctx, did, bad, global); err == nil {
-			t.Errorf("%v saved", bad)
+		if err := r.SetBlueskyPrefs(ctx, did, bad, global); !errors.Is(err, ErrBadBlueskyPref) {
+			t.Errorf("%v: %v", bad, err)
+		}
+	}
+}
+
+// Two first saves at once (two menus changed quickly) keep both changes:
+// neither's defaults overwrite the other's.
+func TestBlueskyFirstSavesAtOnce(t *testing.T) {
+	r := testRegistry(t)
+	ctx := context.Background()
+	global := DefaultPreferences()
+	for i := 0; i < 20; i++ {
+		did := "did:plc:race" + string(rune('a'+i))
+		var wg sync.WaitGroup
+		for _, kind := range []string{"reply", "quote"} {
+			wg.Add(1)
+			go func(kind string) {
+				defer wg.Done()
+				if err := r.SetBlueskyPrefs(ctx, did, map[string]string{kind: BlueskyOff}, global); err != nil {
+					t.Error(err)
+				}
+			}(kind)
+		}
+		wg.Wait()
+		got, _ := r.BlueskyPrefs(ctx, did, global)
+		if got["reply"] != BlueskyOff || got["quote"] != BlueskyOff || got["like"] != BlueskyEveryone {
+			t.Fatalf("%s: %v", did, got)
 		}
 	}
 }

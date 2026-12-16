@@ -594,7 +594,9 @@ struct PreferencesView: View {
         Section {
             sectionHeader(.bluesky, title: "Bluesky", icon: "bubble.left.fill", tint: .blue)
             if openSection == .bluesky {
-                ForEach(Self.blueskyKinds, id: \.key) { kind in
+                // The kinds the server gives: likes and reposts of your
+                // reposts only once Bluesky is connected.
+                ForEach(Self.blueskyKinds.filter { prefs[$0.key] != nil }, id: \.key) { kind in
                     Picker(kind.title, selection: Binding(
                         get: { prefs[kind.key] ?? "all" },
                         set: { level in setBluesky(kind.key, to: level) }
@@ -622,7 +624,10 @@ struct PreferencesView: View {
             do {
                 try await APIClient.shared.setBlueskyPreference(kind, to: level)
             } catch {
-                blueskyPrefs?[kind] = before // not saved: show what is
+                // Not saved: show what is, unless a later change replaced it.
+                if blueskyPrefs?[kind] == level {
+                    blueskyPrefs?[kind] = before
+                }
             }
         }
     }

@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -62,34 +63,44 @@ func (r *Registry) BlueskyPrefs(ctx context.Context, did string, global Preferen
 	return out, nil
 }
 
+// ErrBadBlueskyPref is a setting that isn't one: an unknown kind, or a
+// value other than everyone, follows or off.
+var ErrBadBlueskyPref = errors.New("bad Bluesky setting")
+
+// setBlueskyPrefsScript merges the changes into the saved settings in one
+// step. With none saved yet it starts from the defaults (ARGV[2]: every
+// kind as it was shown), so the switches no longer move any of them; two
+// first saves at once can't lose each other's change.
+var setBlueskyPrefsScript = redis.NewScript(`
+local cur = nil
+local raw = redis.call('GET', KEYS[1])
+if raw then cur = cjson.decode(raw) end
+if type(cur) ~= 'table' then cur = cjson.decode(ARGV[2]) end
+for k, v in pairs(cjson.decode(ARGV[1])) do cur[k] = v end
+redis.call('SET', KEYS[1], cjson.encode(cur), 'EX', ARGV[3])
+return 1
+`)
+
 // SetBlueskyPrefs saves the kinds given, keeping the rest. The first save
 // stores every kind (the others as they were shown, from global), so from
 // then on the notification types' switches no longer move Bluesky's.
 func (r *Registry) SetBlueskyPrefs(ctx context.Context, did string, changes map[string]string, global Preferences) error {
 	for k, v := range changes {
 		if !isBlueskyKind(k) || !validBlueskyLevel(v) {
-			return fmt.Errorf("bad setting %q: %q", k, v)
+			return fmt.Errorf("%w: %q: %q", ErrBadBlueskyPref, k, v)
 		}
 	}
 	if len(changes) == 0 {
 		return nil
 	}
-	all := map[string]string{}
-	if n, err := r.rdb.Exists(ctx, bskyPrefsKey(did)).Result(); err != nil {
-		return err
-	} else if n == 0 {
-		for _, k := range BlueskyKinds {
-			all[k] = blueskyDefault(k, global)
-		}
+	defaults := make(map[string]string, len(BlueskyKinds))
+	for _, k := range BlueskyKinds {
+		defaults[k] = blueskyDefault(k, global)
 	}
-	for k, v := range changes {
-		all[k] = v
-	}
-	data, _ := json.Marshal(all)
-	// The same merge as the per-app settings: one step, so two saves can't
-	// lose each other's.
-	return mergeAppPrefsScript.Run(ctx, r.rdb, []string{bskyPrefsKey(did)},
-		string(data), int(userPrefsTTL/time.Second)).Err()
+	data, _ := json.Marshal(changes)
+	def, _ := json.Marshal(defaults)
+	return setBlueskyPrefsScript.Run(ctx, r.rdb, []string{bskyPrefsKey(did)},
+		string(data), string(def), int(userPrefsTTL/time.Second)).Err()
 }
 
 func isBlueskyKind(k string) bool {

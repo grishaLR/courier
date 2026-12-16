@@ -293,6 +293,7 @@ func mapItem(forDID, uri, reason, reasonSubject, fromDID string, record json.Raw
 		Collection: collectionOf(uri), Record: record,
 	}
 	it := &Item{Notif: n}
+	n.ViaRepost = reason == "like-via-repost" || reason == "repost-via-repost"
 	switch reason {
 	case "like", "like-via-repost":
 		n.Type = classifier.Like

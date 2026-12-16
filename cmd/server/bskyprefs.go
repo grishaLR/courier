@@ -23,18 +23,16 @@ type bskyFilter struct {
 	rdb     *redis.Client
 	sc      *svc.Client
 	appView string
-	now     func() time.Time
 }
 
 // blueskyKind is the kind of Bluesky notification (a key of
 // registry.BlueskyKinds), or "" for one that isn't Bluesky's or has no
 // setting of its own (a reply further down a thread you follow).
-func blueskyKind(collection, subjectURI string, t classifier.NotificationType) string {
+// viaRepost: a like or repost of your repost, as Bluesky's reason says.
+func blueskyKind(collection string, viaRepost bool, t classifier.NotificationType) string {
 	if !strings.HasPrefix(collection, "app.bsky.") {
 		return ""
 	}
-	// What a like or repost is of: your repost (its subject) or your post.
-	viaRepost := strings.Contains(subjectURI, "/app.bsky.feed.repost/")
 	switch t {
 	case classifier.Like:
 		if viaRepost {
@@ -60,8 +58,8 @@ func blueskyKind(collection, subjectURI string, t classifier.NotificationType) s
 
 // wants says whether user wants this notification: for Bluesky, by its
 // kind's setting; for any other app, by the notification types' switches.
-func (f *bskyFilter) wants(ctx context.Context, user *registry.User, collection, from, subjectURI string, t classifier.NotificationType) bool {
-	kind := blueskyKind(collection, subjectURI, t)
+func (f *bskyFilter) wants(ctx context.Context, user *registry.User, collection, from string, viaRepost bool, t classifier.NotificationType) bool {
+	kind := blueskyKind(collection, viaRepost, t)
 	if kind == "" {
 		return wantsNotification(user.Preferences, t)
 	}

@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/grishalr/courier-social/internal/classifier"
@@ -17,26 +16,25 @@ import (
 )
 
 func TestBlueskyKind(t *testing.T) {
-	const post = "at://did:plc:me/app.bsky.feed.post/1"
-	const repost = "at://did:plc:me/app.bsky.feed.repost/1"
 	for _, c := range []struct {
-		collection, subject string
-		t                   classifier.NotificationType
-		want                string
+		collection string
+		viaRepost  bool
+		t          classifier.NotificationType
+		want       string
 	}{
-		{"app.bsky.feed.like", post, classifier.Like, "like"},
-		{"app.bsky.feed.like", repost, classifier.Like, "likeViaRepost"},
-		{"app.bsky.feed.repost", post, classifier.Repost, "repost"},
-		{"app.bsky.feed.repost", repost, classifier.Repost, "repostViaRepost"},
-		{"app.bsky.graph.follow", "", classifier.Follow, "follow"},
-		{"app.bsky.feed.post", post, classifier.Reply, "reply"},
-		{"app.bsky.feed.post", "", classifier.Mention, "mention"},
-		{"app.bsky.feed.post", post, classifier.Quote, "quote"},
-		{"app.bsky.feed.post", post, classifier.Thread, ""},      // a thread you follow: that's the choice
-		{"social.grain.favorite", post, classifier.Favorite, ""}, // not Bluesky
+		{"app.bsky.feed.like", false, classifier.Like, "like"},
+		{"app.bsky.feed.like", true, classifier.Like, "likeViaRepost"},
+		{"app.bsky.feed.repost", false, classifier.Repost, "repost"},
+		{"app.bsky.feed.repost", true, classifier.Repost, "repostViaRepost"},
+		{"app.bsky.graph.follow", false, classifier.Follow, "follow"},
+		{"app.bsky.feed.post", false, classifier.Reply, "reply"},
+		{"app.bsky.feed.post", false, classifier.Mention, "mention"},
+		{"app.bsky.feed.post", false, classifier.Quote, "quote"},
+		{"app.bsky.feed.post", false, classifier.Thread, ""},      // a thread you follow: that's the choice
+		{"social.grain.favorite", false, classifier.Favorite, ""}, // not Bluesky
 	} {
-		if got := blueskyKind(c.collection, c.subject, c.t); got != c.want {
-			t.Errorf("%s %s %s: got %q, want %q", c.collection, c.subject, c.t, got, c.want)
+		if got := blueskyKind(c.collection, c.viaRepost, c.t); got != c.want {
+			t.Errorf("%s via=%v %s: got %q, want %q", c.collection, c.viaRepost, c.t, got, c.want)
 		}
 	}
 }
@@ -64,22 +62,22 @@ func TestBlueskyFilter(t *testing.T) {
 	t.Cleanup(srv.Close)
 	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
 	reg := registry.New(rdb)
-	f := &bskyFilter{reg: reg, rdb: rdb, sc: svc.New(svc.Config{HTTP: srv.Client()}), appView: srv.URL, now: time.Now}
+	f := &bskyFilter{reg: reg, rdb: rdb, sc: svc.New(svc.Config{HTTP: srv.Client()}), appView: srv.URL}
 	ctx := context.Background()
 
 	global := registry.DefaultPreferences()
 	global.Likes = false // until Bluesky's are saved, likes follow it
 	user := &registry.User{DID: me, Preferences: global}
 	like := func(from string) bool {
-		return f.wants(ctx, user, "app.bsky.feed.like", from, "at://did:plc:me/app.bsky.feed.post/1", classifier.Like)
+		return f.wants(ctx, user, "app.bsky.feed.like", from, false, classifier.Like)
 	}
 	reply := func(from string) bool {
-		return f.wants(ctx, user, "app.bsky.feed.post", from, "at://did:plc:me/app.bsky.feed.post/1", classifier.Reply)
+		return f.wants(ctx, user, "app.bsky.feed.post", from, false, classifier.Reply)
 	}
 	if like(friend) {
 		t.Fatal("like through with likes off")
 	}
-	if f.wants(ctx, user, "social.grain.favorite", stranger, "", classifier.Favorite) != global.Likes {
+	if f.wants(ctx, user, "social.grain.favorite", stranger, false, classifier.Favorite) != global.Likes {
 		t.Fatal("another app's favorite didn't follow the switch")
 	}
 
@@ -98,7 +96,7 @@ func TestBlueskyFilter(t *testing.T) {
 	if asked.Load() != before {
 		t.Fatal("asked again instead of remembering")
 	}
-	if f.wants(ctx, user, "app.bsky.feed.like", friend, "at://did:plc:me/app.bsky.feed.repost/1", classifier.Like) {
+	if f.wants(ctx, user, "app.bsky.feed.like", friend, true, classifier.Like) {
 		t.Fatal("like of a repost through: it kept likes' setting from before (off)")
 	}
 
