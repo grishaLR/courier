@@ -606,7 +606,7 @@ struct PreferencesView: View {
                 Toggle(isOn: allOn) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Apps not in Courier's list")
-                        Text("Only apps outside Courier's list. The apps above keep their own switches.")
+                        Text("The apps above keep their own switches.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }

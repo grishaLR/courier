@@ -27,7 +27,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -43,6 +42,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -1703,13 +1703,17 @@ class MainActivity : ComponentActivity() {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Apps not in Courier's list", style = MaterialTheme.typography.bodyLarge)
                                     Text(
-                                        "Only apps outside Courier's list. The apps above keep their own switches.",
+                                        "The apps above keep their own switches.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                                 Spacer(Modifier.width(8.dp))
-                                Switch(checked = allOn, onCheckedChange = { set(other.key, it) })
+                                Switch(
+                                    checked = allOn,
+                                    onCheckedChange = { set(other.key, it) },
+                                    modifier = Modifier.semantics { contentDescription = "Apps not in Courier's list" },
+                                )
                             }
                             other.apps.forEach { app ->
                                 RowDivider(start = 16.dp)
@@ -1731,6 +1735,7 @@ class MainActivity : ComponentActivity() {
                                     Switch(
                                         checked = appPrefs[app.namespace] ?: allOn,
                                         onCheckedChange = { set(app.namespace, it) },
+                                        modifier = Modifier.semantics { contentDescription = "Notifications from ${app.namespace}" },
                                     )
                                 }
                             }
