@@ -310,6 +310,17 @@ actor APIClient {
         let _: SuggestResponse = try await post("/apps/suggest", body: body)
     }
 
+    // MARK: - Bluesky Preferences
+
+    /// Saves one kind of Bluesky notification's setting ("all", "follows"
+    /// or "off"); the server keeps the others.
+    func setBlueskyPreference(_ kind: String, to level: String) async throws {
+        var req = try makeRequest("/preferences/bluesky", method: "PUT")
+        req.httpBody = try JSONEncoder().encode([kind: level])
+        let (_, response) = try await session.data(for: req)
+        try checkResponse(response)
+    }
+
     // MARK: - Per-app Preferences
 
     /// Turns one app's notifications on or off; the server keeps the

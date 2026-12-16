@@ -49,7 +49,7 @@ enum AppTheme: String, CaseIterable {
 
 /// The sections of Preferences. Only one is open at a time.
 enum PrefSection: Hashable {
-    case appearance, notificationTypes, devices, connectedApps, blogs, threads, yourApps, discover
+    case appearance, notificationTypes, bluesky, devices, connectedApps, blogs, threads, yourApps, discover
 }
 
 struct PreferencesView: View {
@@ -67,6 +67,9 @@ struct PreferencesView: View {
     /// the person chose.
     @State private var typePrefsLoaded = false
     @State private var appPrefsLoaded = false
+    /// Each kind of Bluesky notification's setting: "all", "follows" or
+    /// "off". Nil until loaded (the section isn't shown before).
+    @State private var blueskyPrefs: [String: String]?
     @State private var openSection: PrefSection?
     @State private var userAppPrefixes: Set<String> = []
     @State private var preferredApps: [String: String] = [:] // prefix → appURL
@@ -134,6 +137,11 @@ struct PreferencesView: View {
                                     Toggle("Other", isOn: $typePrefs.generic)
                                 }
                                 .disabled(!typePrefsLoaded)
+                                if blueskyPrefs != nil {
+                                    Text("Bluesky has its own settings, under Bluesky.")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
                                 if !typePrefsLoaded {
                                     Text("Couldn't load your settings. Close Preferences and try again.")
                                         .font(.footnote)
@@ -143,6 +151,10 @@ struct PreferencesView: View {
                         }
                         .tint(Color.accentColor)
                         .listRowBackground(card)
+
+                        if let blueskyPrefs {
+                            blueskySection(blueskyPrefs)
+                        }
 
                         Section {
                             sectionHeader(.devices, title: "Your Devices", icon: "iphone.gen3", tint: .blue,
@@ -570,6 +582,51 @@ struct PreferencesView: View {
         }
     }
 
+    /// The kinds of Bluesky notification, as Bluesky's own settings have
+    /// them, each from everyone, only people you follow, or no one.
+    private static let blueskyKinds: [(key: String, title: String)] = [
+        ("like", "Likes"), ("likeViaRepost", "Likes on your reposts"),
+        ("repost", "Reposts"), ("repostViaRepost", "Reposts of your reposts"),
+        ("follow", "Follows"), ("reply", "Replies"), ("mention", "Mentions"), ("quote", "Quotes"),
+    ]
+
+    private func blueskySection(_ prefs: [String: String]) -> some View {
+        Section {
+            sectionHeader(.bluesky, title: "Bluesky", icon: "bubble.left.fill", tint: .blue)
+            if openSection == .bluesky {
+                ForEach(Self.blueskyKinds, id: \.key) { kind in
+                    Picker(kind.title, selection: Binding(
+                        get: { prefs[kind.key] ?? "all" },
+                        set: { level in setBluesky(kind.key, to: level) }
+                    )) {
+                        Text("Everyone").tag("all")
+                        Text("People you follow").tag("follows")
+                        Text("Off").tag("off")
+                    }
+                    .pickerStyle(.menu)
+                }
+            }
+        } footer: {
+            if openSection == .bluesky {
+                Text("Who each kind of Bluesky notification comes from. Off stops its pushes and keeps it out of your inbox.")
+            }
+        }
+        .tint(Color.accentColor)
+        .listRowBackground(card)
+    }
+
+    private func setBluesky(_ kind: String, to level: String) {
+        let before = blueskyPrefs?[kind]
+        blueskyPrefs?[kind] = level
+        Task {
+            do {
+                try await APIClient.shared.setBlueskyPreference(kind, to: level)
+            } catch {
+                blueskyPrefs?[kind] = before // not saved: show what is
+            }
+        }
+    }
+
     private func discoverAppRow(_ app: AppInfo) -> some View {
         HStack(spacing: 12) {
             AppLabelView(app: app)
@@ -937,6 +994,7 @@ struct PreferencesView: View {
             typePrefs = saved
             typePrefsLoaded = true
         }
+        blueskyPrefs = try? await APIClient.shared.get("/preferences/bluesky")
         do {
             let response: UserAppsResponse = try await APIClient.shared.get("/catalog/user?actor=\(did)")
             yourApps = response.yourApps
@@ -981,6 +1039,10 @@ struct PreferencesView: View {
             // Save type preferences
             if typePrefsLoaded {
                 try await APIClient.shared.updatePreferences(did: did, preferences: typePrefs)
+                // Bluesky's follow these until one of its own is saved.
+                if let bluesky: [String: String] = try? await APIClient.shared.get("/preferences/bluesky") {
+                    blueskyPrefs = bluesky
+                }
             }
 
             // Save app preferences

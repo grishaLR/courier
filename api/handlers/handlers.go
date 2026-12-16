@@ -259,6 +259,52 @@ func (h *Handlers) GetPreferences(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusOK, user.Preferences)
 }
 
+// GET /preferences/bluesky — each kind of Bluesky notification's setting
+// ("all", "follows" or "off"), as saved or following the notification
+// types' switches until one is.
+func (h *Handlers) GetBlueskyPreferences(w http.ResponseWriter, r *http.Request) {
+	did := AuthedDID(r)
+	if did == "" {
+		httpError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	user, err := h.reg.GetUser(r.Context(), did)
+	if err != nil {
+		httpError(w, http.StatusNotFound, "not registered")
+		return
+	}
+	prefs, err := h.reg.BlueskyPrefs(r.Context(), did, user.Preferences)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "failed to get preferences")
+		return
+	}
+	jsonResp(w, http.StatusOK, prefs)
+}
+
+// PUT /preferences/bluesky — saves the kinds sent, keeping the others.
+func (h *Handlers) UpdateBlueskyPreferences(w http.ResponseWriter, r *http.Request) {
+	did := AuthedDID(r)
+	if did == "" {
+		httpError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	var changes map[string]string
+	if err := decodeBody(r, &changes); err != nil {
+		httpError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	user, err := h.reg.GetUser(r.Context(), did)
+	if err != nil {
+		httpError(w, http.StatusNotFound, "not registered")
+		return
+	}
+	if err := h.reg.SetBlueskyPrefs(r.Context(), did, changes, user.Preferences); err != nil {
+		httpError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	jsonResp(w, http.StatusOK, map[string]string{"status": "updated"})
+}
+
 func (h *Handlers) UpdatePreferences(w http.ResponseWriter, r *http.Request) {
 	var prefs registry.Preferences
 	if err := decodeBody(r, &prefs); err != nil {

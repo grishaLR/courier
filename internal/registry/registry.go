@@ -319,7 +319,7 @@ func (r *Registry) AccountsOnDevice(ctx context.Context, token string) int {
 func (r *Registry) Unregister(ctx context.Context, did string) error {
 	keys := []string{
 		userKey(did), devicesKey(did), notifKey(did), appPrefsKey(did), preferredAppsKey(did),
-		pinnedAppsKey(did), userCatalogKey(did), SessionsKey(did),
+		pinnedAppsKey(did), userCatalogKey(did), SessionsKey(did), bskyPrefsKey(did),
 	}
 	keys = append(keys, blocks.Keys(did)...)
 	if err := unregisterScript.Run(ctx, r.rdb, keys, did).Err(); err != nil {

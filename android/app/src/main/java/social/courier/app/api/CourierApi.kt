@@ -155,6 +155,17 @@ interface CourierApi {
         @Body request: RegisterRequest
     ): RegisterResponse
 
+    /** Each kind of Bluesky notification's setting: "all", "follows" or "off". */
+    @GET("preferences/bluesky")
+    suspend fun getBlueskyPrefs(@Header("Authorization") bearer: String): Map<String, String>
+
+    /** Saves the kinds sent; the server keeps the others. */
+    @PUT("preferences/bluesky")
+    suspend fun setBlueskyPrefs(
+        @Header("Authorization") bearer: String,
+        @Body prefs: Map<String, String>
+    ): StatusResponse
+
     @PUT("preferences")
     suspend fun updatePreferences(
         @Header("Authorization") bearer: String,
