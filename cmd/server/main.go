@@ -573,6 +573,8 @@ func main() {
 			log.Printf("🔍 pref: user %s doesn't want %s", did, notif.Type)
 			return nil, false
 		}
+		// An app outside the catalog is listed for its switch, on or off.
+		reg.NoteOtherApp(context.Background(), did, notif.Collection)
 		// Check per-app preferences
 		if !reg.IsAppEnabled(context.Background(), did, notif.Collection) {
 			log.Printf("🔍 app: user %s has %s disabled", did, notif.Collection)
@@ -1893,6 +1895,7 @@ func main() {
 		// User catalog preferences (write)
 		catalogH := handlers.NewCatalogHandlers(reg)
 		r.Get("/catalog/user/prefs", catalogH.GetAppPrefs)
+		r.Get("/catalog/user/other-apps", catalogH.GetOtherApps)
 		r.Put("/catalog/user/prefs", catalogH.SetAppPrefs)
 		r.Get("/catalog/user/preferred", catalogH.GetPreferredApps)
 		r.Put("/catalog/user/preferred", catalogH.SetPreferredApps)
