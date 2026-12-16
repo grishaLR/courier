@@ -242,10 +242,18 @@ func (r *Registry) IsAppEnabled(ctx context.Context, did, collection string) boo
 	if err != nil {
 		return true // can't tell: as most apps are
 	}
+	return enabledIn(prefs, collection)
+}
+
+// enabledIn says whether the saved settings let collection's notifications
+// through.
+func enabledIn(prefs map[string]bool, collection string) bool {
 	// A setting saved for an app since taken out of the catalog still
 	// counts: the longest saved prefix the collection falls under, when
 	// it's longer than the catalog app's (a sub-app now listed under its
-	// parent keeps its own switch).
+	// parent keeps its own switch). A shorter one doesn't: switching off
+	// an app outside the catalog (community.lexicon) mustn't silence a
+	// catalog app under it (community.lexicon.calendar).
 	saved := ""
 	for prefix := range prefs {
 		if under(collection, prefix) && len(prefix) > len(saved) {
@@ -254,14 +262,22 @@ func (r *Registry) IsAppEnabled(ctx context.Context, did, collection string) boo
 	}
 	app := MatchApp(collection, CatalogByCollection())
 	if app != nil {
-		if enabled, ok := prefs[app.CollectionPrefix]; ok && len(app.CollectionPrefix) >= len(saved) {
+		if len(saved) > len(app.CollectionPrefix) {
+			return prefs[saved]
+		}
+		if enabled, ok := prefs[app.CollectionPrefix]; ok {
 			return enabled
 		}
+		return !app.DefaultOff
 	}
 	if saved != "" {
 		return prefs[saved]
 	}
-	return app == nil || !app.DefaultOff // not in prefs, or unknown app
+	// Outside the catalog, never set: the switch for them all.
+	if on, ok := prefs[OtherAppsPref]; ok {
+		return on
+	}
+	return true
 }
 
 // under reports whether collection is prefix or one of its NSIDs.
@@ -319,7 +335,7 @@ func (r *Registry) AccountsOnDevice(ctx context.Context, token string) int {
 func (r *Registry) Unregister(ctx context.Context, did string) error {
 	keys := []string{
 		userKey(did), devicesKey(did), notifKey(did), appPrefsKey(did), preferredAppsKey(did),
-		pinnedAppsKey(did), userCatalogKey(did), SessionsKey(did),
+		pinnedAppsKey(did), userCatalogKey(did), SessionsKey(did), otherAppsKey(did),
 	}
 	keys = append(keys, blocks.Keys(did)...)
 	if err := unregisterScript.Run(ctx, r.rdb, keys, did).Err(); err != nil {

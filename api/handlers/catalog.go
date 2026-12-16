@@ -338,6 +338,24 @@ func (h *CatalogHandlers) GetAppPrefs(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusOK, prefs)
 }
 
+// GET /catalog/user/other-apps — apps outside the catalog that have
+// notified the caller, newest first, each with its switch, and the switch
+// for them all ("enabled"). Set either with PUT /catalog/user/prefs: the
+// app's namespace, or registry.OtherAppsPref.
+func (h *CatalogHandlers) GetOtherApps(w http.ResponseWriter, r *http.Request) {
+	did := AuthedDID(r)
+	if did == "" {
+		httpError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	apps, allOn, err := h.reg.OtherApps(r.Context(), did)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "failed to get apps")
+		return
+	}
+	jsonResp(w, http.StatusOK, map[string]any{"enabled": allOn, "key": registry.OtherAppsPref, "apps": apps})
+}
+
 // PUT /catalog/user/prefs — set per-app preferences
 func (h *CatalogHandlers) SetAppPrefs(w http.ResponseWriter, r *http.Request) {
 	did := AuthedDID(r)
