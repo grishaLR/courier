@@ -58,6 +58,10 @@ type Notification struct {
 	// Constellation names it ("app.bsky.feed.like:subject.uri"). Spacedust
 	// says; for other paths it's found in Record.
 	Source string `json:"source,omitempty"`
+	// ViaRepost: a like or repost of the person's repost, not their post.
+	// Bluesky's own notifications say so (like-via-repost); the stream
+	// can't (a like through a repost points at the post, for its author).
+	ViaRepost bool `json:"viaRepost,omitempty"`
 }
 
 // Classify takes a Jetstream event and the DID of the user being watched.

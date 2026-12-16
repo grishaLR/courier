@@ -1287,7 +1287,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** The sections of Preferences. Only one is open at a time. */
-    enum class PrefSection { Appearance, Delivery, Devices, Connected, Blogs, Threads, YourApps, Discover, OtherApps }
+    enum class PrefSection { Appearance, Delivery, Bluesky, Devices, Connected, Blogs, Threads, YourApps, Discover, OtherApps }
 
     @Composable
     fun PreferencesContent(padding: PaddingValues, onShowStatus: () -> Unit) {
@@ -1296,6 +1296,8 @@ class MainActivity : ComponentActivity() {
         var yourApps by remember { mutableStateOf(listOf<AppGroup>()) }
         var discoverApps by remember { mutableStateOf(listOf<AppGroup>()) }
         var appPrefs by remember { mutableStateOf(mapOf<String, Boolean>()) }
+        // Each kind of Bluesky notification's setting; null until loaded.
+        var blueskyPrefs by remember { mutableStateOf<Map<String, String>?>(null) }
         var otherApps by remember { mutableStateOf<OtherAppsResponse?>(null) }
         var blogSubs by remember { mutableStateOf(listOf<BlogSub>()) }
         var isLoading by remember { mutableStateOf(true) }
@@ -1336,6 +1338,8 @@ class MainActivity : ComponentActivity() {
                 appPrefs = prefs
             }
             otherApps = runCatching { ApiClient.api.getOtherApps(bearer) }.getOrNull()
+
+            blueskyPrefs = runCatching { ApiClient.api.getBlueskyPrefs(bearer) }.getOrNull()
 
             var subs = runCatching { ApiClient.api.getBlogSubs(bearer) }.getOrDefault(emptyList())
             if (subs.isEmpty()) {
@@ -1445,6 +1449,48 @@ class MainActivity : ComponentActivity() {
                     }
                     if (open == PrefSection.Delivery) {
                         Box(Modifier.padding(horizontal = 8.dp)) { PushDeliverySettings() }
+                    }
+                }
+            }
+
+            blueskyPrefs?.let { prefs ->
+                item {
+                    PrefCard {
+                        SectionHeader("Bluesky", Icons.Default.ChatBubble, Color(0xFF0085FF), open == PrefSection.Bluesky) {
+                            toggle(PrefSection.Bluesky)
+                        }
+                        if (open == PrefSection.Bluesky) {
+                            // The kinds the server gives: likes and reposts of
+                            // your reposts only once Bluesky is connected.
+                            BLUESKY_KINDS.filter { it.first in prefs }.forEach { (key, title) ->
+                                BlueskyKindRow(title, prefs[key] ?: "all") { level ->
+                                    val before = blueskyPrefs?.get(key)
+                                    blueskyPrefs = blueskyPrefs.orEmpty() + (key to level)
+                                    scope.launch {
+                                        val token = authManager.sessionToken ?: return@launch
+                                        runCatching { ApiClient.api.setBlueskyPrefs("Bearer $token", mapOf(key to level)) }
+                                            .onFailure {
+                                                // Not saved: show what is, unless a
+                                                // later change replaced it.
+                                                blueskyPrefs = blueskyPrefs?.let { cur ->
+                                                    when {
+                                                        cur[key] != level -> cur
+                                                        before == null -> cur - key
+                                                        else -> cur + (key to before)
+                                                    }
+                                                }
+                                                Toast.makeText(this@MainActivity, "Couldn't save. Check your connection.", Toast.LENGTH_SHORT).show()
+                                            }
+                                    }
+                                }
+                            }
+                            Text(
+                                "Who each kind of Bluesky notification comes from. Off stops its pushes and keeps it out of your inbox.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1961,6 +2007,38 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** One kind of Bluesky notification and who it comes from, picked from a menu. */
+    @Composable
+    fun BlueskyKindRow(title: String, level: String, onPick: (String) -> Unit) {
+        var menuOpen by remember { mutableStateOf(false) }
+        Box {
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable { menuOpen = true }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                Text(
+                    BLUESKY_LEVELS.firstOrNull { it.first == level }?.second ?: "Everyone",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                BLUESKY_LEVELS.forEach { (value, label) ->
+                    DropdownMenuItem(
+                        text = { Text(label) },
+                        onClick = { menuOpen = false; if (value != level) onPick(value) },
+                        trailingIcon = if (value == level) {
+                            { Icon(Icons.Default.Check, contentDescription = "Selected") }
+                        } else null,
+                    )
+                }
+            }
+        }
+    }
+
     @Composable
     fun AppToggleRow(app: AppInfo, isEnabled: Boolean, onToggle: (Boolean) -> Unit, onTap: () -> Unit) {
         Row(
@@ -2096,3 +2174,13 @@ internal fun colorForType(type: NotificationType?): Color = when (type) {
     NotificationType.STATUS -> Color(0xFFFF9800)
     NotificationType.GENERIC, NotificationType.UNKNOWN, null -> Color.Gray
 }
+
+/** The kinds of Bluesky notification, as Bluesky's own settings have them. */
+internal val BLUESKY_KINDS = listOf(
+    "like" to "Likes", "likeViaRepost" to "Likes on your reposts",
+    "repost" to "Reposts", "repostViaRepost" to "Reposts of your reposts",
+    "follow" to "Follows", "reply" to "Replies", "mention" to "Mentions", "quote" to "Quotes",
+)
+
+/** Who a kind comes from: its saved value and its label. */
+internal val BLUESKY_LEVELS = listOf("all" to "Everyone", "follows" to "People you follow", "off" to "Off")

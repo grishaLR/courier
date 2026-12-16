@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -22,6 +23,9 @@ type Handlers struct {
 	onRemove   func(did string) // callback to remove DID from watcher
 
 	vapidPublicKey string // non-empty when the server can deliver UnifiedPush
+	// blueskyConnected says whether an account let Courier read its
+	// Bluesky notifications: only those say a like came through a repost.
+	blueskyConnected func(ctx context.Context, did string) bool
 	// endSession deletes a session; Unregister ends the one it was called with.
 	endSession func(ctx context.Context, token string) error
 	// liveSessions returns an account's unexpired sessions by
@@ -88,6 +92,13 @@ func (h *Handlers) WithSessionList(live func(ctx context.Context, did string) (m
 // token stops working at once instead of when it goes unused.
 func (h *Handlers) WithSessionEnd(f func(ctx context.Context, token string) error) *Handlers {
 	h.endSession = f
+	return h
+}
+
+// WithBlueskyConnected says which accounts let Courier read their Bluesky
+// notifications (the only source of likes and reposts of their reposts).
+func (h *Handlers) WithBlueskyConnected(f func(ctx context.Context, did string) bool) *Handlers {
+	h.blueskyConnected = f
 	return h
 }
 
@@ -257,6 +268,63 @@ func (h *Handlers) GetPreferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResp(w, http.StatusOK, user.Preferences)
+}
+
+// GET /preferences/bluesky — each kind of Bluesky notification's setting
+// ("all", "follows" or "off"), as saved or following the notification
+// types' switches until one is.
+func (h *Handlers) GetBlueskyPreferences(w http.ResponseWriter, r *http.Request) {
+	did := AuthedDID(r)
+	if did == "" {
+		httpError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	user, err := h.reg.GetUser(r.Context(), did)
+	if err != nil {
+		httpError(w, http.StatusNotFound, "not registered")
+		return
+	}
+	prefs, err := h.reg.BlueskyPrefs(r.Context(), did, user.Preferences)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "failed to get preferences")
+		return
+	}
+	// Likes and reposts of your reposts come only from Bluesky's own
+	// notifications: without them those settings would do nothing, so
+	// they're left out (the apps show the kinds they're given).
+	if h.blueskyConnected == nil || !h.blueskyConnected(r.Context(), did) {
+		delete(prefs, "likeViaRepost")
+		delete(prefs, "repostViaRepost")
+	}
+	jsonResp(w, http.StatusOK, prefs)
+}
+
+// PUT /preferences/bluesky — saves the kinds sent, keeping the others.
+func (h *Handlers) UpdateBlueskyPreferences(w http.ResponseWriter, r *http.Request) {
+	did := AuthedDID(r)
+	if did == "" {
+		httpError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	var changes map[string]string
+	if err := decodeBody(r, &changes); err != nil {
+		httpError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	user, err := h.reg.GetUser(r.Context(), did)
+	if err != nil {
+		httpError(w, http.StatusNotFound, "not registered")
+		return
+	}
+	if err := h.reg.SetBlueskyPrefs(r.Context(), did, changes, user.Preferences); err != nil {
+		if errors.Is(err, registry.ErrBadBlueskyPref) {
+			httpError(w, http.StatusBadRequest, err.Error())
+		} else {
+			httpError(w, http.StatusInternalServerError, "failed to save")
+		}
+		return
+	}
+	jsonResp(w, http.StatusOK, map[string]string{"status": "updated"})
 }
 
 func (h *Handlers) UpdatePreferences(w http.ResponseWriter, r *http.Request) {

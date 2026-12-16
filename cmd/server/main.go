@@ -140,6 +140,8 @@ func main() {
 	hyd := hydrator.New(rdb, bskyAPIURL, services)
 	hyd.SlingshotURL = slingshotURL
 	linkResolver := resolver.New(rdb, services)
+	// The Bluesky settings: per kind, everyone, people you follow, or no one.
+	bsky := &bskyFilter{reg: reg, rdb: rdb, sc: services, appView: strings.TrimRight(bskyAPIURL, "/")}
 	// Counts for "Alice and 14 others": "off" turns them off.
 	var actionCounts *counts.Counter
 	if u := env("CONSTELLATION_URL", "https://constellation.microcosm.blue"); u != "off" {
@@ -451,7 +453,8 @@ func main() {
 			return
 		}
 		// Settings may have changed while it waited.
-		if !wantsNotification(user.Preferences, enriched.Type) || !reg.IsAppEnabled(ctx, did, enriched.Collection) ||
+		if !bsky.wants(ctx, user, enriched.Collection, enriched.FromDID, enriched.ViaRepost, enriched.Type) ||
+			!reg.IsAppEnabled(ctx, did, enriched.Collection) ||
 			blockStore.Blocked(ctx, did, enriched.FromDID) {
 			log.Printf("🔍 push: dropping batch update of %s for %s (settings changed)", enriched.Type, did)
 			return
@@ -526,7 +529,8 @@ func main() {
 			if err != nil {
 				return
 			}
-			if !wantsNotification(user.Preferences, notif.Type) || !reg.IsAppEnabled(ctx, did, notif.Collection) {
+			if !bsky.wants(ctx, user, notif.Collection, notif.FromDID, notif.ViaRepost, notif.Type) ||
+				!reg.IsAppEnabled(ctx, did, notif.Collection) {
 				return
 			}
 			profile := &hydrator.ActorProfile{DisplayName: it.AuthorName, Handle: it.AuthorAlias, Avatar: it.AuthorPic}
@@ -565,7 +569,7 @@ func main() {
 			log.Printf("🔍 no user for %s: %v", did, err)
 			return nil, false
 		}
-		if !wantsNotification(user.Preferences, notif.Type) {
+		if !bsky.wants(context.Background(), user, notif.Collection, notif.FromDID, notif.ViaRepost, notif.Type) {
 			log.Printf("🔍 pref: user %s doesn't want %s", did, notif.Type)
 			return nil, false
 		}
@@ -1607,6 +1611,7 @@ func main() {
 
 	oauthSessions := oauth.NewSessionStore(rdb)
 	h := handlers.New(reg, handlers.ResolveDID(bskyAPIURL), addDID, onUnregister).
+		WithBlueskyConnected(bskyFetcher.Handles).
 		WithHandleLookup(func(ctx context.Context, did string) string {
 			if p, err := hyd.GetProfile(ctx, did); err == nil {
 				return p.Handle
@@ -1840,6 +1845,8 @@ func main() {
 		r.Post("/register", h.Register)
 		r.Get("/preferences", h.GetPreferences)
 		r.Put("/preferences", h.UpdatePreferences)
+		r.Get("/preferences/bluesky", h.GetBlueskyPreferences)
+		r.Put("/preferences/bluesky", h.UpdateBlueskyPreferences)
 		r.Put("/device-token", h.UpdateDeviceToken)
 		r.Delete("/unregister", h.Unregister)
 		r.Delete("/account", h.DeleteAccount)
@@ -2466,6 +2473,9 @@ type EnrichedNotification struct {
 	// ThreadRoot is the followed thread a "thread" notification is in;
 	// with Count > 1 the row stands for that many replies in a row.
 	ThreadRoot string `json:"threadRoot,omitempty"`
+	// ViaRepost: of their repost, not their post (Bluesky's settings tell
+	// the two apart).
+	ViaRepost bool `json:"viaRepost,omitempty"`
 }
 
 // enrichBudget is the most enrichment may delay a push. Whatever isn't
@@ -2484,6 +2494,7 @@ func enrichNotification(ctx context.Context, notif *classifier.Notification, pro
 		Collection: notif.Collection,
 		URI:        notif.URI,
 		SubjectURI: notif.SubjectURI,
+		ViaRepost:  notif.ViaRepost,
 		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
 	}
 	var wg sync.WaitGroup
