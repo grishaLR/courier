@@ -158,6 +158,9 @@ jobs:
           # published (and the very first AAB must be uploaded by hand in
           # Play Console). Tag releases stay drafts until this is changed.
           status: ${{ inputs.play_status || 'draft' }}
+          # Named for this version: otherwise an upload onto an existing draft
+          # keeps the draft's old name (1.1.7 landed as "1.1.6").
+          releaseName: ${{ steps.version.outputs.name }}
           # The notes, when this version has them (see "Release notes").
           whatsNewDirectory: ${{ env.WHATSNEW_DIR }}
 
