@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -72,6 +73,7 @@ import social.courier.app.model.AppInfo
 import social.courier.app.model.CourierNotification
 import social.courier.app.model.InboxGrouping
 import social.courier.app.model.NotificationType
+import social.courier.app.model.OtherAppsResponse
 import social.courier.app.service.NotificationStream
 import social.courier.app.service.PushTransport
 import org.unifiedpush.android.connector.UnifiedPush
@@ -1285,7 +1287,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** The sections of Preferences. Only one is open at a time. */
-    enum class PrefSection { Appearance, Delivery, Devices, Connected, Blogs, Threads, YourApps, Discover }
+    enum class PrefSection { Appearance, Delivery, Devices, Connected, Blogs, Threads, YourApps, Discover, OtherApps }
 
     @Composable
     fun PreferencesContent(padding: PaddingValues, onShowStatus: () -> Unit) {
@@ -1294,6 +1296,7 @@ class MainActivity : ComponentActivity() {
         var yourApps by remember { mutableStateOf(listOf<AppGroup>()) }
         var discoverApps by remember { mutableStateOf(listOf<AppGroup>()) }
         var appPrefs by remember { mutableStateOf(mapOf<String, Boolean>()) }
+        var otherApps by remember { mutableStateOf<OtherAppsResponse?>(null) }
         var blogSubs by remember { mutableStateOf(listOf<BlogSub>()) }
         var isLoading by remember { mutableStateOf(true) }
         var isRefreshingBlogs by remember { mutableStateOf(false) }
@@ -1332,6 +1335,7 @@ class MainActivity : ComponentActivity() {
                 }
                 appPrefs = prefs
             }
+            otherApps = runCatching { ApiClient.api.getOtherApps(bearer) }.getOrNull()
 
             var subs = runCatching { ApiClient.api.getBlogSubs(bearer) }.getOrDefault(emptyList())
             if (subs.isEmpty()) {
@@ -1671,6 +1675,77 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                }
+            }
+
+            otherApps?.let { other ->
+                item {
+                    // Apps outside the catalog: one switch for them all, then
+                    // each one that has notified you.
+                    val allOn = appPrefs[other.key] ?: other.enabled
+                    fun set(key: String, on: Boolean) {
+                        appPrefs = appPrefs + (key to on)
+                        appChanges = appChanges + (key to on)
+                        appEdits++
+                    }
+                    PrefCard {
+                        SectionHeader(
+                            "Other Apps", Icons.Default.Extension, Color(0xFF8E8E93),
+                            open == PrefSection.OtherApps, count = other.apps.size,
+                        ) { toggle(PrefSection.OtherApps) }
+                        if (open == PrefSection.OtherApps) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Apps not in Courier's list", style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        "The apps above keep their own switches.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = allOn,
+                                    onCheckedChange = { set(other.key, it) },
+                                    modifier = Modifier.semantics { contentDescription = "Apps not in Courier's list" },
+                                )
+                            }
+                            other.apps.forEach { app ->
+                                RowDivider(start = 16.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(app.namespace, style = MaterialTheme.typography.bodyLarge, fontFamily = FontFamily.Monospace, maxLines = 1)
+                                        Text(
+                                            "Last notified you " + android.text.format.DateUtils.getRelativeTimeSpanString(
+                                                app.lastSeen * 1000, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Switch(
+                                        checked = appPrefs[app.namespace] ?: allOn,
+                                        onCheckedChange = { set(app.namespace, it) },
+                                        modifier = Modifier.semantics { contentDescription = "Notifications from ${app.namespace}" },
+                                    )
+                                }
+                            }
+                            Text(
+                                if (other.apps.isEmpty()) "Apps outside Courier's list show here once they notify you, each with its own switch."
+                                else "Each app's own switch wins over the one for them all.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
                         }
                     }
                 }

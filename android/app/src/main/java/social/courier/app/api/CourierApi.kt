@@ -2,6 +2,7 @@ package social.courier.app.api
 
 import retrofit2.http.*
 import social.courier.app.model.CourierNotification
+import social.courier.app.model.OtherAppsResponse
 import social.courier.app.model.Preferences
 import social.courier.app.model.UserAppsResponse
 
@@ -242,6 +243,9 @@ interface CourierApi {
 
     @GET("catalog/user/prefs")
     suspend fun getAppPrefs(@Header("Authorization") bearer: String): Map<String, Boolean>
+
+    @GET("catalog/user/other-apps")
+    suspend fun getOtherApps(@Header("Authorization") bearer: String): OtherAppsResponse
 
     @PUT("catalog/user/prefs")
     suspend fun setAppPrefs(
