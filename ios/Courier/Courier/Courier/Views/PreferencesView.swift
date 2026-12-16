@@ -27,6 +27,23 @@ struct UserAppsResponse: Codable {
     let discoverApps: [AppGroup]
 }
 
+/// Apps outside the catalog that have notified you (GET /catalog/user/other-apps).
+struct OtherAppsResponse: Codable {
+    /// The switch for them all, as saved (on when never set).
+    let enabled: Bool
+    /// Its key in the per-app settings.
+    let key: String
+    let apps: [OtherApp]
+}
+
+struct OtherApp: Codable, Identifiable {
+    /// The app's name for now: its collections' first two parts (com.example).
+    let namespace: String
+    let lastSeen: Int64
+    let enabled: Bool
+    var id: String { namespace }
+}
+
 enum AppTheme: String, CaseIterable {
     case system, light, dark
 
@@ -49,7 +66,7 @@ enum AppTheme: String, CaseIterable {
 
 /// The sections of Preferences. Only one is open at a time.
 enum PrefSection: Hashable {
-    case appearance, notificationTypes, bluesky, devices, connectedApps, blogs, threads, yourApps, discover
+    case appearance, notificationTypes, bluesky, devices, connectedApps, blogs, threads, yourApps, discover, otherApps
 }
 
 struct PreferencesView: View {
@@ -70,6 +87,7 @@ struct PreferencesView: View {
     /// Each kind of Bluesky notification's setting: "all", "follows" or
     /// "off". Nil until loaded (the section isn't shown before).
     @State private var blueskyPrefs: [String: String]?
+    @State private var otherApps: OtherAppsResponse?
     @State private var openSection: PrefSection?
     @State private var userAppPrefixes: Set<String> = []
     @State private var preferredApps: [String: String] = [:] // prefix → appURL
@@ -279,6 +297,10 @@ struct PreferencesView: View {
                                 }
                             }
                             .listRowBackground(card)
+                        }
+
+                        if let otherApps {
+                            otherAppsSection(otherApps)
                         }
 
                         reportSection
@@ -630,6 +652,55 @@ struct PreferencesView: View {
                 }
             }
         }
+    }
+
+    /// Apps outside the catalog: one switch for them all, then each one
+    /// that has notified you. Their switches are saved with the rest.
+    private func otherAppsSection(_ other: OtherAppsResponse) -> some View {
+        let allOn = Binding(
+            get: { appPrefs[other.key] ?? other.enabled },
+            set: { appPrefs[other.key] = $0 }
+        )
+        return Section {
+            sectionHeader(.otherApps, title: "Other Apps", icon: "questionmark.app.fill", tint: .gray,
+                          count: other.apps.count)
+            if openSection == .otherApps {
+                Toggle(isOn: allOn) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Apps not in Courier's list")
+                        Text("The apps above keep their own switches.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(Color.accentColor)
+                ForEach(other.apps) { app in
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(app.namespace)
+                                .font(.body.monospaced())
+                            Text("Last notified you \(Date(timeIntervalSince1970: TimeInterval(app.lastSeen)).formatted(.relative(presentation: .named)))")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Toggle("Notifications from \(app.namespace)", isOn: Binding(
+                            get: { appPrefs[app.namespace] ?? allOn.wrappedValue },
+                            set: { appPrefs[app.namespace] = $0 }
+                        ))
+                        .labelsHidden()
+                        .tint(Color.accentColor)
+                    }
+                }
+            }
+        } footer: {
+            if openSection == .otherApps {
+                Text(other.apps.isEmpty
+                     ? "Apps outside Courier's list show here once they notify you, each with its own switch."
+                     : "Each app's own switch wins over the one for them all.")
+            }
+        }
+        .listRowBackground(card)
     }
 
     private func discoverAppRow(_ app: AppInfo) -> some View {
@@ -1011,6 +1082,7 @@ struct PreferencesView: View {
             let prefs: [String: Bool] = try await APIClient.shared.get("/catalog/user/prefs?did=\(did)")
             appPrefs = prefs
             appPrefsLoaded = true
+            otherApps = try? await APIClient.shared.get("/catalog/user/other-apps")
 
             preferredApps = try await APIClient.shared.getPreferredApps(did: did)
 
