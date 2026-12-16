@@ -93,7 +93,7 @@ dependencies {
     // Networking
     implementation("com.squareup.retrofit2:retrofit:3.0.0")
     implementation("com.squareup.retrofit2:converter-gson:3.0.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
 
     // Firebase
     implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
