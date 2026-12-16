@@ -17,6 +17,9 @@ jobs:
   testflight:
     runs-on: macos-26
     environment: app-store
+    outputs:
+      build: ${{ steps.version.outputs.build }}
+      marketing: ${{ steps.version.outputs.marketing }}
     env:
       PROJECT: ios/Courier/Courier/Courier.xcodeproj
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -127,3 +130,44 @@ jobs:
         run: |
           rm -f "$ASC_KEY_PATH" "$RUNNER_TEMP/cert.p12"
           if [[ -n "${SIGNING_KEYCHAIN:-}" ]]; then security delete-keychain "$SIGNING_KEYCHAIN" || true; fi
+
+  # "What to Test" from release-notes/<version>/ios.txt, once the build is in
+  # App Store Connect. A job of its own on Linux: waiting for processing on
+  # the macOS runner would cost ten times as much. Only this version's
+  # notes: none, and the build goes out without them.
+  what-to-test:
+    needs: testflight
+    if: needs.testflight.outputs.marketing != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    environment: app-store
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      BUILD_NUMBER: ${{ needs.testflight.outputs.build }}
+      MARKETING: ${{ needs.testflight.outputs.marketing }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Find the notes
+        id: notes
+        run: |
+          notes="release-notes/$MARKETING/ios.txt"
+          if [[ -f "$notes" ]]; then
+            echo "path=$notes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No $notes: add What to Test in App Store Connect."
+          fi
+
+      - name: Set What to Test
+        if: steps.notes.outputs.path != ''
+        env:
+          ASC_KEY_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+          NOTES: ${{ steps.notes.outputs.path }}
+        run: |
+          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$ASC_KEY_BASE64" | base64 --decode > "$ASC_KEY_PATH"
+          trap 'rm -f "$ASC_KEY_PATH"' EXIT
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "pyjwt[crypto]==2.10.1"
+          "$RUNNER_TEMP/venv/bin/python" ios/scripts/what_to_test.py "$BUILD_NUMBER" "$NOTES"
