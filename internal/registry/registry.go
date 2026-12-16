@@ -242,26 +242,60 @@ func (r *Registry) IsAppEnabled(ctx context.Context, did, collection string) boo
 	if err != nil {
 		return true // can't tell: as most apps are
 	}
-	// A setting saved for an app since taken out of the catalog still
-	// counts: the longest saved prefix the collection falls under, when
-	// it's longer than the catalog app's (a sub-app now listed under its
-	// parent keeps its own switch).
+	return enabledIn(prefs, collection)
+}
+
+// enabledIn says whether the saved settings let collection's notifications
+// through.
+func enabledIn(prefs map[string]bool, collection string) bool {
+	return enabledWith(prefs, collection, CatalogByCollection())
+}
+
+// enabledWith is enabledIn with the catalog's lookup given, for callers
+// asking about many collections at once.
+func enabledWith(prefs map[string]bool, collection string, catalog map[string]CatalogApp) bool {
+	// The longest saved prefix the collection falls under. One longer
+	// than the catalog app's wins: a setting saved for an app since taken
+	// out of the catalog, or a sub-app now listed under its parent. One
+	// shorter counts when it's a catalog app's own (switching Weaver,
+	// sh.weaver, off silences sh.weaver.alpha too), not when it's the
+	// switch of an app outside the catalog: switching off com.example
+	// mustn't silence a catalog app under it (com.example.app).
 	saved := ""
 	for prefix := range prefs {
 		if under(collection, prefix) && len(prefix) > len(saved) {
 			saved = prefix
 		}
 	}
-	app := MatchApp(collection, CatalogByCollection())
+	app := MatchApp(collection, catalog)
 	if app != nil {
-		if enabled, ok := prefs[app.CollectionPrefix]; ok && len(app.CollectionPrefix) >= len(saved) {
+		if len(saved) > len(app.CollectionPrefix) {
+			return prefs[saved]
+		}
+		if enabled, ok := prefs[app.CollectionPrefix]; ok {
 			return enabled
 		}
+		// The closest shorter saved prefix that's a catalog app's.
+		parent := ""
+		for prefix := range prefs {
+			if _, listed := catalog[prefix]; listed && len(prefix) > len(parent) &&
+				len(prefix) < len(app.CollectionPrefix) && under(collection, prefix) {
+				parent = prefix
+			}
+		}
+		if parent != "" {
+			return prefs[parent]
+		}
+		return !app.DefaultOff
 	}
 	if saved != "" {
 		return prefs[saved]
 	}
-	return app == nil || !app.DefaultOff // not in prefs, or unknown app
+	// Outside the catalog, never set: the switch for them all.
+	if on, ok := prefs[OtherAppsPref]; ok {
+		return on
+	}
+	return true
 }
 
 // under reports whether collection is prefix or one of its NSIDs.
@@ -319,7 +353,7 @@ func (r *Registry) AccountsOnDevice(ctx context.Context, token string) int {
 func (r *Registry) Unregister(ctx context.Context, did string) error {
 	keys := []string{
 		userKey(did), devicesKey(did), notifKey(did), appPrefsKey(did), preferredAppsKey(did),
-		pinnedAppsKey(did), userCatalogKey(did), SessionsKey(did),
+		pinnedAppsKey(did), userCatalogKey(did), SessionsKey(did), otherAppsKey(did),
 	}
 	keys = append(keys, blocks.Keys(did)...)
 	if err := unregisterScript.Run(ctx, r.rdb, keys, did).Err(); err != nil {
