@@ -93,6 +93,7 @@ data class CourierNotification(
             NotificationType.REPLY -> "replied to you$context"
             NotificationType.COMMENT -> "commented on your $subjectNoun$context"
             NotificationType.STATUS -> "posted a status$context"
+            NotificationType.LIVE -> "went live$context"
             NotificationType.REPOST -> "reposted your $subjectNoun$context"
             NotificationType.FOLLOW -> "followed you$context"
             NotificationType.MENTION -> "mentioned you$context"
@@ -154,6 +155,7 @@ enum class NotificationType {
     @SerializedName("blogPost") BLOG_POST,
     @SerializedName("thread") THREAD,
     @SerializedName("status") STATUS,
+    @SerializedName("live") LIVE,
     @SerializedName("generic") GENERIC,
     @SerializedName("unknown") UNKNOWN,
 }

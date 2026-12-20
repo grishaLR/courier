@@ -66,7 +66,7 @@ enum AppTheme: String, CaseIterable {
 
 /// The sections of Preferences. Only one is open at a time.
 enum PrefSection: Hashable {
-    case appearance, notificationTypes, bluesky, devices, connectedApps, blogs, threads, yourApps, discover, otherApps
+    case appearance, notificationTypes, bluesky, live, devices, connectedApps, blogs, threads, yourApps, discover, otherApps
 }
 
 struct PreferencesView: View {
@@ -87,6 +87,10 @@ struct PreferencesView: View {
     /// Each kind of Bluesky notification's setting: "all", "follows" or
     /// "off". Nil until loaded (the section isn't shown before).
     @State private var blueskyPrefs: [String: String]?
+    /// Whose live streams notify you. Nil until loaded, as above.
+    @State private var liveSettings: LiveSettings?
+    @State private var savingLiveLevel = false
+    @State private var liveProblem: String?
     @State private var otherApps: OtherAppsResponse?
     @State private var openSection: PrefSection?
     @State private var userAppPrefixes: Set<String> = []
@@ -172,6 +176,10 @@ struct PreferencesView: View {
 
                         if let blueskyPrefs {
                             blueskySection(blueskyPrefs)
+                        }
+
+                        if let liveSettings {
+                            liveSection(liveSettings)
                         }
 
                         Section {
@@ -639,6 +647,65 @@ struct PreferencesView: View {
         .listRowBackground(card)
     }
 
+    private func liveSection(_ settings: LiveSettings) -> some View {
+        Section {
+            sectionHeader(.live, title: "Live Streams", icon: "dot.radiowaves.left.and.right", tint: .red,
+                          count: settings.people.count)
+            if openSection == .live {
+                LiveStreamsRows(
+                    settings: Binding(get: { liveSettings ?? settings }, set: { liveSettings = $0 }),
+                    me: authManager.did,
+                    levelProblem: liveProblem,
+                    onPickLevel: setLiveLevel
+                )
+            }
+        } footer: {
+            if openSection == .live {
+                Text("Tells you when someone goes live on Stream.place. People you add notify you whatever you pick above. Streamers can ask for no notifications, and Courier respects that.")
+            }
+        }
+        .tint(Color.accentColor)
+        .listRowBackground(card)
+    }
+
+    /// Shows the level picked and saves it. One save runs at a time, and it
+    /// goes on until what's shown is what's saved, so quick changes can't
+    /// land out of order. Here, not in the rows: closing the section
+    /// mid-save mustn't start a second one.
+    private func setLiveLevel(_ level: String) {
+        guard let before = liveSettings?.level, level != before else { return }
+        liveSettings?.level = level
+        liveSettings?.quietFollows = []
+        liveProblem = nil
+        guard !savingLiveLevel else { return }
+        savingLiveLevel = true
+        // This account's, whichever is active by the time it's sent.
+        let token = authManager.sessionToken
+        Task {
+            defer { savingLiveLevel = false }
+            var saved = before
+            while let sending = liveSettings?.level {
+                var failed = false
+                do {
+                    try await APIClient.shared.setLiveLevel(sending, sessionToken: token)
+                    saved = sending
+                } catch {
+                    failed = true
+                }
+                // What the server has, failed or not (its answer may be
+                // what was lost); and who asked for no notifications
+                // depends on the level.
+                let fresh = try? await APIClient.shared.getLiveSettings(sessionToken: token)
+                if liveSettings?.level != sending { continue } // changed meanwhile
+                let level = fresh?.level ?? saved
+                liveSettings?.level = level
+                if let fresh { liveSettings?.quietFollows = fresh.quietFollows }
+                if failed && level != sending { liveProblem = "Couldn't save. Check your connection." }
+                return
+            }
+        }
+    }
+
     private func setBluesky(_ kind: String, to level: String) {
         let before = blueskyPrefs?[kind]
         blueskyPrefs?[kind] = level
@@ -1071,6 +1138,7 @@ struct PreferencesView: View {
             typePrefsLoaded = true
         }
         blueskyPrefs = try? await APIClient.shared.get("/preferences/bluesky")
+        liveSettings = try? await APIClient.shared.getLiveSettings()
         do {
             let response: UserAppsResponse = try await APIClient.shared.get("/catalog/user?actor=\(did)")
             yourApps = response.yourApps

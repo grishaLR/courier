@@ -37,7 +37,9 @@
             </intent-filter>
         </activity>
 
-        <activity android:name=".ui.inbox.MainActivity" />
+        <activity
+            android:name=".ui.inbox.MainActivity"
+            android:windowSoftInputMode="adjustResize" />
 
         <!-- A notification tap: records it, opens the post (or the inbox), shows nothing. -->
         <activity

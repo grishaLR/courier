@@ -61,6 +61,7 @@ import social.courier.app.api.ConnectableApp
 import social.courier.app.api.CatchupWindow
 import social.courier.app.api.HydrateBatchRequest
 import social.courier.app.api.HydrateRequest
+import social.courier.app.api.LiveLevelRequest
 import social.courier.app.ui.status.CatchupDismissals
 import social.courier.app.model.NotificationDetails
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -72,6 +73,7 @@ import social.courier.app.model.AppGroup
 import social.courier.app.model.AppInfo
 import social.courier.app.model.CourierNotification
 import social.courier.app.model.InboxGrouping
+import social.courier.app.model.LiveSettings
 import social.courier.app.model.NotificationType
 import social.courier.app.model.OtherAppsResponse
 import social.courier.app.service.NotificationStream
@@ -80,6 +82,8 @@ import org.unifiedpush.android.connector.UnifiedPush
 import social.courier.app.ui.common.AccountAvatar
 import social.courier.app.ui.common.OrbitLoader
 import social.courier.app.ui.common.ProfileStore
+import social.courier.app.ui.preferences.LIVE_LEVELS
+import social.courier.app.ui.preferences.LiveStreamsPeople
 import social.courier.app.ui.onboarding.OnboardingActivity
 import social.courier.app.ui.status.OutageBanner
 import social.courier.app.ui.status.StatusMonitor
@@ -1287,7 +1291,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** The sections of Preferences. Only one is open at a time. */
-    enum class PrefSection { Appearance, Delivery, Bluesky, Devices, Connected, Blogs, Threads, YourApps, Discover, OtherApps }
+    enum class PrefSection { Appearance, Delivery, Bluesky, Live, Devices, Connected, Blogs, Threads, YourApps, Discover, OtherApps }
 
     @Composable
     fun PreferencesContent(padding: PaddingValues, onShowStatus: () -> Unit) {
@@ -1298,6 +1302,9 @@ class MainActivity : ComponentActivity() {
         var appPrefs by remember { mutableStateOf(mapOf<String, Boolean>()) }
         // Each kind of Bluesky notification's setting; null until loaded.
         var blueskyPrefs by remember { mutableStateOf<Map<String, String>?>(null) }
+        // Whose live streams notify you; null until loaded.
+        var liveSettings by remember { mutableStateOf<LiveSettings?>(null) }
+        var savingLiveLevel by remember { mutableStateOf(false) }
         var otherApps by remember { mutableStateOf<OtherAppsResponse?>(null) }
         var blogSubs by remember { mutableStateOf(listOf<BlogSub>()) }
         var isLoading by remember { mutableStateOf(true) }
@@ -1340,6 +1347,7 @@ class MainActivity : ComponentActivity() {
             otherApps = runCatching { ApiClient.api.getOtherApps(bearer) }.getOrNull()
 
             blueskyPrefs = runCatching { ApiClient.api.getBlueskyPrefs(bearer) }.getOrNull()
+            liveSettings = runCatching { ApiClient.api.getLiveSettings(bearer) }.getOrNull()
 
             var subs = runCatching { ApiClient.api.getBlogSubs(bearer) }.getOrDefault(emptyList())
             if (subs.isEmpty()) {
@@ -1379,6 +1387,42 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        // Shows the level picked and saves it. One save runs at a time, and
+        // it goes on until what's shown is what's saved, so quick changes
+        // can't land out of order. Leaving Preferences doesn't stop it.
+        fun pickLiveLevel(level: String) {
+            val before = liveSettings?.level ?: return
+            val token = authManager.sessionToken ?: return
+            liveSettings = liveSettings?.copy(level = level, quietFollows = emptyList())
+            if (savingLiveLevel) return
+            savingLiveLevel = true
+            lifecycleScope.launch {
+                try {
+                    var saved = before
+                    while (true) {
+                        val sending = liveSettings?.level ?: return@launch
+                        val result = runCatching { ApiClient.api.setLiveLevel("Bearer $token", LiveLevelRequest(sending)) }
+                            .rethrowCancellation()
+                        if (result.isSuccess) saved = sending
+                        // What the server has, failed or not (its answer may
+                        // be what was lost); and who asked for no
+                        // notifications depends on the level.
+                        val fresh = runCatching { ApiClient.api.getLiveSettings("Bearer $token") }
+                            .rethrowCancellation().getOrNull()
+                        if (liveSettings?.level != sending) continue // changed meanwhile
+                        val now = fresh?.level ?: saved
+                        liveSettings = liveSettings?.copy(level = now, quietFollows = fresh?.quietFollows.orEmpty())
+                        if (result.isFailure && now != sending) {
+                            Toast.makeText(this@MainActivity, "Couldn't save. Check your connection.", Toast.LENGTH_SHORT).show()
+                        }
+                        return@launch
+                    }
+                } finally {
+                    savingLiveLevel = false
+                }
+            }
+        }
+
         fun toggle(section: PrefSection) {
             open = if (open == section) null else section
         }
@@ -1410,7 +1454,9 @@ class MainActivity : ComponentActivity() {
         }
 
         LazyColumn(
-            modifier = Modifier.padding(padding),
+            // Above the keyboard too (it covers the tab bar, which padding
+            // already leaves room for).
+            modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -1463,12 +1509,15 @@ class MainActivity : ComponentActivity() {
                             // The kinds the server gives: likes and reposts of
                             // your reposts only once Bluesky is connected.
                             BLUESKY_KINDS.filter { it.first in prefs }.forEach { (key, title) ->
-                                BlueskyKindRow(title, prefs[key] ?: "all") { level ->
+                                LevelRow(title, prefs[key] ?: "all", BLUESKY_LEVELS) { level ->
                                     val before = blueskyPrefs?.get(key)
                                     blueskyPrefs = blueskyPrefs.orEmpty() + (key to level)
-                                    scope.launch {
+                                    // Not scope: leaving Preferences would stop the
+                                    // save, and read as a failed one.
+                                    lifecycleScope.launch {
                                         val token = authManager.sessionToken ?: return@launch
                                         runCatching { ApiClient.api.setBlueskyPrefs("Bearer $token", mapOf(key to level)) }
+                                            .rethrowCancellation()
                                             .onFailure {
                                                 // Not saved: show what is, unless a
                                                 // later change replaced it.
@@ -1486,6 +1535,33 @@ class MainActivity : ComponentActivity() {
                             }
                             Text(
                                 "Who each kind of Bluesky notification comes from. Off stops its pushes and keeps it out of your inbox.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            liveSettings?.let { live ->
+                item {
+                    PrefCard {
+                        SectionHeader(
+                            "Live Streams", Icons.Default.Sensors, Color(0xFFE53935),
+                            open == PrefSection.Live, count = live.people.size,
+                        ) { toggle(PrefSection.Live) }
+                        if (open == PrefSection.Live) {
+                            LevelRow("People who go live", live.level, LIVE_LEVELS, ::pickLiveLevel)
+                            LiveStreamsPeople(
+                                live,
+                                me = authManager.did,
+                                bearer = { "Bearer ${authManager.sessionToken}" },
+                                requests = lifecycleScope,
+                                update = { change -> liveSettings = liveSettings?.let(change) },
+                            )
+                            Text(
+                                "Tells you when someone goes live on Stream.place. People you add notify you whatever you pick above. Streamers can ask for no notifications, and Courier respects that.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -2007,9 +2083,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** One kind of Bluesky notification and who it comes from, picked from a menu. */
+    /** A kind of notification and who it comes from, picked from a menu of [levels]. */
     @Composable
-    fun BlueskyKindRow(title: String, level: String, onPick: (String) -> Unit) {
+    fun LevelRow(title: String, level: String, levels: List<Pair<String, String>>, onPick: (String) -> Unit) {
         var menuOpen by remember { mutableStateOf(false) }
         Box {
             Row(
@@ -2019,14 +2095,14 @@ class MainActivity : ComponentActivity() {
             ) {
                 Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                 Text(
-                    BLUESKY_LEVELS.firstOrNull { it.first == level }?.second ?: "Everyone",
+                    (levels.firstOrNull { it.first == level } ?: levels.first()).second,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                BLUESKY_LEVELS.forEach { (value, label) ->
+                levels.forEach { (value, label) ->
                     DropdownMenuItem(
                         text = { Text(label) },
                         onClick = { menuOpen = false; if (value != level) onPick(value) },
@@ -2147,6 +2223,7 @@ internal fun iconForType(type: NotificationType?): ImageVector = when (type) {
     NotificationType.BLOG_POST -> Icons.Default.Description
     NotificationType.THREAD -> Icons.Default.Forum
     NotificationType.STATUS -> Icons.Default.Mood
+    NotificationType.LIVE -> Icons.Default.Sensors
     NotificationType.GENERIC, NotificationType.UNKNOWN, null -> Icons.Default.Notifications
 }
 
@@ -2172,6 +2249,7 @@ internal fun colorForType(type: NotificationType?): Color = when (type) {
     NotificationType.BLOG_POST -> Color(0xFF2196F3)
     NotificationType.THREAD -> Color(0xFF30B0C7)
     NotificationType.STATUS -> Color(0xFFFF9800)
+    NotificationType.LIVE -> Color(0xFFE53935)
     NotificationType.GENERIC, NotificationType.UNKNOWN, null -> Color.Gray
 }
 
@@ -2181,6 +2259,10 @@ internal val BLUESKY_KINDS = listOf(
     "repost" to "Reposts", "repostViaRepost" to "Reposts of your reposts",
     "follow" to "Follows", "reply" to "Replies", "mention" to "Mentions", "quote" to "Quotes",
 )
+
+/** Cancelled isn't failed: passes a cancellation on instead of keeping it as a failure. */
+private fun <T> Result<T>.rethrowCancellation(): Result<T> =
+    onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
 
 /** Who a kind comes from: its saved value and its label. */
 internal val BLUESKY_LEVELS = listOf("all" to "Everyone", "follows" to "People you follow", "off" to "Off")

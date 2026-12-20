@@ -321,6 +321,40 @@ actor APIClient {
         try checkResponse(response)
     }
 
+    // MARK: - Live Streams
+
+    /// Whose streams on Stream.place notify you.
+    /// `sessionToken`: the account's (default: the active one).
+    func getLiveSettings(sessionToken: String? = nil) async throws -> LiveSettings {
+        let req = try makeRequest("/preferences/live", method: "GET", sessionToken: sessionToken)
+        let (data, response) = try await session.data(for: req)
+        try checkResponse(response)
+        return try JSONDecoder().decode(LiveSettings.self, from: data)
+    }
+
+    func setLiveLevel(_ level: String, sessionToken: String? = nil) async throws {
+        var req = try makeRequest("/preferences/live", method: "PUT", sessionToken: sessionToken)
+        req.httpBody = try JSONEncoder().encode(["level": level])
+        let (_, response) = try await session.data(for: req)
+        try checkResponse(response)
+    }
+
+    /// Adds someone by DID or full handle. 404: no such account; 409: the
+    /// list is full.
+    func addLivePerson(_ actor: String) async throws -> LiveSettings.Person {
+        var req = try makeRequest("/preferences/live/people", method: "POST")
+        req.httpBody = try JSONEncoder().encode(["actor": actor])
+        let (data, response) = try await session.data(for: req)
+        try checkResponse(response)
+        return try JSONDecoder().decode(LiveSettings.Person.self, from: data)
+    }
+
+    func removeLivePerson(_ did: String) async throws {
+        let req = try makeRequest("/preferences/live/people?did=\(did)", method: "DELETE")
+        let (_, response) = try await session.data(for: req)
+        try checkResponse(response)
+    }
+
     // MARK: - Per-app Preferences
 
     /// Turns one app's notifications on or off; the server keeps the

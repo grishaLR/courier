@@ -22,6 +22,7 @@ enum NotificationType: String, Codable, CaseIterable {
     case blogPost
     case thread
     case status
+    case live
     case generic
     case unknown
 
@@ -53,6 +54,7 @@ enum NotificationType: String, Codable, CaseIterable {
         case .blogPost: return "New Posts"
         case .thread: return "Threads"
         case .status: return "Statuses"
+        case .live: return "Live Streams"
         case .generic: return "Other"
         case .unknown: return "Other"
         }
@@ -81,6 +83,7 @@ enum NotificationType: String, Codable, CaseIterable {
         case .blogPost: return "doc.text.fill"
         case .thread: return "bubble.left.and.bubble.right.fill"
         case .status: return "face.smiling"
+        case .live: return "dot.radiowaves.left.and.right"
         case .generic: return "bell.fill"
         case .unknown: return "bell.fill"
         }

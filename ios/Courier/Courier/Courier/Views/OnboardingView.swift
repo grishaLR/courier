@@ -1,14 +1,5 @@
 import SwiftUI
 
-struct ActorResult: Codable, Identifiable {
-    let did: String
-    let handle: String
-    let displayName: String?
-    let avatar: String?
-
-    var id: String { did }
-}
-
 struct OnboardingView: View {
     @EnvironmentObject var authManager: AuthManager
     @EnvironmentObject var pushManager: PushManager
@@ -90,27 +81,7 @@ struct OnboardingView: View {
                                     handleInput = actor.handle
                                     suggestions = []
                                 } label: {
-                                    HStack(spacing: 10) {
-                                        AsyncImage(url: actor.avatar.flatMap { URL(string: $0) }) { image in
-                                            image.resizable().scaledToFill()
-                                        } placeholder: {
-                                            Circle().fill(.quaternary)
-                                        }
-                                        .frame(width: 32, height: 32)
-                                        .clipShape(Circle())
-
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            if let displayName = actor.displayName, !displayName.isEmpty {
-                                                Text(displayName)
-                                                    .font(.subheadline.bold())
-                                                    .foregroundStyle(.primary)
-                                            }
-                                            Text("@\(actor.handle)")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                    }
+                                    ActorRow(actor: actor)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
                                     .contentShape(Rectangle())
@@ -166,28 +137,11 @@ struct OnboardingView: View {
         }
     }
 
-    /// A typed handle as a match's would read: no leading "@".
-    private func picked(_ query: String) -> String {
-        query.hasPrefix("@") ? String(query.dropFirst()) : query
-    }
-
     private func searchActors(query: String) async {
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        guard let url = URL(string: "https://typeahead.waow.tech/xrpc/app.bsky.actor.searchActorsTypeahead?q=\(encoded)&limit=6") else { return }
-
-        do {
-            var req = URLRequest(url: url)
-            req.addValue("courier.social", forHTTPHeaderField: "X-Client")
-            let (data, _) = try await URLSession.shared.data(for: req)
-            let result = try JSONDecoder().decode(TypeaheadResponse.self, from: data)
-            if !Task.isCancelled {
-                // Not for the handle just picked: only it would match.
-                suggestions = result.actors.count == 1 && result.actors[0].handle == picked(query) ? [] : result.actors
-            }
-        } catch {
-            if !Task.isCancelled {
-                suggestions = []
-            }
+        let actors = (try? await ActorSearch.typeahead(query)) ?? []
+        if !Task.isCancelled {
+            // Not for the handle just picked: only it would match.
+            suggestions = actors.count == 1 && actors[0].handle == ActorSearch.handle(from: query) ? [] : actors
         }
     }
 
@@ -207,8 +161,4 @@ struct OnboardingView: View {
 
         isLoading = false
     }
-}
-
-private struct TypeaheadResponse: Codable {
-    let actors: [ActorResult]
 }

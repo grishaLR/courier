@@ -134,6 +134,10 @@ data class OAuthStartRequest(val handle: String, val mobile: Boolean = true, val
 data class OAuthStartResponse(val authorizationURL: String, val state: String)
 data class OAuthExchangeResponse(val sessionToken: String, val did: String)
 
+/** A DID, or a handle typed in full. */
+data class AddLivePersonRequest(val actor: String)
+data class LiveLevelRequest(val level: String)
+
 interface CourierApi {
     // OAuth
     @POST("auth/oauth/start")
@@ -166,6 +170,23 @@ interface CourierApi {
         @Header("Authorization") bearer: String,
         @Body prefs: Map<String, String>
     ): StatusResponse
+
+    /** Whose streams on Stream.place notify you. */
+    @GET("preferences/live")
+    suspend fun getLiveSettings(@Header("Authorization") bearer: String): social.courier.app.model.LiveSettings
+
+    @PUT("preferences/live")
+    suspend fun setLiveLevel(@Header("Authorization") bearer: String, @Body body: LiveLevelRequest): StatusResponse
+
+    /** 404: no such account; 409: the list is full. */
+    @POST("preferences/live/people")
+    suspend fun addLivePerson(
+        @Header("Authorization") bearer: String,
+        @Body body: AddLivePersonRequest
+    ): social.courier.app.model.LivePerson
+
+    @DELETE("preferences/live/people")
+    suspend fun removeLivePerson(@Header("Authorization") bearer: String, @Query("did") did: String): StatusResponse
 
     @PUT("preferences")
     suspend fun updatePreferences(
