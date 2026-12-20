@@ -321,6 +321,36 @@ actor APIClient {
         try checkResponse(response)
     }
 
+    // MARK: - Live Streams
+
+    /// Whose streams on Stream.place notify you.
+    func getLiveSettings() async throws -> LiveSettings {
+        return try await get("/preferences/live")
+    }
+
+    func setLiveLevel(_ level: String) async throws {
+        var req = try makeRequest("/preferences/live", method: "PUT")
+        req.httpBody = try JSONEncoder().encode(["level": level])
+        let (_, response) = try await session.data(for: req)
+        try checkResponse(response)
+    }
+
+    /// Adds someone by DID or full handle. 404: no such account; 409: the
+    /// list is full.
+    func addLivePerson(_ actor: String) async throws -> LiveSettings.Person {
+        var req = try makeRequest("/preferences/live/people", method: "POST")
+        req.httpBody = try JSONEncoder().encode(["actor": actor])
+        let (data, response) = try await session.data(for: req)
+        try checkResponse(response)
+        return try JSONDecoder().decode(LiveSettings.Person.self, from: data)
+    }
+
+    func removeLivePerson(_ did: String) async throws {
+        let req = try makeRequest("/preferences/live/people?did=\(did)", method: "DELETE")
+        let (_, response) = try await session.data(for: req)
+        try checkResponse(response)
+    }
+
     // MARK: - Per-app Preferences
 
     /// Turns one app's notifications on or off; the server keeps the

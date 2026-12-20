@@ -798,6 +798,7 @@ extension NotificationType {
         case .blogPost: return .blue
         case .thread: return .teal
         case .status: return .orange
+        case .live: return .red
         case .generic: return .gray
         case .unknown: return .gray
         }

@@ -90,6 +90,7 @@ struct CourierNotification: Codable, Identifiable, Equatable {
         case .reply: return "replied to you\(context)"
         case .comment: return "commented on your \(subjectNoun)\(context)"
         case .status: return "posted a status\(context)"
+        case .live: return "went live\(context)"
         case .repost: return "reposted your \(subjectNoun)\(context)"
         case .follow: return "followed you\(context)"
         case .mention: return "mentioned you\(context)"

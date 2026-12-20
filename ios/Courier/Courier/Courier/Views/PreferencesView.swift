@@ -66,7 +66,7 @@ enum AppTheme: String, CaseIterable {
 
 /// The sections of Preferences. Only one is open at a time.
 enum PrefSection: Hashable {
-    case appearance, notificationTypes, bluesky, devices, connectedApps, blogs, threads, yourApps, discover, otherApps
+    case appearance, notificationTypes, bluesky, live, devices, connectedApps, blogs, threads, yourApps, discover, otherApps
 }
 
 struct PreferencesView: View {
@@ -87,6 +87,8 @@ struct PreferencesView: View {
     /// Each kind of Bluesky notification's setting: "all", "follows" or
     /// "off". Nil until loaded (the section isn't shown before).
     @State private var blueskyPrefs: [String: String]?
+    /// Whose live streams notify you. Nil until loaded, as above.
+    @State private var liveSettings: LiveSettings?
     @State private var otherApps: OtherAppsResponse?
     @State private var openSection: PrefSection?
     @State private var userAppPrefixes: Set<String> = []
@@ -172,6 +174,10 @@ struct PreferencesView: View {
 
                         if let blueskyPrefs {
                             blueskySection(blueskyPrefs)
+                        }
+
+                        if let liveSettings {
+                            liveSection(liveSettings)
                         }
 
                         Section {
@@ -639,6 +645,25 @@ struct PreferencesView: View {
         .listRowBackground(card)
     }
 
+    private func liveSection(_ settings: LiveSettings) -> some View {
+        Section {
+            sectionHeader(.live, title: "Live Streams", icon: "dot.radiowaves.left.and.right", tint: .red,
+                          count: settings.people.count)
+            if openSection == .live {
+                LiveStreamsRows(
+                    settings: Binding(get: { liveSettings ?? settings }, set: { liveSettings = $0 }),
+                    me: authManager.did
+                )
+            }
+        } footer: {
+            if openSection == .live {
+                Text("Tells you when someone goes live on Stream.place. People you add notify you whatever you pick above. Streamers can ask for no notifications, and Courier respects that.")
+            }
+        }
+        .tint(Color.accentColor)
+        .listRowBackground(card)
+    }
+
     private func setBluesky(_ kind: String, to level: String) {
         let before = blueskyPrefs?[kind]
         blueskyPrefs?[kind] = level
@@ -1071,6 +1096,7 @@ struct PreferencesView: View {
             typePrefsLoaded = true
         }
         blueskyPrefs = try? await APIClient.shared.get("/preferences/bluesky")
+        liveSettings = try? await APIClient.shared.getLiveSettings()
         do {
             let response: UserAppsResponse = try await APIClient.shared.get("/catalog/user?actor=\(did)")
             yourApps = response.yourApps

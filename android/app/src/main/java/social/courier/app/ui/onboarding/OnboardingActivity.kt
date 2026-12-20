@@ -22,9 +22,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextRange
@@ -34,7 +32,6 @@ import androidx.compose.ui.unit.dp
 import social.courier.app.BuildConfig
 import social.courier.app.service.PushTransport
 import social.courier.app.R
-import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,6 +41,7 @@ import kotlinx.coroutines.launch
 import social.courier.app.CourierApplication
 import social.courier.app.service.ActorSearchResult
 import social.courier.app.service.searchActorsTypeahead
+import social.courier.app.ui.common.ActorRow
 import social.courier.app.ui.inbox.MainActivity
 import social.courier.app.ui.theme.CourierTheme
 
@@ -245,8 +243,9 @@ class OnboardingActivity : ComponentActivity() {
                         elevation = CardDefaults.cardElevation(4.dp),
                     ) {
                         suggestions.forEach { actor ->
-                            Row(
-                                modifier = Modifier
+                            ActorRow(
+                                actor,
+                                Modifier
                                     .fillMaxWidth()
                                     .clickable {
                                         val h = actor.handle
@@ -254,26 +253,7 @@ class OnboardingActivity : ComponentActivity() {
                                         showSuggestions = false
                                     }
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                AsyncImage(
-                                    model = actor.avatar,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(32.dp).clip(CircleShape),
-                                    contentScale = ContentScale.Crop,
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Column {
-                                    actor.displayName?.let {
-                                        Text(it, style = MaterialTheme.typography.bodyMedium)
-                                    }
-                                    Text(
-                                        "@${actor.handle}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
+                            )
                         }
                     }
                 }
