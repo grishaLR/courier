@@ -1,0 +1,9 @@
+New: know when people go live on Stream.place.
+
+In Preferences → Live Streams, choose mutuals or everyone you follow, or add people by handle. It's off until you turn it on. If a streamer asks for no notifications, Courier respects that and shows you who asked.
+
+Please try:
+- Adding someone who streams often, then waiting for them to go live
+- Pressing and holding the notification: it should show the stream's title and picture
+- Switching between Off, Mutuals and People you follow
+- Signing in or adding an account: the handle search was reworked and should feel the same as before
