@@ -575,8 +575,9 @@ func main() {
 		}
 		// An app outside the catalog is listed for its switch, on or off.
 		reg.NoteOtherApp(context.Background(), did, notif.Collection)
-		// Check per-app preferences
-		if !reg.IsAppEnabled(context.Background(), did, notif.Collection) {
+		// Check per-app preferences (live streams have their own setting:
+		// see liveWatcher)
+		if notif.Type != classifier.Live && !reg.IsAppEnabled(context.Background(), did, notif.Collection) {
 			log.Printf("🔍 app: user %s has %s disabled", did, notif.Collection)
 			return nil, false
 		}

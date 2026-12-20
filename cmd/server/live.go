@@ -42,6 +42,10 @@ var liveRetry = []time.Duration{15 * time.Second, time.Minute, 5 * time.Minute}
 // lasts, so only its creation is news. One whose streamer asked for no
 // notifications tells nobody, and that they asked is remembered, for the
 // settings to say so.
+//
+// Stream.place's own switch isn't asked: the apps save every app someone
+// isn't on as switched off, which would silence most viewers. This setting
+// is off until chosen, so it's switch enough.
 type liveWatcher struct {
 	sc      *svc.Client
 	appView string
@@ -193,7 +197,7 @@ func (w *liveWatcher) deliver(ctx context.Context, j liveJob) (failed []string) 
 	levels := map[string]string{}
 	var ask []string
 	for _, did := range users {
-		if did == j.streamer || !w.reg.IsAppEnabled(ctx, did, resolver.LiveCollection) {
+		if did == j.streamer {
 			continue
 		}
 		added, err := w.reg.HasLivePerson(ctx, did, j.streamer)

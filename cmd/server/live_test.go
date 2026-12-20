@@ -132,12 +132,12 @@ func TestLiveWhoIsTold(t *testing.T) {
 	wantTold(t, "already over", r.send("create", `{"title":"x","endedAt":"2026-12-20T15:00:00Z"}`))
 	wantTold(t, "setting left out", r.send("create", `{"title":"x"}`), mutual, added)
 
-	// Stream.place switched off in Your Apps: nothing, even for added people.
+	// The apps save apps someone isn't on as off: that isn't a choice
+	// about streams they watch.
 	r.reg.SetAppPreferences(ctx, added, map[string]bool{"place.stream": false})
-	wantTold(t, "app off", r.send("create", onAir), mutual)
+	wantTold(t, "not on Stream.place", r.send("create", onAir), mutual, added)
 
 	r.reg.RemoveLivePerson(ctx, added, streamer)
-	r.reg.SetAppPreferences(ctx, added, map[string]bool{"place.stream": true})
 	wantTold(t, "removed", r.send("create", onAir), mutual)
 }
 
