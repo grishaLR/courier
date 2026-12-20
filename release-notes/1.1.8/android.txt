@@ -1,0 +1,3 @@
+New: know when people go live on Stream.place. In Preferences → Live Streams, choose mutuals or everyone you follow, or add people by handle. It's off until you turn it on. If a streamer asks for no notifications, Courier respects that and shows you who asked.
+
+Fixed: changing a Bluesky setting and leaving Preferences right away no longer says it couldn't save.
