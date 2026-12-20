@@ -1304,6 +1304,7 @@ class MainActivity : ComponentActivity() {
         var blueskyPrefs by remember { mutableStateOf<Map<String, String>?>(null) }
         // Whose live streams notify you; null until loaded.
         var liveSettings by remember { mutableStateOf<LiveSettings?>(null) }
+        var savingLiveLevel by remember { mutableStateOf(false) }
         var otherApps by remember { mutableStateOf<OtherAppsResponse?>(null) }
         var blogSubs by remember { mutableStateOf(listOf<BlogSub>()) }
         var isLoading by remember { mutableStateOf(true) }
@@ -1386,6 +1387,42 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        // Shows the level picked and saves it. One save runs at a time, and
+        // it goes on until what's shown is what's saved, so quick changes
+        // can't land out of order. Leaving Preferences doesn't stop it.
+        fun pickLiveLevel(level: String) {
+            val before = liveSettings?.level ?: return
+            val token = authManager.sessionToken ?: return
+            liveSettings = liveSettings?.copy(level = level, quietFollows = emptyList())
+            if (savingLiveLevel) return
+            savingLiveLevel = true
+            lifecycleScope.launch {
+                try {
+                    var saved = before
+                    while (true) {
+                        val sending = liveSettings?.level ?: return@launch
+                        val result = runCatching { ApiClient.api.setLiveLevel("Bearer $token", LiveLevelRequest(sending)) }
+                            .rethrowCancellation()
+                        if (result.isSuccess) saved = sending
+                        // What the server has, failed or not (its answer may
+                        // be what was lost); and who asked for no
+                        // notifications depends on the level.
+                        val fresh = runCatching { ApiClient.api.getLiveSettings("Bearer $token") }
+                            .rethrowCancellation().getOrNull()
+                        if (liveSettings?.level != sending) continue // changed meanwhile
+                        val now = fresh?.level ?: saved
+                        liveSettings = liveSettings?.copy(level = now, quietFollows = fresh?.quietFollows.orEmpty())
+                        if (result.isFailure && now != sending) {
+                            Toast.makeText(this@MainActivity, "Couldn't save. Check your connection.", Toast.LENGTH_SHORT).show()
+                        }
+                        return@launch
+                    }
+                } finally {
+                    savingLiveLevel = false
+                }
+            }
+        }
+
         fun toggle(section: PrefSection) {
             open = if (open == section) null else section
         }
@@ -1417,7 +1454,9 @@ class MainActivity : ComponentActivity() {
         }
 
         LazyColumn(
-            modifier = Modifier.padding(padding),
+            // Above the keyboard too (it covers the tab bar, which padding
+            // already leaves room for).
+            modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -1473,9 +1512,12 @@ class MainActivity : ComponentActivity() {
                                 LevelRow(title, prefs[key] ?: "all", BLUESKY_LEVELS) { level ->
                                     val before = blueskyPrefs?.get(key)
                                     blueskyPrefs = blueskyPrefs.orEmpty() + (key to level)
-                                    scope.launch {
+                                    // Not scope: leaving Preferences would stop the
+                                    // save, and read as a failed one.
+                                    lifecycleScope.launch {
                                         val token = authManager.sessionToken ?: return@launch
                                         runCatching { ApiClient.api.setBlueskyPrefs("Bearer $token", mapOf(key to level)) }
+                                            .rethrowCancellation()
                                             .onFailure {
                                                 // Not saved: show what is, unless a
                                                 // later change replaced it.
@@ -1510,30 +1552,12 @@ class MainActivity : ComponentActivity() {
                             open == PrefSection.Live, count = live.people.size,
                         ) { toggle(PrefSection.Live) }
                         if (open == PrefSection.Live) {
-                            LevelRow("People who go live", live.level, LIVE_LEVELS) { level ->
-                                val before = live.level
-                                liveSettings = liveSettings?.copy(level = level, quietFollows = emptyList())
-                                scope.launch {
-                                    val token = authManager.sessionToken ?: return@launch
-                                    runCatching { ApiClient.api.setLiveLevel("Bearer $token", LiveLevelRequest(level)) }
-                                        .onFailure {
-                                            // Not saved: show what is, unless a
-                                            // later change replaced it.
-                                            if (liveSettings?.level == level) liveSettings = liveSettings?.copy(level = before)
-                                            Toast.makeText(this@MainActivity, "Couldn't save. Check your connection.", Toast.LENGTH_SHORT).show()
-                                        }
-                                    // Who asked for no notifications depends on the level.
-                                    runCatching { ApiClient.api.getLiveSettings("Bearer $token") }.onSuccess { fresh ->
-                                        if (fresh.level == liveSettings?.level) {
-                                            liveSettings = liveSettings?.copy(quietFollows = fresh.quietFollows)
-                                        }
-                                    }
-                                }
-                            }
+                            LevelRow("People who go live", live.level, LIVE_LEVELS, ::pickLiveLevel)
                             LiveStreamsPeople(
                                 live,
                                 me = authManager.did,
                                 bearer = { "Bearer ${authManager.sessionToken}" },
+                                requests = lifecycleScope,
                                 update = { change -> liveSettings = liveSettings?.let(change) },
                             )
                             Text(
@@ -2235,6 +2259,10 @@ internal val BLUESKY_KINDS = listOf(
     "repost" to "Reposts", "repostViaRepost" to "Reposts of your reposts",
     "follow" to "Follows", "reply" to "Replies", "mention" to "Mentions", "quote" to "Quotes",
 )
+
+/** Cancelled isn't failed: passes a cancellation on instead of keeping it as a failure. */
+private fun <T> Result<T>.rethrowCancellation(): Result<T> =
+    onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
 
 /** Who a kind comes from: its saved value and its label. */
 internal val BLUESKY_LEVELS = listOf("all" to "Everyone", "follows" to "People you follow", "off" to "Off")

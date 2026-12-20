@@ -324,12 +324,16 @@ actor APIClient {
     // MARK: - Live Streams
 
     /// Whose streams on Stream.place notify you.
-    func getLiveSettings() async throws -> LiveSettings {
-        return try await get("/preferences/live")
+    /// `sessionToken`: the account's (default: the active one).
+    func getLiveSettings(sessionToken: String? = nil) async throws -> LiveSettings {
+        let req = try makeRequest("/preferences/live", method: "GET", sessionToken: sessionToken)
+        let (data, response) = try await session.data(for: req)
+        try checkResponse(response)
+        return try JSONDecoder().decode(LiveSettings.self, from: data)
     }
 
-    func setLiveLevel(_ level: String) async throws {
-        var req = try makeRequest("/preferences/live", method: "PUT")
+    func setLiveLevel(_ level: String, sessionToken: String? = nil) async throws {
+        var req = try makeRequest("/preferences/live", method: "PUT", sessionToken: sessionToken)
         req.httpBody = try JSONEncoder().encode(["level": level])
         let (_, response) = try await session.data(for: req)
         try checkResponse(response)

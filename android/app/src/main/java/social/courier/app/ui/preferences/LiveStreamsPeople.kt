@@ -1,11 +1,14 @@
 package social.courier.app.ui.preferences
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -23,7 +26,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +33,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
@@ -50,13 +53,17 @@ internal val LIVE_LEVELS = listOf("off" to "Off", "mutuals" to "Mutuals", "follo
  * Preferences' Live Streams section, below its level: who asked for no
  * notifications, a field to add people, and the people added. [update]
  * changes the settings as they are when it runs, so a slow answer can't
- * undo a later change.
+ * undo a later change. [requests] runs what's sent to the server: it
+ * outlives this section, so closing it or scrolling it away doesn't stop
+ * an add or a removal halfway.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LiveStreamsPeople(
     settings: LiveSettings,
     me: String?,
     bearer: () -> String,
+    requests: CoroutineScope,
     update: ((LiveSettings) -> LiveSettings) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
@@ -66,7 +73,7 @@ fun LiveStreamsPeople(
     var showingQuiet by remember { mutableStateOf(false) }
     // Who the DIDs are, as far as they've loaded.
     var profiles by remember { mutableStateOf(mapOf<String, ActorSearchResult>()) }
-    val scope = rememberCoroutineScope()
+    val fieldAndMatches = remember { BringIntoViewRequester() }
 
     fun actor(did: String) = profiles[did] ?: ActorSearchResult(did = did, handle = did)
 
@@ -92,7 +99,7 @@ fun LiveStreamsPeople(
         if (adding || who.isEmpty()) return
         adding = true
         problem = null
-        scope.launch {
+        requests.launch {
             val result = runCatching { ApiClient.api.addLivePerson(bearer(), AddLivePersonRequest(who)) }
             adding = false
             result.onSuccess { person ->
@@ -114,7 +121,7 @@ fun LiveStreamsPeople(
 
     fun remove(person: LivePerson) {
         problem = null
-        scope.launch {
+        requests.launch {
             runCatching { ApiClient.api.removeLivePerson(bearer(), person.did) }
                 .onSuccess { update { s -> s.copy(people = s.people.filter { it.did != person.did }) } }
                 .onFailure { if (it !is CancellationException) problem = "Couldn't remove them. Check your connection." }
@@ -153,34 +160,42 @@ fun LiveStreamsPeople(
             }
         }
 
-        // Enter adds a handle typed in full, for when the matches don't
-        // list it or couldn't load.
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            label = { Text("Add someone by handle") },
-            singleLine = true,
-            enabled = !adding,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done,
-            ),
-            keyboardActions = KeyboardActions(onDone = {
-                val typed = query.trim().removePrefix("@")
-                add(typed, matches.firstOrNull { it.handle.equals(typed, ignoreCase = true) })
-            }),
-            trailingIcon = if (adding) {
-                { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) }
-            } else null,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        )
         val added = settings.people.map { it.did }.toSet()
-        matches.filter { it.did !in added && it.did != me }.forEach { match ->
-            ActorRow(
-                match,
-                Modifier.fillMaxWidth()
-                    .clickable(enabled = !adding, onClickLabel = "Add") { add(match.did, match) }
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+        val listed = matches.filter { it.did !in added && it.did != me }
+        // The keyboard leaves room for the field alone: bring its matches
+        // into view with it.
+        LaunchedEffect(listed) {
+            if (listed.isNotEmpty()) fieldAndMatches.bringIntoView()
+        }
+        Column(Modifier.fillMaxWidth().bringIntoViewRequester(fieldAndMatches)) {
+            // Enter adds a handle typed in full, for when the matches don't
+            // list it or couldn't load.
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = { Text("Add someone by handle") },
+                singleLine = true,
+                enabled = !adding,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = {
+                    val typed = query.trim().removePrefix("@")
+                    add(typed, matches.firstOrNull { it.handle.equals(typed, ignoreCase = true) })
+                }),
+                trailingIcon = if (adding) {
+                    { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) }
+                } else null,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             )
+            listed.forEach { match ->
+                ActorRow(
+                    match,
+                    Modifier.fillMaxWidth()
+                        .clickable(enabled = !adding, onClickLabel = "Add") { add(match.did, match) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+            }
         }
         problem?.let {
             Text(

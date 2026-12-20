@@ -89,6 +89,8 @@ struct PreferencesView: View {
     @State private var blueskyPrefs: [String: String]?
     /// Whose live streams notify you. Nil until loaded, as above.
     @State private var liveSettings: LiveSettings?
+    @State private var savingLiveLevel = false
+    @State private var liveProblem: String?
     @State private var otherApps: OtherAppsResponse?
     @State private var openSection: PrefSection?
     @State private var userAppPrefixes: Set<String> = []
@@ -652,7 +654,9 @@ struct PreferencesView: View {
             if openSection == .live {
                 LiveStreamsRows(
                     settings: Binding(get: { liveSettings ?? settings }, set: { liveSettings = $0 }),
-                    me: authManager.did
+                    me: authManager.did,
+                    levelProblem: liveProblem,
+                    onPickLevel: setLiveLevel
                 )
             }
         } footer: {
@@ -662,6 +666,44 @@ struct PreferencesView: View {
         }
         .tint(Color.accentColor)
         .listRowBackground(card)
+    }
+
+    /// Shows the level picked and saves it. One save runs at a time, and it
+    /// goes on until what's shown is what's saved, so quick changes can't
+    /// land out of order. Here, not in the rows: closing the section
+    /// mid-save mustn't start a second one.
+    private func setLiveLevel(_ level: String) {
+        guard let before = liveSettings?.level, level != before else { return }
+        liveSettings?.level = level
+        liveSettings?.quietFollows = []
+        liveProblem = nil
+        guard !savingLiveLevel else { return }
+        savingLiveLevel = true
+        // This account's, whichever is active by the time it's sent.
+        let token = authManager.sessionToken
+        Task {
+            defer { savingLiveLevel = false }
+            var saved = before
+            while let sending = liveSettings?.level {
+                var failed = false
+                do {
+                    try await APIClient.shared.setLiveLevel(sending, sessionToken: token)
+                    saved = sending
+                } catch {
+                    failed = true
+                }
+                // What the server has, failed or not (its answer may be
+                // what was lost); and who asked for no notifications
+                // depends on the level.
+                let fresh = try? await APIClient.shared.getLiveSettings(sessionToken: token)
+                if liveSettings?.level != sending { continue } // changed meanwhile
+                let level = fresh?.level ?? saved
+                liveSettings?.level = level
+                if let fresh { liveSettings?.quietFollows = fresh.quietFollows }
+                if failed && level != sending { liveProblem = "Couldn't save. Check your connection." }
+                return
+            }
+        }
     }
 
     private func setBluesky(_ kind: String, to level: String) {

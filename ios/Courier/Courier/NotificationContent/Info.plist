@@ -30,6 +30,7 @@
 				<string>blogPost</string>
 				<string>thread</string>
 				<string>status</string>
+				<string>live</string>
 			</array>
 			<key>UNNotificationExtensionInitialContentSizeRatio</key>
 			<real>0.3</real>

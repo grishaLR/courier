@@ -6,6 +6,9 @@ struct LiveStreamsRows: View {
     @Binding var settings: LiveSettings
     /// Your own DID: you can't add yourself.
     let me: String?
+    /// Saving the level failed.
+    let levelProblem: String?
+    let onPickLevel: (String) -> Void
 
     @State private var query = ""
     @State private var matches: [ActorResult] = []
@@ -19,7 +22,7 @@ struct LiveStreamsRows: View {
     var body: some View {
         Picker("People who go live", selection: Binding(
             get: { settings.level },
-            set: { setLevel($0) }
+            set: { onPickLevel($0) }
         )) {
             Text("Off").tag("off")
             Text("Mutuals").tag("mutuals")
@@ -62,7 +65,7 @@ struct LiveStreamsRows: View {
             .accessibilityHint("Notifies you when they go live")
         }
 
-        if let problem {
+        if let problem = problem ?? levelProblem {
             Text(problem)
                 .font(.footnote)
                 .foregroundStyle(.red)
@@ -167,29 +170,6 @@ struct LiveStreamsRows: View {
             settings.people.removeAll { $0.did == person.did }
         } catch {
             problem = "Couldn't remove them. Check your connection."
-        }
-    }
-
-    private func setLevel(_ level: String) {
-        let before = settings.level
-        guard level != before else { return }
-        settings.level = level
-        settings.quietFollows = []
-        problem = nil
-        Task {
-            do {
-                try await APIClient.shared.setLiveLevel(level)
-            } catch {
-                // Not saved: show what is, unless a later change replaced it.
-                if settings.level == level {
-                    settings.level = before
-                    problem = "Couldn't save. Check your connection."
-                }
-            }
-            // Who asked for no notifications depends on the level.
-            if let fresh = try? await APIClient.shared.getLiveSettings(), fresh.level == settings.level {
-                settings.quietFollows = fresh.quietFollows
-            }
         }
     }
 }
