@@ -1801,7 +1801,8 @@ func main() {
 		backlinks = constellationBacklinks(services, u)
 	}
 	detailsD := detailsDeps{
-		reg: reg, rdb: rdb, details: newDetails(linkResolver.FetchRecordErr, backlinks, appViewLabels(services, bskyAPIURL)),
+		reg: reg, rdb: rdb, details: newDetails(linkResolver.FetchRecordErr, backlinks,
+			withStreamLabels(appViewLabels(services, bskyAPIURL), appViewProfile(services, bskyAPIURL), linkResolver.FetchRecordErr)),
 		profile: appViewProfile(services, bskyAPIURL), links: links,
 	}
 

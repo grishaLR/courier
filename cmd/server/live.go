@@ -30,6 +30,13 @@ const (
 	// maxLivePushOff is how many streamers who asked for no notifications
 	// are checked against who someone follows.
 	maxLivePushOff = 300
+	// liveFresh is how old a stream's start can be and be announced
+	// without looking: older (a replay after an outage, a retry), it may
+	// have ended since.
+	liveFresh = time.Minute
+	// liveSeen is how long after its last sign of life a stream counts as
+	// on. Stream.place writes one about every half minute.
+	liveSeen = 5 * time.Minute
 )
 
 // liveRetry is how long to wait before asking again who follows a
@@ -56,13 +63,24 @@ type liveWatcher struct {
 
 	queue chan liveJob
 
-	mu  sync.Mutex
-	off map[string]bool // streamer → what their stream last asked, as saved
+	mu   sync.Mutex
+	asks map[string]liveAsk // by streamer
+	// saveMu is held while saving, so saves happen one at a time and each
+	// writes what's known then: an older value can't land last.
+	saveMu sync.Mutex
+}
+
+// liveAsk is what a streamer's latest stream asks.
+type liveAsk struct {
+	off   bool
+	saved bool // off is, or is about to be, what Redis has
+	rev   int  // counts their events, to tell whether one came meanwhile
 }
 
 type liveJob struct {
 	streamer string
-	setOff   *bool                    // save this as what the streamer asks
+	save     bool                     // save what the streamer asks
+	at       time.Time                // when the stream started
 	notif    *classifier.Notification // tell people of this
 	among    []string                 // only these users (a retry); nil: everyone
 	try      int
@@ -70,6 +88,7 @@ type liveJob struct {
 
 type liveRecord struct {
 	EndedAt              string `json:"endedAt"`
+	LastSeenAt           string `json:"lastSeenAt"`
 	NotificationSettings struct {
 		PushNotification *bool `json:"pushNotification"`
 	} `json:"notificationSettings"`
@@ -84,7 +103,7 @@ func (r liveRecord) pushOff() bool {
 func newLiveWatcher(sc *svc.Client, appView string, reg *registry.Registry, users func() []string, pds func(context.Context, string) string, enqueue func(*classifier.Notification)) *liveWatcher {
 	return &liveWatcher{
 		sc: sc, appView: strings.TrimRight(appView, "/"), reg: reg, users: users, pds: pds, enqueue: enqueue,
-		queue: make(chan liveJob, liveQueue), off: map[string]bool{},
+		queue: make(chan liveJob, liveQueue), asks: map[string]liveAsk{},
 	}
 }
 
@@ -119,14 +138,16 @@ func (w *liveWatcher) onEvent(e *jetstream.Event) {
 	if json.Unmarshal(c.Record, &rec) != nil {
 		return
 	}
-	job := liveJob{streamer: e.Did}
 	off := rec.pushOff()
-	w.mu.Lock()
-	saved, known := w.off[e.Did]
-	w.mu.Unlock()
-	if !known || saved != off {
-		job.setOff = &off
+	job := liveJob{streamer: e.Did, at: time.Now()}
+	if e.TimeUS > 0 {
+		job.at = time.UnixMicro(e.TimeUS) // a replay keeps the original time
 	}
+	w.mu.Lock()
+	ask := w.asks[e.Did]
+	job.save = !ask.saved || ask.off != off
+	w.asks[e.Did] = liveAsk{off: off, saved: true, rev: ask.rev + 1}
+	w.mu.Unlock()
 	if c.Operation == "create" && !off && rec.EndedAt == "" {
 		job.notif = &classifier.Notification{
 			Type:       classifier.Live,
@@ -136,42 +157,51 @@ func (w *liveWatcher) onEvent(e *jetstream.Event) {
 			Record:     c.Record,
 		}
 	}
-	if job.setOff == nil && job.notif == nil {
+	if !job.save && job.notif == nil {
 		return
 	}
 	select {
 	case w.queue <- job:
-		if job.setOff != nil {
-			w.mu.Lock()
-			w.off[e.Did] = off
-			w.mu.Unlock()
-		}
 	default:
+		if job.save {
+			w.unsaved(e.Did)
+		}
 		log.Printf("live: queue full, dropping %s of %s", c.Operation, e.Did)
 	}
 }
 
 func (w *liveWatcher) do(ctx context.Context, j liveJob) {
-	if j.setOff != nil {
-		if err := w.reg.SetLivePushOff(ctx, j.streamer, *j.setOff); err != nil {
-			log.Printf("live: saving what %s asks: %v", j.streamer, err)
-			w.mu.Lock()
-			delete(w.off, j.streamer) // the next update tries again
-			w.mu.Unlock()
-		}
+	if j.save {
+		w.save(ctx, j.streamer)
 	}
 	if j.notif == nil {
 		return
 	}
-	failed := w.deliver(ctx, j)
+	var failed []string
+	if j.try > 0 || time.Since(j.at) > liveFresh {
+		on, err := w.stillOn(ctx, j.notif.URI)
+		if err != nil {
+			// Not announced without knowing: asked again below.
+			log.Printf("live: is %s still on: %v", j.notif.URI, err)
+			if failed = j.among; failed == nil {
+				failed = w.users()
+			}
+		} else if !on {
+			log.Printf("live: %s is over or asks for no notifications, not announcing", j.notif.URI)
+			return
+		}
+	}
+	if failed == nil {
+		failed = w.deliver(ctx, j)
+	}
 	if len(failed) == 0 {
 		return
 	}
 	if j.try >= len(liveRetry) {
-		log.Printf("live: giving up on who of %d follows %s", len(failed), j.streamer)
+		log.Printf("live: giving up on telling %d about %s", len(failed), j.streamer)
 		return
 	}
-	again := liveJob{streamer: j.streamer, notif: j.notif, among: failed, try: j.try + 1}
+	again := liveJob{streamer: j.streamer, notif: j.notif, at: j.at, among: failed, try: j.try + 1}
 	time.AfterFunc(liveRetry[j.try], func() {
 		select {
 		case w.queue <- again:
@@ -180,6 +210,60 @@ func (w *liveWatcher) do(ctx context.Context, j liveJob) {
 			log.Printf("live: queue full, dropping a retry for %s", again.streamer)
 		}
 	})
+}
+
+// save writes what streamer asks, as known now, to Redis.
+func (w *liveWatcher) save(ctx context.Context, streamer string) {
+	w.saveMu.Lock()
+	defer w.saveMu.Unlock()
+	w.mu.Lock()
+	off := w.asks[streamer].off
+	w.mu.Unlock()
+	if err := w.reg.SetLivePushOff(ctx, streamer, off); err != nil {
+		log.Printf("live: saving what %s asks: %v", streamer, err)
+		w.unsaved(streamer)
+	}
+}
+
+// unsaved has streamer's next event save what they ask.
+func (w *liveWatcher) unsaved(streamer string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ask := w.asks[streamer]
+	ask.saved = false
+	w.asks[streamer] = ask
+}
+
+// stillOn reads a stream as it is now, from the streamer's own repo:
+// whether it's going and its streamer wants it announced.
+func (w *liveWatcher) stillOn(ctx context.Context, uri string) (bool, error) {
+	parsed, err := resolver.ParseATURI(uri)
+	if err != nil {
+		return false, nil
+	}
+	pds := w.pds(ctx, parsed.DID)
+	if pds == "" {
+		return false, errors.New("PDS unknown")
+	}
+	q := url.Values{"repo": {parsed.DID}, "collection": {parsed.Collection}, "rkey": {parsed.RKey}}
+	var res struct {
+		Value liveRecord `json:"value"`
+	}
+	err = w.sc.GetJSON(ctx, svc.PDS, strings.TrimRight(pds, "/")+"/xrpc/com.atproto.repo.getRecord?"+q.Encode(), &res)
+	if svc.IsNotFound(err) {
+		return false, nil // deleted
+	}
+	if err != nil {
+		return false, err
+	}
+	if res.Value.EndedAt != "" || res.Value.pushOff() {
+		return false, nil
+	}
+	// One that crashed may never say it ended.
+	if seen, err := time.Parse(time.RFC3339Nano, res.Value.LastSeenAt); err == nil && time.Since(seen) > liveSeen {
+		return false, nil
+	}
+	return true, nil
 }
 
 // deliver queues the stream for everyone who wants it, and returns the
@@ -285,6 +369,9 @@ func livePushAllowed(ctx context.Context, rdb *redis.Client, did, streamer strin
 // checkLatest learns from streamer's own repo whether their latest stream
 // asked for no notifications, for one Courier may not have seen stream.
 func (w *liveWatcher) checkLatest(ctx context.Context, streamer string) {
+	w.mu.Lock()
+	rev := w.asks[streamer].rev
+	w.mu.Unlock()
 	pds := w.pds(ctx, streamer)
 	if pds == "" {
 		return
@@ -302,9 +389,14 @@ func (w *liveWatcher) checkLatest(ctx context.Context, streamer string) {
 	if len(res.Records) == 0 {
 		return
 	}
-	if err := w.reg.SetLivePushOff(ctx, streamer, res.Records[0].Value.pushOff()); err != nil {
-		log.Printf("live: saving what %s asks: %v", streamer, err)
+	w.mu.Lock()
+	if w.asks[streamer].rev != rev {
+		w.mu.Unlock()
+		return // an event came meanwhile: newer than what was read
 	}
+	w.asks[streamer] = liveAsk{off: res.Records[0].Value.pushOff(), saved: true, rev: rev}
+	w.mu.Unlock()
+	w.save(ctx, streamer)
 }
 
 // quietFollows is who, of the people level covers for did, asked for no

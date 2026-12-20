@@ -41,11 +41,13 @@ type liveRig struct {
 	told []string
 	// latest is what the streamer's repo lists.
 	latest string
+	// now is the stream as the repo has it; "" when deleted.
+	now string
 }
 
 func newLiveRig(t *testing.T) *liveRig {
 	t.Helper()
-	rig := &liveRig{mr: miniredis.RunT(t)}
+	rig := &liveRig{mr: miniredis.RunT(t), now: onAir}
 	follows := map[string]bool{ // "who>whom"
 		mutual + ">" + streamer: true, streamer + ">" + mutual: true,
 		follower + ">" + streamer: true, streamer + ">" + followed: true,
@@ -58,6 +60,15 @@ func newLiveRig(t *testing.T) *liveRig {
 		q := r.URL.Query()
 		if strings.HasSuffix(r.URL.Path, "listRecords") {
 			w.Write([]byte(`{"records":[` + rig.latest + `]}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "getRecord") {
+			if rig.now == "" {
+				w.WriteHeader(400)
+				w.Write([]byte(`{"error":"RecordNotFound"}`))
+				return
+			}
+			w.Write([]byte(`{"value":` + rig.now + `}`))
 			return
 		}
 		if len(q["others"]) > statusOthers {
@@ -92,8 +103,12 @@ func newLiveRig(t *testing.T) *liveRig {
 
 // send hands the watcher an event, does its work, and says who was told.
 func (r *liveRig) send(op, record string) []string {
+	return r.sendAt(time.Now(), op, record)
+}
+
+func (r *liveRig) sendAt(at time.Time, op, record string) []string {
 	r.told = nil
-	r.w.onEvent(&jetstream.Event{Did: streamer, Commit: &jetstream.Commit{
+	r.w.onEvent(&jetstream.Event{Did: streamer, TimeUS: at.UnixMicro(), Commit: &jetstream.Commit{
 		Operation: op, Collection: resolver.LiveCollection, RKey: "3n1", Record: json.RawMessage(record)}})
 	for len(r.w.queue) > 0 {
 		r.w.do(context.Background(), <-r.w.queue)
@@ -266,5 +281,133 @@ func TestLivePush(t *testing.T) {
 	title, body := formatPush(&EnrichedNotification{Type: classifier.Live, FromName: "Alice", AppName: "Stream.place", SubjectText: "Hello"})
 	if title != "Live now" || body != "Alice is live on Stream.place\nHello" {
 		t.Errorf("%q / %q", title, body)
+	}
+}
+
+// A retry looks at the stream again: one that ended, or whose streamer
+// turned notifications off, meanwhile isn't announced.
+func TestLiveRetryLooksAgain(t *testing.T) {
+	for name, now := range map[string]string{
+		"ended":   `{"title":"x","endedAt":"2026-12-20T15:00:00Z"}`,
+		"quieted": `{"title":"x","notificationSettings":{"pushNotification":false}}`,
+		"deleted": "",
+	} {
+		r := newLiveRig(t)
+		r.reg.SetLiveLevel(context.Background(), follower, registry.LiveFollows)
+		r.now = now
+		r.w.do(context.Background(), liveJob{streamer: streamer, at: time.Now(), among: []string{follower}, try: 1,
+			notif: &classifier.Notification{Type: classifier.Live, FromDID: streamer, URI: "at://" + streamer + "/" + resolver.LiveCollection + "/3n1"}})
+		wantTold(t, name, r.told)
+	}
+}
+
+// A start replayed after an outage is announced only if it's still on.
+func TestLiveReplay(t *testing.T) {
+	r := newLiveRig(t)
+	r.reg.AddLivePerson(context.Background(), added, streamer)
+	ago := time.Now().Add(-10 * time.Minute)
+	stamp := func(d time.Duration) string { return time.Now().Add(-d).UTC().Format(time.RFC3339Nano) }
+
+	r.now = `{"title":"x","lastSeenAt":"` + stamp(20*time.Second) + `"}`
+	wantTold(t, "still on", r.sendAt(ago, "create", onAir), added)
+	r.now = `{"title":"x","lastSeenAt":"` + stamp(9*time.Minute) + `"}`
+	wantTold(t, "went quiet without ending", r.sendAt(ago, "create", onAir))
+	r.now = `{"title":"x","endedAt":"` + stamp(time.Minute) + `"}`
+	wantTold(t, "over", r.sendAt(ago, "create", onAir))
+	wantTold(t, "just started: not looked up", r.send("create", onAir), added)
+
+	// The repo can't be read: nobody is told until it can.
+	old := liveRetry
+	liveRetry = []time.Duration{time.Millisecond}
+	defer func() { liveRetry = old }()
+	r.now = onAir
+	r.down.Store(true)
+	wantTold(t, "can't tell", r.sendAt(ago, "create", onAir))
+	r.down.Store(false)
+	select {
+	case j := <-r.w.queue:
+		r.w.do(context.Background(), j)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no retry")
+	}
+	wantTold(t, "retry", r.told, added)
+}
+
+// What's learned from a repo counts as known: the next event that differs
+// corrects it.
+func TestLiveLatestThenEvent(t *testing.T) {
+	r := newLiveRig(t)
+	ctx := context.Background()
+	r.send("create", onAir) // known: on
+	r.latest = `{"value":{"title":"x","notificationSettings":{"pushNotification":false}}}`
+	r.w.checkLatest(ctx, streamer)
+	if off, _ := r.reg.IsLivePushOff(ctx, streamer); !off {
+		t.Fatal("not learned")
+	}
+	r.send("update", onAir)
+	if off, _ := r.reg.IsLivePushOff(ctx, streamer); off {
+		t.Error("not corrected")
+	}
+}
+
+// Quick changes handled by several workers at once: the last one stands.
+func TestLiveQuickChanges(t *testing.T) {
+	r := newLiveRig(t)
+	ctx := context.Background()
+	const quiet = `{"title":"x","notificationSettings":{"pushNotification":false}}`
+	for i := range 50 {
+		for _, rec := range []string{quiet, onAir, quiet, onAir}[i%2:] {
+			r.w.onEvent(&jetstream.Event{Did: streamer, Commit: &jetstream.Commit{
+				Operation: "update", Collection: resolver.LiveCollection, RKey: "3n1", Record: json.RawMessage(rec)}})
+		}
+		var wg sync.WaitGroup
+		for len(r.w.queue) > 0 {
+			j := <-r.w.queue
+			wg.Add(1)
+			go func() { defer wg.Done(); r.w.do(ctx, j) }()
+		}
+		wg.Wait()
+		if off, _ := r.reg.IsLivePushOff(ctx, streamer); off {
+			t.Fatal("an older change stands")
+		}
+	}
+}
+
+// A stream's thumbnail is hidden by its streamer's account labels or their
+// warnings on Stream.place, and when either can't be read.
+func TestStreamLabels(t *testing.T) {
+	uri := "at://" + streamer + "/" + resolver.LiveCollection + "/3n1"
+	down := errors.New("down")
+	warned := func(w string) map[string]interface{} {
+		return map[string]interface{}{"contentWarnings": map[string]interface{}{
+			"warnings": []interface{}{"place.stream.metadata.contentWarnings#" + w}}}
+	}
+	for _, c := range []struct {
+		name         string
+		adult        bool
+		config       map[string]interface{}
+		perr, cerr   error
+		want, missed bool
+	}{
+		{name: "nothing said"},
+		{name: "account labelled", adult: true, want: true},
+		{name: "nudity", config: warned("nudity"), want: true},
+		{name: "strong language", config: warned("language")},
+		{name: "profile unread", perr: down, want: true, missed: true},
+		{name: "warnings unread", cerr: down, want: true, missed: true},
+	} {
+		fetch := func(_ context.Context, u string) (map[string]interface{}, error) {
+			if u == uri {
+				return map[string]interface{}{"title": "x", "thumb": map[string]interface{}{
+					"$type": "blob", "mimeType": "image/jpeg", "ref": map[string]interface{}{"$link": "bafy"}}}, nil
+			}
+			return c.config, c.cerr
+		}
+		labels := withStreamLabels(func(context.Context, string) ([]string, error) { return nil, nil },
+			func(context.Context, string) (*ProfileCard, error) { return &ProfileCard{Sensitive: c.adult}, c.perr }, fetch)
+		s := newDetails(fetch, nil, labels).Side(context.Background(), uri)
+		if len(s.Media) != 1 || s.Sensitive != c.want || s.Missing != c.missed {
+			t.Errorf("%s: %+v", c.name, s)
+		}
 	}
 }
