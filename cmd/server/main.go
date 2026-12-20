@@ -625,6 +625,10 @@ func main() {
 			log.Printf("🔍 stale: not pushing %s from %s", notif.URI, notif.FromDID)
 			return
 		}
+		if notif.Type == classifier.Live && !livePushAllowed(context.Background(), rdb, did, notif.FromDID) {
+			log.Printf("🔍 live: not pushing %s to %s again so soon", notif.FromDID, did)
+			return
+		}
 		sendPush(user, enriched)
 	}
 
@@ -906,8 +910,26 @@ func main() {
 	}, func(n *classifier.Notification) { enqueue(n, nil) })
 	go statusW.run(ctx)
 
+	// People going live, for users who asked to hear of it. Like statuses,
+	// they arrive only in Spacedust mode.
+	liveW := newLiveWatcher(services, bskyAPIURL, reg, func() []string {
+		didMu.RLock()
+		defer didMu.RUnlock()
+		all := make([]string, 0, len(didSet))
+		for did := range didSet {
+			all = append(all, did)
+		}
+		return all
+	}, linkResolver.PDS, func(n *classifier.Notification) { enqueue(n, nil) })
+	go liveW.run(ctx)
+
 	// Jetstream event handler (legacy/fallback)
 	onJetstreamEvent := func(event *jetstream.Event) {
+		// A stream started, or is still going (rewritten every half minute).
+		if event.Commit != nil && event.Commit.Collection == resolver.LiveCollection {
+			liveW.onEvent(event)
+			return
+		}
 		// A Courier user blocked or unblocked someone.
 		if event.Commit != nil && event.Commit.Collection == blocks.Collection {
 			didMu.RLock()
@@ -1054,7 +1076,7 @@ func main() {
 		}
 		jsCols := append(subscriptions.JetstreamCollections(registry.NonBskyNotificationCollections()), blocks.Collection)
 		jsCols = append(jsCols, aliasStore.Collections()...)
-		jsCols = append(jsCols, resolver.StatusCollection)
+		jsCols = append(jsCols, resolver.StatusCollection, resolver.LiveCollection)
 		jsOpts = append(jsOpts, jetstream.WithCollections(jsCols))
 		// Blocks alone arrive many times a second, so minutes of silence
 		// means the stream is stuck even if it still answers pings.
@@ -1110,7 +1132,7 @@ func main() {
 		clientOpts = append(clientOpts, jetstream.WithIdleTimeout(5*time.Minute))
 		jsClient = jetstream.NewClient(jetstreamURLs, watchedDIDs, onJetstreamEvent, clientOpts...)
 		log.Println("event source: jetstream only")
-		log.Println("statuses: off (people's statuses come on Spacedust mode's undivided Jetstream subscription)")
+		log.Println("statuses and live streams: off (they come on Spacedust mode's undivided Jetstream subscription)")
 	}
 
 	// Spacedust follows alias DIDs (Tangled repos) as it does users, as they
@@ -1847,6 +1869,10 @@ func main() {
 		r.Put("/preferences", h.UpdatePreferences)
 		r.Get("/preferences/bluesky", h.GetBlueskyPreferences)
 		r.Put("/preferences/bluesky", h.UpdateBlueskyPreferences)
+		r.Get("/preferences/live", liveW.getSettings)
+		r.Put("/preferences/live", liveW.putLevel)
+		r.Post("/preferences/live/people", liveW.addPerson(handlers.ResolveDID(bskyAPIURL)))
+		r.Delete("/preferences/live/people", liveW.removePerson)
 		r.Put("/device-token", h.UpdateDeviceToken)
 		r.Delete("/unregister", h.Unregister)
 		r.Delete("/account", h.DeleteAccount)
@@ -2357,6 +2383,9 @@ func pushText(n *EnrichedNotification, name string) (title, body string) {
 			return "New Status" + titleSuffix, fmt.Sprintf("%s posted a status", name)
 		}
 		return name + "’s status", n.SubjectText
+	case classifier.Live:
+		// Not "New ... from": the app is where they're live.
+		return "Live now", fmt.Sprintf("%s is live on %s%s", name, appLabel, preview)
 	case classifier.Thread:
 		if n.Count > 1 {
 			return "In a thread you follow", fmt.Sprintf("%d new replies, latest from %s%s", n.Count, name, preview)
@@ -2423,6 +2452,8 @@ func wantsNotification(prefs registry.Preferences, t classifier.NotificationType
 		return prefs.Replies
 	case classifier.Status:
 		return true // the app's own on/off switch is the choice
+	case classifier.Live:
+		return true // chosen in the live stream settings
 	case classifier.Repost:
 		return prefs.Reposts
 	case classifier.Follow, classifier.Subscription:
@@ -2716,7 +2747,7 @@ func regional(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF }
 // issue or post), and a Bluesky quote or mention.
 func theirWords(n *classifier.Notification) bool {
 	switch n.Type {
-	case classifier.Reply, classifier.Comment, classifier.Mention, classifier.Quote, classifier.Status:
+	case classifier.Reply, classifier.Comment, classifier.Mention, classifier.Quote, classifier.Status, classifier.Live:
 		return true // their reply, comment or status, or the post naming you
 	}
 	return theirPost(n)

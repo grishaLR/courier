@@ -32,6 +32,7 @@ const (
 	BlogPost     NotificationType = "blogPost"
 	Thread       NotificationType = "thread" // a reply further down a thread someone follows
 	Status       NotificationType = "status" // someone you follow posted a status
+	Live         NotificationType = "live"   // someone went live on Stream.place
 	Generic      NotificationType = "generic"
 	Unknown      NotificationType = "unknown"
 )
@@ -40,7 +41,7 @@ const (
 func (t NotificationType) Known() bool {
 	switch t {
 	case Like, Favorite, Reply, Comment, Repost, Follow, Mention, Quote, Star, Issue, PullRequest,
-		RSVP, Subscription, Reaction, Play, Recommend, Vote, Invite, BlogPost, Thread, Status, Generic:
+		RSVP, Subscription, Reaction, Play, Recommend, Vote, Invite, BlogPost, Thread, Status, Live, Generic:
 		return true
 	}
 	return false
