@@ -112,6 +112,48 @@ func appViewLabels(sc *svc.Client, base string) media.Labels {
 	}
 }
 
+// streamWarnings are the content warnings on Stream.place, set for all of
+// a streamer's streams, that the apps hide a picture for.
+var streamWarnings = map[string]string{
+	"nudity": "nudity", "sexuality": "sexual",
+	"violence": "graphic-media", "death": "graphic-media", "suffering": "graphic-media",
+}
+
+// withStreamLabels adds streams to labels: a stream's record carries none
+// of its own, so it's the streamer's account labels and their content
+// warnings on Stream.place. Either unread is an error, which hides the
+// thumbnail.
+func withStreamLabels(labels media.Labels, profile func(ctx context.Context, did string) (*ProfileCard, error), fetch media.Fetch) media.Labels {
+	return func(ctx context.Context, uri string) ([]string, error) {
+		parsed, err := resolver.ParseATURI(uri)
+		if err != nil || parsed.Collection != resolver.LiveCollection {
+			return labels(ctx, uri)
+		}
+		p, err := profile(ctx, parsed.DID)
+		if err != nil {
+			return nil, err
+		}
+		if p.Sensitive {
+			return []string{"!warn"}, nil
+		}
+		config, err := fetch(ctx, "at://"+parsed.DID+"/place.stream.metadata.configuration/self")
+		if err != nil {
+			return nil, err
+		}
+		set, _ := config["contentWarnings"].(map[string]interface{})
+		warnings, _ := set["warnings"].([]interface{})
+		var out []string
+		for _, v := range warnings {
+			s, _ := v.(string)
+			_, name, _ := strings.Cut(s, "#")
+			if l := streamWarnings[name]; l != "" {
+				out = append(out, l)
+			}
+		}
+		return out, nil
+	}
+}
+
 // appViewProfile reads a profile card from Bluesky's AppView, which has
 // every account's profile (Bluesky's or not, once it has one).
 func appViewProfile(sc *svc.Client, base string) func(ctx context.Context, did string) (*ProfileCard, error) {

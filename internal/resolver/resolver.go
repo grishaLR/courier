@@ -207,6 +207,10 @@ func (r *Resolver) ResolveDeepLink(ctx context.Context, atURI string) string {
 	case parsed.Collection == "blog.pckt.mini.post":
 		return fmt.Sprintf("https://pckt.blog/n/%s/%s", parsed.DID, parsed.RKey)
 
+	// A streamer has one page, whichever stream is on.
+	case parsed.Collection == LiveCollection:
+		return "https://stream.place/" + parsed.DID
+
 	case parsed.Collection == StatusCollection:
 		return fmt.Sprintf("https://status.zzstoatzz.io/status/%s/%s", parsed.DID, parsed.RKey)
 
@@ -868,6 +872,9 @@ func (r *Resolver) richPreview(ctx context.Context, collection string, record ma
 	case collection == "blog.pckt.mini.post":
 		return extractJSONString(record, "text")
 
+	case collection == LiveCollection:
+		return extractJSONString(record, "title")
+
 	case collection == StatusCollection:
 		return StatusText(record)
 
@@ -1183,6 +1190,9 @@ func extractJSONNumber(m map[string]interface{}, key string) int {
 	}
 	return 0
 }
+
+// LiveCollection is Stream.place's record of a stream, made when it starts.
+const LiveCollection = "place.stream.livestream"
 
 // StatusCollection is status.zzstoatzz.io's record: an emoji and a line.
 const StatusCollection = "io.zzstoatzz.status.record"

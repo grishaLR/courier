@@ -354,7 +354,7 @@ func (r *Registry) Unregister(ctx context.Context, did string) error {
 	keys := []string{
 		userKey(did), devicesKey(did), notifKey(did), appPrefsKey(did), preferredAppsKey(did),
 		pinnedAppsKey(did), userCatalogKey(did), SessionsKey(did), otherAppsKey(did),
-		bskyPrefsKey(did),
+		bskyPrefsKey(did), liveLevelKey(did), livePeopleKey(did),
 	}
 	keys = append(keys, blocks.Keys(did)...)
 	if err := unregisterScript.Run(ctx, r.rdb, keys, did).Err(); err != nil {

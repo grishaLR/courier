@@ -37,8 +37,8 @@ const (
 	DIDWeb        = "did-web" // did:web documents, per host
 	Constellation = "constellation"
 	Slingshot     = "slingshot"
-	// AppViewStatus is the AppView asked who follows a status's poster:
-	// its own breaker, so a burst of statuses can't trip the one every
+	// AppViewStatus is the AppView asked who follows a status's poster or
+	// a streamer: its own breaker, so a burst of those can't trip the one every
 	// notification's profile and hydration calls go through.
 	AppViewStatus = "bsky-appview-status"
 )
