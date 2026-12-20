@@ -75,6 +75,29 @@ jobs:
             echo "name=0.0.0-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Release notes
+        # release-notes/<version>/android.txt, as Play's "What's new" (500
+        # characters at most: checked here, before anything is built). Only
+        # this version's: none, and the release goes out without notes.
+        working-directory: .
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+        run: |
+          notes="release-notes/$VERSION_NAME/android.txt"
+          if [[ ! -f "$notes" ]]; then
+            echo "::warning::No $notes: the Play release has no notes. Add them in Play Console."
+            exit 0
+          fi
+          length=$(python3 -c 'import sys; print(len(open(sys.argv[1], encoding="utf-8").read().strip()))' "$notes")
+          if (( length > 500 )); then
+            echo "::error::$notes is $length characters; Play allows 500."
+            exit 1
+          fi
+          dir="$RUNNER_TEMP/whatsnew"
+          mkdir -p "$dir"
+          cp "$notes" "$dir/whatsnew-en-US"
+          echo "WHATSNEW_DIR=$dir" >> "$GITHUB_ENV"
+
       - name: Build signed APK and AAB
         # Signing secrets are scoped to this step, not the whole job, so the
         # third-party actions don't see them.
@@ -135,6 +158,11 @@ jobs:
           # published (and the very first AAB must be uploaded by hand in
           # Play Console). Tag releases stay drafts until this is changed.
           status: ${{ inputs.play_status || 'draft' }}
+          # Named for this version: otherwise an upload onto an existing draft
+          # keeps the draft's old name (1.1.7 landed as "1.1.6").
+          releaseName: ${{ steps.version.outputs.name }}
+          # The notes, when this version has them (see "Release notes").
+          whatsNewDirectory: ${{ env.WHATSNEW_DIR }}
 
       - name: Clean up secrets
         if: always()
